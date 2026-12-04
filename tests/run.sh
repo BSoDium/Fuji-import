@@ -122,5 +122,14 @@ grep -q "PROBLEM.*can't upload 1 files (offline)" "$T/home/import.log" && ok "la
 mv "$T/upload-status.real" "$T/home/upload-status"; run --check
 [ ! -d "$CARD/DCIM" ] && ok "safe and ejected once the upload went through" || bad "not ejected after recovery"
 
+echo "11. Settings backup locked: warned once, again only after it has worked in between"
+echo '{"destination":"'"$T/dest"'","extensions":["jpg","raf"],"backup_dir":"'"$T/backup"'"}' > "$T/home/config.json"
+warned() { grep -c "Settings backup failed" "$T/home/import.log"; }
+run --backup; chflags uchg "$T/backup/config.json"; run --backup; run --backup
+[ "$(warned)" = 1 ] && ok "one warning for repeated failures" || bad "warned $(warned) times"
+chflags nouchg "$T/backup/config.json"; run --backup; chflags uchg "$T/backup/config.json"; run --backup
+[ "$(warned)" = 2 ] && ok "warns again after a recovery" || bad "warned $(warned) times after recovery"
+chflags nouchg "$T/backup/config.json"
+
 hdiutil detach -force -quiet "$CARD" 2>/dev/null
 echo; echo "$PASS passed, $FAIL failed"; [ "$FAIL" = 0 ]

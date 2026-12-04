@@ -68,6 +68,8 @@ On the X-T4: playback shows the slot icon and the frame number (`101-1122`) at t
 | Restart, logout, sleep | Picks up at login: a card left in is imported, waiting uploads are checked again, and Nextcloud is started if needed. |
 | Mac lost | History and settings are in Nextcloud. Anything not yet "safe to format" is still on the card. |
 
+If the settings backup on Nextcloud can't be written (for example, its files are locked), you get one warning; photo imports carry on.
+
 ## Files
 
 - `fuji_import.py`: the importer (uses the system Python 3.9, no dependencies)

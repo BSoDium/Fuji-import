@@ -244,6 +244,13 @@ def backup_state(cfg):
         write_atomically(b / "imported.txt", "\n".join(sorted(read_ledger(cfg))) + "\n")
     except OSError as e:
         log(f"Could not back up state to {b}: {e}")
+        flag = HOME_DIR / "backup-failed"
+        if not flag.exists():   # warn once, not on every run, until a backup works again
+            flag.touch()
+            notify("⚠️ Settings backup failed", f"Your photos aren't affected. Check that the files in {b.name} "
+                   "on Nextcloud aren't locked.")
+    else:
+        (HOME_DIR / "backup-failed").unlink(missing_ok=True)
 
 
 def choose_folder(cfg, why="Where should camera photos go?"):
