@@ -177,4 +177,21 @@ printf 'jpg 9999\n' > "$P"; shift_time "$P"; run     # same name and size, other
 grep -qx "jpg 9999" "$T/dest/DSCF0002.JPG" 2>/dev/null && ok "different photo with the same name and size is imported" || bad "new photo skipped"
 
 hdiutil detach -force -quiet "$CARD" 2>/dev/null
+
+echo "15. Other makes: a camera folder on a FAT card is imported, the same folder on a Mac disk is not"
+OTHER="$T/vols/EOS_DIGITAL"; mkcard "$T/other.dmg" 50m "$OTHER"
+mkdir -p "$OTHER/DCIM/100CANON"; echo canon > "$OTHER/DCIM/100CANON/IMG_0001.JPG"
+MAC="$T/vols/Archive"; hdiutil create -quiet -size 20m -fs HFS+ -volname Archive -ov "$T/mac.dmg"
+mkdir -p "$MAC"; hdiutil attach -quiet -nobrowse -mountpoint "$MAC" "$T/mac.dmg"; mkdir -p "$MAC/DCIM/100CANON"; echo old > "$MAC/DCIM/100CANON/IMG_0002.JPG"
+run; grep -qx canon "$T/dest/IMG_0001.JPG" 2>/dev/null && ok "FAT card with DCIM/100CANON imported" || bad "other make's card not imported"
+[ ! -e "$T/dest/IMG_0002.JPG" ] && ok "Mac disk with the same folders ignored" || bad "Mac disk imported as a card"
+hdiutil detach -force -quiet "$OTHER"; hdiutil detach -force -quiet "$MAC"
+
+echo "16. After import: Nextcloud edits, deletions, clock shifts, checksums, other makes (tests/test_importer.py)"
+if /usr/bin/python3 tests/test_importer.py > "$T/unit.log" 2>&1; then
+  ok "$(grep -o 'Ran [0-9]* tests' "$T/unit.log" | sed 's/Ran //') passed"
+else
+  bad "see below"; grep -E "^(FAIL|ERROR):" "$T/unit.log"
+fi
+
 echo; echo "$PASS passed, $FAIL failed"; [ "$FAIL" = 0 ]

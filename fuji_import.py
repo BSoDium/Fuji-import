@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Copy new photos from Fujifilm SD cards into a (Nextcloud) folder, then confirm they reached the server.
+"""Copy new photos from camera SD cards (Fujifilm first) into a (Nextcloud) folder, then confirm they reached the server.
 
 Safety rules:
   * The card is only ever read. Nothing on it is written, renamed or deleted.
@@ -31,6 +31,14 @@ CHUNK = 4 << 20
 TEST_DELAY = float(os.environ.get("FUJI_IMPORT_TEST_DELAY", 0))    # tests only: slow copying down
 UPLOAD_WAIT = int(os.environ.get("FUJI_IMPORT_UPLOAD_WAIT", 600))   # seconds to watch uploads right after import
 ERROR_GRACE = int(os.environ.get("FUJI_IMPORT_ERROR_GRACE", 600))  # upload errors shorter than this are not alerted
+# A new install's file types: Fujifilm's, then the common RAW, photo and video formats of other makes.
+# Keep in step with install.sh, which adds any missing ones to an existing config.
+DEFAULT_EXTENSIONS = ["jpg", "jpeg", "raf", "hif", "heif", "heic", "mov", "mp4",
+                      "dng", "cr2", "cr3", "crw", "nef", "nrw", "arw", "srf", "sr2", "orf", "ori", "rw2", "pef",
+                      "srw", "x3f", "3fr", "fff", "iiq", "rwl", "erf", "mrw", "kdc", "dcr", "gpr",
+                      "tif", "tiff", "insp", "insv", "mts", "m2ts", "avi", "mxf", "crm", "lrv"]
+CARD_FILESYSTEMS = {"msdos", "exfat"}   # what cameras format cards with (FAT32 for SDHC, exFAT for SDXC)
+DCF_FOLDER = re.compile(r"[1-9]\d\d[0-9A-Za-z_]{5}$")   # camera folder, as the DCF standard names it: 100CANON
 BACKUP_GRACE = int(os.environ.get("FUJI_IMPORT_BACKUP_GRACE", 86400))  # warn if a backup takes longer to upload
 
 
@@ -139,7 +147,10 @@ def copy_verified(src, tmp):
     h = hashlib.sha256()
     try:
         with src.open("rb") as fi, tmp.open("wb") as fo:
-            fcntl.fcntl(fi.fileno(), F_NOCACHE, 1)
+            try:
+                fcntl.fcntl(fi.fileno(), F_NOCACHE, 1)  # read from the card itself, not the RAM cache
+            except OSError:                             # (macOS only; tests also run elsewhere)
+                pass
             for chunk in iter(lambda: fi.read(CHUNK), b""):
                 h.update(chunk)
                 fo.write(chunk)
@@ -195,6 +206,7 @@ def place(tmp, src, src_hash, folder):
             tmp.unlink()
         fsync_file(dst)
         if digest(dst, nocache=False) != src_hash:
+            dst.unlink()                        # written just now by us, and wrong: never leave it as the photo
             raise OSError(f"copy in destination does not match: {dst}")
         return dst, True
 
@@ -328,6 +340,26 @@ def choose_folder(cfg, why="Please choose where your photos should be saved."):
     return path
 
 
+def find_moved(cfg):
+    """The destination folder, renamed or moved within the cloud drive: found again by inode, without asking."""
+    path, inode = Path(cfg["destination"]).expanduser(), cfg.get("destination_inode")
+    root = cloud_root(path)
+    if not (inode and root and root.is_dir()):
+        return None
+    for base, dirs, _ in os.walk(root):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        if len(Path(base).relative_to(root).parts) >= 4:
+            dirs[:] = []
+        for d in dirs:
+            found = Path(base) / d
+            if found.stat().st_ino == inode:
+                cfg["destination"] = str(found)
+                save_config(cfg)
+                log(f"Destination moved, now {found}")
+                return found
+    return None
+
+
 def destination(cfg):
     """Configured folder; if renamed or moved within the cloud drive, find it again by inode; else ask."""
     path, inode = Path(cfg["destination"]).expanduser(), cfg.get("destination_inode")
@@ -341,19 +373,7 @@ def destination(cfg):
         notify("⚠️ Nextcloud is unavailable", f"The {root.name} folder could not be found. Please make sure that "
                "Nextcloud is running. Nothing was imported and your card was not changed.", "problem")
         return None
-    if inode and root:
-        for base, dirs, _ in os.walk(root):
-            dirs[:] = [d for d in dirs if not d.startswith(".")]
-            if len(Path(base).relative_to(root).parts) >= 4:
-                dirs[:] = []
-            for d in dirs:
-                found = Path(base) / d
-                if found.stat().st_ino == inode:
-                    cfg["destination"] = str(found)
-                    save_config(cfg)
-                    log(f"Destination moved, now {found}")
-                    return found
-    return choose_folder(cfg, f"The folder \"{path.name}\" could not be found. Please choose where your photos should be saved.")
+    return find_moved(cfg) or choose_folder(cfg, f"The folder \"{path.name}\" could not be found. Please choose where your photos should be saved.")
 
 
 # ---------------------------------------------------------------- cards
@@ -362,6 +382,20 @@ def destination(cfg):
 # volume name. So a card is described by what can be checked on the camera itself: its capacity, its frame
 # numbers as shown in playback (100-0699 → 101-1120) and the time of its last shot.
 # A card's "safe to format" state is derived from the files actually on it, so new photos make it unsafe again.
+
+def parse_mounts(text):
+    """mount's output on macOS -> {mount point: file system}."""
+    found = (re.match(r"\S+ on (.+) \(([^,)]+)", line) for line in text.splitlines())
+    return {m.group(1): m.group(2) for m in found if m}
+
+
+def filesystem(vol):
+    try:
+        out = subprocess.run(["/sbin/mount"], capture_output=True, text=True, timeout=30).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return parse_mounts(out).get(os.path.realpath(vol))     # mount lists real paths (/private/var/…)
+
 
 def cards():
     for vol in sorted(VOLUMES.iterdir()):
@@ -373,6 +407,10 @@ def cards():
             # Fujifilm folders are named 100_FUJI etc.; also accept renamed folders that contain RAF files.
             if any(d.name.upper().endswith("FUJI") for d in subdirs) or \
                any(f.suffix.upper() == ".RAF" for d in subdirs for f in d.iterdir()):
+                yield vol
+            # Other makes: a camera folder (100CANON, 100MSDCF…) on a card formatted by a camera. A Mac disk holding
+            # a copy of an old card (APFS, HFS+) is not a card.
+            elif any(DCF_FOLDER.match(d.name) for d in subdirs) and filesystem(vol) in CARD_FILESYSTEMS:
                 yield vol
         except OSError as e:
             log(f"Cannot read {vol}: {e}")
@@ -504,12 +542,16 @@ def insertion_id(disk):
     return None
 
 
+def volume_info(card):
+    try:
+        return plistlib.loads(subprocess.run(["diskutil", "info", "-plist", str(card)], capture_output=True).stdout)
+    except Exception:
+        return {}
+
+
 def card_info(card, cfg):
     """Identity and a camera-checkable description of the card. Reads only file metadata."""
-    try:
-        info = plistlib.loads(subprocess.run(["diskutil", "info", "-plist", str(card)], capture_output=True).stdout)
-    except Exception:
-        info = {}
+    info = volume_info(card)
     total = shutil.disk_usage(card).total
     files = list(card_files(card, cfg))
     frames = sorted({(src.parent.name, src.stem): src for src, _, _ in files}.items())
@@ -524,7 +566,8 @@ def card_info(card, cfg):
     elif vol and vol.strip("0-"):
         cid = vol
     else:
-        cid = f"{card.name}|{total}|{files[0][1] if files else 'empty'}"
+        # name and size only: the time can shift with the clock (see recognise), and the card must stay the same card
+        cid = f"{card.name}|{total}|{'|'.join(files[0][1].split('|')[:2]) if files else 'empty'}"
     return {
         "id": cid,
         "hw": hw,                                       # does not change when formatted
@@ -545,6 +588,24 @@ def card_db():
         data.setdefault("cards", {})
         yield data
         write_atomically(CARDS, json.dumps(data, indent=1, ensure_ascii=False) + "\n")
+
+
+def adopt_old_id(data, cid):
+    """Before, a card with no serial was known by its first file's name, size and time. A clock change made it look
+    like a new card, forgetting files to check. Carry such records over to the id without the time."""
+    old = [c for c in data["cards"] if c.startswith(cid + "|")]
+    if not old or cid in data["cards"]:
+        return
+    recs = sorted((data["cards"].pop(c) for c in old), key=lambda r: r.get("seen", 0))
+    rec = data["cards"][cid] = {**recs[-1], "id": cid}
+    unconfirmed = {k for r in recs for k in r.get("unconfirmed", [])}
+    if unconfirmed:
+        rec["unconfirmed"] = sorted(unconfirmed)
+    batches = load_pending()
+    if any(b["card"] in old for b in batches):
+        for b in batches:
+            b["card"] = cid if b["card"] in old else b["card"]
+        save_pending(batches)
 
 
 def read_cards():
@@ -612,8 +673,8 @@ def announce(rec, cfg=None, earlier=False):
         notify(f"☁️ Uploading from your {name}", f"{files(n)} remaining. Please do not format the card yet.",
                "start", rec)
     elif state == "check":
-        notify(f"⚠️ Please check before formatting your {name}", f"{files(n)} moved before the upload could be "
-               "confirmed. Please make sure your files are on Nextcloud.", "problem", rec)
+        notify(f"⚠️ Please check before formatting your {name}", f"{files(n)} moved, deleted or changed before the "
+               "upload could be confirmed. Please make sure your files are on Nextcloud.", "problem", rec)
     elif state == "incomplete":
         notify(f"⚠️ Please do not format your {name}", f"{files(n)} not yet imported. Please reconnect the card.",
                "problem", rec)
@@ -728,14 +789,62 @@ def save_pending(batches):
 
 def add_pending(rec, placed, keys):
     batches = load_pending()
-    batches.append({"card": rec["id"], "started": time.time(), "files": placed, "keys": keys,
+    sizes = {}
+    for p in placed:
+        try:
+            sizes[p] = Path(p).stat().st_size
+        except OSError:
+            pass
+    batches.append({"card": rec["id"], "started": time.time(), "files": placed, "keys": keys, "sizes": sizes,
                     "total": len(placed), "warned": 0})
     save_pending(batches)
+
+
+def follow_renamed_folder(batches, cfg):
+    """Renaming the photo folder in Nextcloud moves every file waiting there: follow them, don't report them missing.
+    Only files whose folder is gone are followed, and only to a file of the same name and size."""
+    gone = {Path(p).parent for b in batches for p in b["files"] if not Path(p).parent.is_dir()}
+    if not gone:
+        return
+    folder = Path(cfg["destination"]).expanduser()
+    folder = folder if folder.is_dir() else find_moved(cfg)
+    if not folder:
+        return
+
+    def follow(p, sizes):
+        new = folder / Path(p).name
+        try:
+            if Path(p).parent in gone and sizes.get(p, new.stat().st_size) == new.stat().st_size:
+                return str(new)
+        except OSError:
+            pass
+        return p
+    for b in batches:
+        moved = {p: follow(p, b.get("sizes", {})) for p in b["files"]}
+        b["files"] = list(moved.values())
+        for k in ("keys", "sizes", "error_since"):
+            if k in b:
+                b[k] = {moved.get(p, p): v for p, v in b[k].items()}
+
+
+def drive_gone(path):
+    """The cloud folder itself is not there (Nextcloud signed out, its domain unmounted): files are not lost."""
+    root = cloud_root(path)
+    return root is not None and not root.is_dir()
+
+
+def resized(path, sizes):
+    """Saved over before the upload was confirmed: what reached the server is not the photo from the card."""
+    try:
+        return path in sizes and Path(path).stat().st_size != sizes[path]
+    except OSError:
+        return False
 
 
 def check_uploads(cfg):
     """Drop files the server has, warn about upload problems, then update card states. Returns files waiting."""
     batches = load_pending()
+    follow_renamed_folder(batches, cfg)
     status = upload_status([p for b in batches for p in b["files"]])
     keep, waiting, moved = [], 0, {}
     cards_ = read_cards()
@@ -752,10 +861,11 @@ def check_uploads(cfg):
                 since[p] = time.time()
                 log(f"{name}: upload error for {Path(p).name} ({status[p][6:]}); alerting if it lasts")
         lasting = [p for p in errors if time.time() - since[p] >= ERROR_GRACE]
-        missing = [p for p in b["files"] if status.get(p) == "missing"]
-        b["files"] = [p for p in b["files"] if status.get(p) not in ("uploaded", "local", "missing")]
+        missing = [p for p in b["files"] if status.get(p) == "missing" and not drive_gone(p)]
+        missing += [p for p in b["files"] if status.get(p) in ("uploaded", "local") and resized(p, b.get("sizes", {}))]
+        b["files"] = [p for p in b["files"] if status.get(p) not in ("uploaded", "local") and p not in missing]
         if missing:
-            log(f"{name}: {len(missing)} files were moved or deleted before upload could be confirmed: "
+            log(f"{name}: {len(missing)} files were moved, deleted or changed before upload could be confirmed: "
                 + ", ".join(Path(p).name for p in missing[:10]))
             moved.setdefault(b["card"], []).extend(b.get("keys", {}).get(p) for p in missing)
         if not b["files"]:
@@ -829,6 +939,7 @@ def main():
         for card in new:            # record what is on each card first, so its state is right even if we stop
             info = card_info(card, cfg)
             with card_db() as data:
+                adopt_old_id(data, info["id"])
                 rec = data["cards"].setdefault(info["id"], {})
                 # inserted now, not the 5-minute recheck of a card that stayed in
                 seen[card] = (rec.get("insertion") != info["insertion"] if info["insertion"]

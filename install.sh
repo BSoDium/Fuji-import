@@ -16,8 +16,12 @@ swiftc -O "$SRC/upload_status.swift" -o "$DATA/upload-status"
 import glob, json, os, sys
 data, dest = sys.argv[1], sys.argv[2]
 cfg_path = os.path.join(data, "config.json")
-cfg = json.load(open(cfg_path)) if os.path.exists(cfg_path) else {
-    "extensions": ["jpg", "jpeg", "raf", "hif", "heif", "mov", "mp4"], "eject_when_done": True}
+# Same list as DEFAULT_EXTENSIONS in fuji_import.py: Fujifilm's file types, then other makes' RAW, photo and video.
+EXTENSIONS = ["jpg", "jpeg", "raf", "hif", "heif", "heic", "mov", "mp4",
+              "dng", "cr2", "cr3", "crw", "nef", "nrw", "arw", "srf", "sr2", "orf", "ori", "rw2", "pef",
+              "srw", "x3f", "3fr", "fff", "iiq", "rwl", "erf", "mrw", "kdc", "dcr", "gpr",
+              "tif", "tiff", "insp", "insv", "mts", "m2ts", "avi", "mxf", "crm", "lrv"]
+cfg = json.load(open(cfg_path)) if os.path.exists(cfg_path) else {"extensions": [], "eject_when_done": True}
 if not dest and "destination" not in cfg:
     pattern = os.path.expanduser("~/Library/CloudStorage/*/FujiImport/")
     found = sorted(glob.glob(pattern + "backup-*.json"), key=os.path.basename, reverse=True)    # newest first
@@ -36,6 +40,8 @@ if not dest and "destination" not in cfg:
     cfg.update({k: v for k, v in old.items() if k not in ("destination", "destination_relative", "backup_dir")})
     dest = os.path.join(root, old.get("destination_relative") or old["destination"])
     print(f"Restored settings from {path}")
+# An update adds new file types and keeps any you added yourself.
+cfg["extensions"] = cfg.get("extensions", []) + [e for e in EXTENSIONS if e not in cfg.get("extensions", [])]
 if dest:
     dest = os.path.abspath(os.path.expanduser(dest))
     if not os.path.isdir(dest):
@@ -80,7 +86,8 @@ codesign --force -s - "$APP" 2>/dev/null
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP"
 
 # Runs at login, on every mount (card inserted) and every 5 minutes. It starts the app only when a camera card is
-# present or uploads (photos or the settings backup) are still waiting, so it costs nothing otherwise.
+# present (a Fujifilm folder or RAF files, or any camera folder such as DCIM/100CANON: the app then checks that the
+# card is FAT or exFAT, as cameras format them) or uploads (photos or the settings backup) are still waiting, so it costs nothing otherwise.
 cat > "$AGENT" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -90,7 +97,8 @@ cat > "$AGENT" <<'PLIST'
     <string>/bin/sh</string><string>-c</string>
     <string>D="$HOME/Library/Application Support/FujiImport"; sleep 3
 run() { touch "$D/auto-run"; exec /usr/bin/open -g "$HOME/Applications/Fuji Import.app"; }
-for d in /Volumes/*/DCIM/*FUJI /Volumes/*/DCIM/*/*.RAF /Volumes/*/DCIM/*/*.raf; do [ -e "$d" ] &amp;&amp; run; done
+for d in /Volumes/*/DCIM/*FUJI /Volumes/*/DCIM/*/*.RAF /Volumes/*/DCIM/*/*.raf \
+         /Volumes/*/DCIM/[1-9][0-9][0-9][0-9A-Za-z_][0-9A-Za-z_][0-9A-Za-z_][0-9A-Za-z_][0-9A-Za-z_]; do [ -e "$d" ] &amp;&amp; run; done
 grep -q '"card"' "$D/pending.json" 2>/dev/null &amp;&amp; run
 [ -e "$D/backup-pending.json" ] &amp;&amp; run; exit 0</string>
   </array>

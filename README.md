@@ -1,6 +1,6 @@
 # Fuji Import
 
-Copies new photos from a Fujifilm SD card into a cloud folder (Nextcloud) as soon as the card is inserted on a Mac, then tells you when every file has reached the server and the card is safe to format.
+Copies new photos from a camera's SD card (made for Fujifilm; [other makes](#other-cameras) should work too) into a cloud folder (Nextcloud) as soon as the card is inserted on a Mac, then tells you when every file has reached the server and the card is safe to format.
 
 ## Install
 
@@ -38,7 +38,7 @@ Renaming or moving the destination folder inside Nextcloud is followed automatic
 
 ## How it works
 
-1. A LaunchAgent runs at login, on every mount and every 5 minutes. It starts the app only if a camera card is present (`/Volumes/*/DCIM/*FUJI`, or RAF files in `DCIM`) or uploads (photos or the settings backup) are still awaiting confirmation.
+1. A LaunchAgent runs at login, on every mount and every 5 minutes. It starts the app only if a camera card is present (`/Volumes/*/DCIM/*FUJI`, RAF files in `DCIM`, or any camera folder such as `DCIM/100CANON` on a FAT or exFAT card) or uploads (photos or the settings backup) are still awaiting confirmation.
 2. Each new file (not in the import history) is read from the card while bypassing the RAM cache, written to a private staging folder, flushed to disk (`F_FULLFSYNC`), then read again from both card and copy. All three checksums must match.
 3. The copy is moved into the destination without ever overwriting: if a different file has the same name (camera counter reset), the new one gets a date suffix. Then it is recorded in the history, with its checksum. If a file's time on the card later shifts (clock or daylight saving change), the checksum shows it is the same photo, so photos you deleted don't come back.
 4. The app asks macOS's File Provider for each file's upload state, the same state Finder's cloud icons show. When every file from the card is uploaded, it announces "Safe to format". Errors and long delays raise an alert.
@@ -49,7 +49,9 @@ The card is only ever read. The Mac is kept awake during an import.
 
 The camera's format menu only says Slot 1 or Slot 2, and cards of the same size look alike. So the "safe to format" message ends with the card's last photo: frame number and time, as the camera shows them in playback.
 
-"Safe to format" means every file reached Nextcloud, not that it is all still there: if you delete or move photos afterwards, the card is not re-checked against your folder.
+"Safe to format" means every file reached Nextcloud, not that it is all still there: if you delete or move photos afterwards, the card is not re-checked against your folder. Photos you delete or edit in Nextcloud are never imported again from the card.
+
+If a photo is deleted, moved out of the folder or saved over **before** its upload was confirmed, the card is not called safe. You get *"Please check before formatting your 32 GB card"* instead: the original from the card may not be on Nextcloud.
 
 **Before formatting a slot,** play back its last photo. It must match the last "safe to format" message.
 
@@ -64,11 +66,26 @@ On the X-T4: playback shows the slot icon and the frame number (`101-1122`) at t
 | Card pulled out mid-import | Alert with how many files were not imported. Reinsert to finish. Never reported safe to format. |
 | Crash, power loss, killed process | Partial copies are discarded on next run; finished files are on disk. Reinsert to finish. |
 | Network down, Nextcloud closed or server down | Files wait on the Mac. If Nextcloud isn't running, it is started. Upload errors raise an alert only if they last over 10 minutes (short outages clear by themselves); after an hour without upload, a reminder. |
-| Nextcloud folder unavailable | Nothing is imported; alert. |
+| Nextcloud folder unavailable | Nothing is imported; alert. Waiting uploads keep waiting: they are not taken for deleted photos. |
+| Photo deleted, moved out or saved over before its upload was confirmed | "Please check before formatting" alert. The card is never reported safe to format. |
+| Photo folder renamed or moved in Nextcloud while uploads wait | Followed: uploads are confirmed in the new place. |
+| Photo deleted, moved or edited after "safe to format" | Nothing: it is not imported again, and an edit saved over it is kept. |
+| Clock or time zone changed (file times on the card shift) | Each photo is recognised by its checksum, so nothing is imported twice and deleted photos stay deleted. |
 | Card read error or bad copy | File is skipped and listed; alert says not to format. |
 | Disk full | Nothing is imported; alert. |
 | Restart, logout, sleep | Picks up at login: a card left in is imported, waiting uploads are checked again, and Nextcloud is started if needed. |
 | Mac lost | History and settings are in Nextcloud. Anything not yet "safe to format" is still on the card. |
+
+## Other cameras
+
+Any card a camera formatted should work: the app looks for a camera folder in `DCIM` (`100CANON`, `100MSDCF`, `100NCZ_6`…, as the DCF standard names them) on a FAT or exFAT card. A Mac disk (APFS, HFS+) holding a copy of an old card is ignored. Fujifilm cards are found as before, on any file system.
+
+File types imported by default: JPEG, HEIF/HEIC, TIFF, MOV, MP4, and the RAW formats of Fujifilm (RAF), Canon (CR3, CR2, CRW), Nikon (NEF, NRW), Sony (ARW, SRF, SR2), Panasonic (RW2), OM System/Olympus (ORF), Pentax (PEF), Leica, Ricoh and others (DNG), Samsung, Sigma, Hasselblad, Phase One, GoPro (GPR) and Insta360. Running `./install.sh` again adds new types to an existing setup and keeps any you added.
+
+**Not tested with a real camera of another make,** only with virtual cards laid out like theirs. Known limits:
+
+- Only files in `DCIM` are imported. Cameras that save video elsewhere (Sony's `PRIVATE/M4ROOT`, AVCHD) won't have their videos imported.
+- "Last photo" in the safe-to-format message uses the folder and file numbers (`100-0042` for `100CANON/IMG_0042.CR3`), which matches most cameras' playback, but not all.
 
 ## Settings backup
 
@@ -82,7 +99,8 @@ You are warned if a backup can't be written, or hasn't reached Nextcloud after a
 - `upload_status.swift`: reads upload state from the File Provider, compiled at install
 - `app/`: the Fuji Import app (button, permissions, notifications) and its icon, built at install
 - `install.sh`, `uninstall.sh`
-- `tests/run.sh`: failure tests on virtual cards (crash, card removal, name clash, missing drive, two cards, eject, re-insertion, upload errors, settings backup and restore)
+- `tests/run.sh`: failure tests on virtual cards (crash, card removal, name clash, missing drive, two cards, eject, re-insertion, upload errors, settings backup and restore, other makes), then `tests/test_importer.py`. macOS only.
+- `tests/test_importer.py`: what happens after import (deleting, moving and editing in Nextcloud before and after upload, clock shifts, checksum failures, other makes' card layouts), on cards made of plain folders. Runs anywhere: `python3 tests/test_importer.py`
 - `tests/card-check.sh`: read-only check with a real card inserted
 
 Runtime data: `~/Library/Application Support/FujiImport` (`config.json`, `imported.txt`, `pending.json`, `cards.json`, `import.log`).
