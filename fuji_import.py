@@ -109,7 +109,11 @@ def write_atomically(path, text):
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(text)
     fsync_file(tmp)
-    os.replace(tmp, path)
+    try:
+        os.replace(tmp, path)
+    except OSError:     # e.g. the target is locked in Nextcloud: leave no stray .tmp next to it
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def digest(path, nocache=True):

@@ -25,7 +25,7 @@ func draw(_ px: Int, symbol: String, colors: (NSColor, NSColor), size: CGFloat =
     guard let glyph = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
         .withSymbolConfiguration(config) else { fatalError("no SF Symbol named \(symbol)") }
     let box = glyph.size
-    // Tint the monochrome glyph white; this keeps its cut-outs (the arrow in the cloud, the "!" in the triangle).
+    // Tint the monochrome glyph white, keeping any cut-outs.
     let image = NSImage(size: box, flipped: false) { rect in
         glyph.draw(in: rect)
         NSColor.white.set()
@@ -45,13 +45,13 @@ for base in [16, 32, 128, 256, 512] {
 
 // State icons: same tile, same white glyph; the colour says how things stand (blue: working, green: safe,
 // orange: don't format).
-let stateIcons: [(String, String, (NSColor, NSColor), CGFloat, NSFont.Weight)] = [
-    ("import", "arrow.down", blue, 0.40, .semibold),
-    ("upload", "icloud.and.arrow.up.fill", blue, 0.34, .regular),
-    ("safe", "checkmark", (rgb(0.22, 0.78, 0.40), rgb(0.08, 0.56, 0.25)), 0.40, .bold),
-    ("problem", "exclamationmark.triangle.fill", (rgb(1.00, 0.62, 0.15), rgb(0.92, 0.38, 0.05)), 0.36, .regular),
+let stateIcons: [(String, String, (NSColor, NSColor), CGFloat)] = [
+    ("import", "arrow.down", blue, 0.40),
+    ("upload", "icloud.and.arrow.up", blue, 0.36),
+    ("safe", "checkmark", (rgb(0.22, 0.78, 0.40), rgb(0.08, 0.56, 0.25)), 0.36),
+    ("problem", "exclamationmark.triangle", (rgb(1.00, 0.62, 0.15), rgb(0.92, 0.38, 0.05)), 0.38),
 ]
-for (name, symbol, colors, size, weight) in stateIcons {
-    try! draw(256, symbol: symbol, colors: colors, size: size, weight: weight)
+for (name, symbol, colors, size) in stateIcons {   // line glyphs at one weight, so every stroke has the same width
+    try! draw(256, symbol: symbol, colors: colors, size: size, weight: .semibold)
         .write(to: states.appendingPathComponent("\(name).png"))
 }
