@@ -420,11 +420,29 @@ def last_photo(rec):
     return f"Last photo: {rec['last']}, {shot}."
 
 
-def announce(rec):
-    """Tell the user where a card stands."""
+def eject(rec, cfg):
+    """Eject a card that is safe to format, if it is still inserted. Returns a sentence for the message."""
+    mount = Path(rec.get("mount", ""))
+    try:    # the mount point may now hold another card with the same volume name: check it is this one
+        if not rec.get("mount") or not (mount / "DCIM").is_dir() or card_info(mount, cfg)["id"] != rec["id"]:
+            return ""
+    except OSError:
+        return ""
+    r = subprocess.run(["diskutil", "eject", str(mount)], capture_output=True, text=True)
+    if r.returncode:
+        log(f"Could not eject {mount}: {(r.stderr or r.stdout).strip()}")
+        return "Couldn't eject it (an app may be using it): eject it in Finder. "
+    log(f"Ejected {mount}")
+    return "The card was ejected. "
+
+
+def announce(rec, cfg=None):
+    """Tell the user where a card stands; eject it once it is safe to format, if enabled."""
     state, n, name = rec["state"], rec["count"], card_name(rec)
     if state == "safe":
-        notify(f"✅ The {name} is safe to format", "Everything is on Nextcloud. " + last_photo(rec), "safe")
+        ejected = eject(rec, cfg) if cfg and cfg.get("eject_when_done") else ""
+        notify(f"✅ The {name} is safe to format", "Everything is on Nextcloud. " + ejected + last_photo(rec),
+               "safe")
     elif state == "uploading":
         notify(f"☁️ Uploading from the {name}", f"{n} files left. Don't format yet.")
     elif state == "check":
@@ -461,7 +479,7 @@ def refresh_cards(cfg, quiet=False):
             rec["state"], rec["count"] = state, n
             if not quiet and state != prev and (state == "check" or
                                                  state == "safe" and prev in ("uploading", "check", "incomplete")):
-                announce(rec)
+                announce(rec, cfg)
     return data
 
 
@@ -623,7 +641,7 @@ def main():
             with card_db() as data:
                 rec = data["cards"].setdefault(info["id"], {})
                 seen[card] = time.time() - rec.get("seen", 0) > 400     # inserted now, not the 5-minute recheck
-                rec.update(info, seen=time.time())
+                rec.update(info, seen=time.time(), mount=str(card))
                 if seen[card] or manual:
                     log(f"{card_name(rec)} inserted ({card.name}, id {info['id']}): {rec['photos']} photos, "
                         f"{rec['first']} → {rec['last']}")
@@ -647,9 +665,7 @@ def main():
                 imported = True
             rec = refresh_cards(cfg, quiet=True)["cards"][info["id"]]
             if result is None and (seen[card] or manual):    # nothing new on it: say where it stands
-                announce(rec)
-            if ok and cfg.get("eject_when_done"):
-                subprocess.run(["diskutil", "eject", str(card)], capture_output=True)
+                announce(rec, cfg)
     waiting = check_uploads(cfg)
     if manual and not done:     # button clicked with no card in: say whether uploads are done
         if waiting:

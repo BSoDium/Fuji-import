@@ -24,9 +24,10 @@ cd fuji-import
 - **Automatic:** insert a card. Notifications tell you where it stands:
   - 📥 **Importing the 32 GB card**: keep the card in.
   - ☁️ **Uploading from the 32 GB card**: copied to the Mac, not yet on Nextcloud. Don't format.
-  - ✅ **The 32 GB card is safe to format**: everything is on Nextcloud. Last photo: 101-1122, 4 Dec 18:08.
+  - ✅ **The 32 GB card is safe to format**: everything is on Nextcloud. The card was ejected. Last photo: 101-1122, 4 Dec 18:08.
   - ⚠️ **Don't format the 32 GB card**: something went wrong. These also open an alert, so they can't be missed.
 - **Button:** open **Fuji Import** (in `~/Applications`, or via Spotlight). It imports any inserted card and tells you where it stands. With no card in, it says whether uploads are finished.
+- **Eject:** a card is ejected once it is safe to format (not before), so you can pull it out and put it back in the camera. To turn this off, set `"eject_when_done": false` in `config.json`.
 - **Change folder:** `/usr/bin/python3 "$HOME/Library/Application Support/FujiImport/fuji_import.py" --choose-folder`
 - **Uninstall:** `bash "$HOME/Library/Application Support/FujiImport/uninstall.sh"`
 
@@ -34,7 +35,7 @@ Renaming or moving the destination folder inside Nextcloud is followed automatic
 
 ## How it works
 
-1. A LaunchAgent runs on every mount and every 5 minutes. It starts the app only if a camera card is present (`/Volumes/*/DCIM/*FUJI`, or RAF files in `DCIM`) or uploads are still awaiting confirmation.
+1. A LaunchAgent runs at login, on every mount and every 5 minutes. It starts the app only if a camera card is present (`/Volumes/*/DCIM/*FUJI`, or RAF files in `DCIM`) or uploads are still awaiting confirmation.
 2. Each new file (not in the import history) is read from the card while bypassing the RAM cache, written to a private staging folder, flushed to disk (`F_FULLFSYNC`), then read again from both card and copy. All three checksums must match.
 3. The copy is moved into the destination without ever overwriting: if a different file has the same name (camera counter reset), the new one gets a date suffix. Then it is recorded in the history.
 4. The app asks macOS's File Provider for each file's upload state, the same state Finder's cloud icons show. When every file from the card is uploaded, it announces "Safe to format". Errors and long delays raise an alert.
@@ -61,6 +62,7 @@ On the X-T4: playback shows the slot icon and the frame number (`101-1122`) at t
 | Nextcloud folder unavailable | Nothing is imported; alert. |
 | Card read error or bad copy | File is skipped and listed; alert says not to format. |
 | Disk full | Nothing is imported; alert. |
+| Restart, logout, sleep | Picks up at login: a card left in is imported, waiting uploads are checked again. Nextcloud must be set to launch at login. |
 | Mac lost | History and settings are in Nextcloud. Anything not yet "safe to format" is still on the card. |
 
 ## Files

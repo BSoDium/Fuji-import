@@ -92,5 +92,17 @@ cp "$T/config.ok" "$T/home/config.json"; run
 [ "$(cardstate 101-0500)" = safe ] && ok "B safe again once its new photo is uploaded" || bad "B not safe after import"
 hdiutil detach -force -quiet "$CARD2"
 
+echo "8. Eject once safe to format"
+/usr/bin/python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); c["eject_when_done"]=True; json.dump(c,open(sys.argv[1],"w"))' "$T/home/config.json"
+# Card B sits where card A was mounted: A's eject must not eject B.
+hdiutil detach -force -quiet "$CARD"; hdiutil attach -quiet -nobrowse -mountpoint "$CARD" "$T/card2.dmg" 2>/dev/null
+/usr/bin/python3 -c 'import sys; sys.argv=["x"]; sys.path.insert(0,"."); import fuji_import as f
+a = next(r for r in f.read_cards().values() if r["first"] == "100-0001"); print(repr(f.eject(a, f.load_config())))' > "$T/ej"
+[ "$(cat "$T/ej")" = "''" ] && [ -d "$CARD/DCIM" ] && ok "another card at the same place is not ejected" || bad "wrong card ejected"
+hdiutil detach -force -quiet "$CARD"; hdiutil attach -quiet -nobrowse -mountpoint "$CARD" "$T/card.dmg" 2>/dev/null
+echo "one more" > "$CARD/DCIM/100_FUJI/DSCF0013.JPG"; run
+[ ! -d "$CARD/DCIM" ] && grep -q "safe to format. Everything is on Nextcloud. The card was ejected." "$T/home/import.log" \
+  && ok "card ejected after its upload was confirmed" || bad "card not ejected"
+
 hdiutil detach -force -quiet "$CARD"
 echo; echo "$PASS passed, $FAIL failed"; [ "$FAIL" = 0 ]

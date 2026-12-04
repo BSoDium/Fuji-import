@@ -17,7 +17,7 @@ import glob, json, os, sys
 data, dest = sys.argv[1], sys.argv[2]
 cfg_path = os.path.join(data, "config.json")
 cfg = json.load(open(cfg_path)) if os.path.exists(cfg_path) else {
-    "extensions": ["jpg", "jpeg", "raf", "hif", "heif", "mov", "mp4"], "eject_when_done": False}
+    "extensions": ["jpg", "jpeg", "raf", "hif", "heif", "mov", "mp4"], "eject_when_done": True}
 if not dest and "destination" not in cfg:
     found = sorted(glob.glob(os.path.expanduser("~/Library/CloudStorage/*/FujiImport/config.json")))
     if not found:
@@ -51,7 +51,7 @@ plutil -replace CFBundleIdentifier -string local.fuji-import "$APP/Contents/Info
 plutil -replace NSRemovableVolumesUsageDescription -string "Read photos from your camera card." "$APP/Contents/Info.plist"
 codesign --force --deep -s - "$APP" 2>/dev/null
 
-# Runs on every mount (card inserted) and every 5 minutes. It starts the app only when a camera card is
+# Runs at login, on every mount (card inserted) and every 5 minutes. It starts the app only when a camera card is
 # present or uploads are still waiting for confirmation, so it costs nothing otherwise.
 cat > "$AGENT" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -66,6 +66,7 @@ for d in /Volumes/*/DCIM/*FUJI /Volumes/*/DCIM/*/*.RAF /Volumes/*/DCIM/*/*.raf; 
 grep -q '"card"' "$D/pending.json" 2>/dev/null &amp;&amp; run; exit 0</string>
   </array>
   <key>StartOnMount</key><true/>
+  <key>RunAtLoad</key><true/>
   <key>StartInterval</key><integer>300</integer>
 </dict></plist>
 PLIST
