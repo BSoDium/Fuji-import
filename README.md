@@ -34,6 +34,8 @@ cd fuji-import
 
 Renaming or moving the destination folder inside Nextcloud is followed automatically. If it can't be found, you're asked to pick a folder.
 
+**Notifications on a new Mac:** in System Settings > Notifications > Fuji Import, turn on *Allow notifications* and turn off *Summarise notifications*, so "Don't format" is never reworded. We found no way for an app to opt out itself.
+
 ## How it works
 
 1. A LaunchAgent runs at login, on every mount and every 5 minutes. It starts the app only if a camera card is present (`/Volumes/*/DCIM/*FUJI`, or RAF files in `DCIM`) or uploads are still awaiting confirmation.

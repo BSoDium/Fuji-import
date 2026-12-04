@@ -93,3 +93,4 @@ FUJI_IMPORT_QUIET=1 /usr/bin/python3 "$DATA/fuji_import.py" --backup
 launchctl bootout "gui/$(id -u)/local.fuji-import" 2>/dev/null || true
 launchctl bootstrap "gui/$(id -u)" "$AGENT"
 echo "Installed: $APP"
+echo "Notifications: allow Fuji Import in System Settings > Notifications, and turn off 'Summarise notifications' there (apps can't do it themselves)."
