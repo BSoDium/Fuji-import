@@ -13,7 +13,7 @@ from pathlib import Path
 
 HOME_DIR = Path(os.environ.get("FUJI_IMPORT_HOME", Path.home() / "Library/Application Support/FujiImport"))
 CONFIG = HOME_DIR / "config.json"
-LEDGER = HOME_DIR / "imported.txt"      # name|size|mtime of every file already imported
+LEDGER = HOME_DIR / "imported.txt"      # name|size|mtime of every file already imported, plus its checksum
 PENDING = HOME_DIR / "pending.json"     # imported files not yet confirmed on the server
 CARDS = HOME_DIR / "cards.json"         # every card seen: what is on it and whether it is safe to format
 LOG = HOME_DIR / "import.log"
@@ -386,6 +386,51 @@ def card_files(card, cfg):
             yield src, f"{src.name}|{s.st_size}|{int(s.st_mtime)}", s
 
 
+def recognise(card, cfg):
+    """A file's time on the card is not fixed: FAT stores local time, so a clock change can shift it. Each imported
+    file therefore also has a "sha|name|size|mtime|checksum" line in the history. A file with a known name and size
+    but another time is read and compared: same content means already imported, so a photo you deleted since does not
+    come back. Files imported before checksums were recorded get theirs here, once."""
+    seen = read_ledger(cfg)
+    hashed, known = set(), {}
+    for line in seen:
+        if line.startswith("sha|"):
+            _, name, size, mtime, h = line.split("|")
+            key = f"{name}|{size}|{mtime}"
+            hashed.add(key)
+            known.setdefault((name, size), {})[h] = key
+    added, renamed = False, {}
+    for src, key, s in card_files(card, cfg):
+        same = known.get((src.name, str(s.st_size)))
+        if key in hashed or (key not in seen and not same):
+            continue
+        try:
+            h = digest(src)
+        except OSError as e:
+            log(f"Cannot read {src}: {e}")      # stays unrecognised: the import will try it and report
+            continue
+        if key not in seen:
+            if h not in same:
+                continue                        # same name and size, different photo: import it
+            renamed[same[h]] = key
+            append_durably(LEDGER, key)
+            log(f"{src.name}: already imported, only its time differs")
+        append_durably(LEDGER, f"sha|{key}|{h}")
+        added = True
+    if renamed:     # an upload still waiting, or never confirmed, follows the file to its new key
+        batches = load_pending()
+        for b in batches:
+            b["keys"] = {p: renamed.get(k, k) for p, k in b.get("keys", {}).items()}
+        save_pending(batches)
+        with card_db() as data:
+            for rec in data["cards"].values():
+                if "unconfirmed" in rec:
+                    rec["unconfirmed"] = sorted(set(rec["unconfirmed"]) |
+                                                {renamed[k] for k in rec["unconfirmed"] if k in renamed})
+    if added:
+        backup_state(cfg)
+
+
 def frame(src):
     """Frame number as the camera shows it in playback: folder 101_FUJI + DSCF1120.RAF -> 101-1120."""
     folder, number = re.match(r"\d{3}", src.parent.name), re.search(r"\d{4}$", src.stem)
@@ -552,12 +597,15 @@ def eject(rec, cfg):
     return "The card has been ejected. "
 
 
-def announce(rec, cfg=None):
+def announce(rec, cfg=None, earlier=False):
     """Tell the user where a card stands; eject it once it is safe to format, if enabled."""
     state, n, name = rec["state"], rec["count"], card_name(rec)
     if state == "safe":
         ejected = eject(rec, cfg) if cfg and cfg.get("eject_when_done") else ""
-        notify(f"✅ Your {name} is safe to format", "All your files have been backed up to Nextcloud. " + ejected
+        # earlier: nothing new on the card. Say what is known: it was uploaded, not that it is all still there.
+        backed_up = ("All the files on this card were backed up to Nextcloud earlier. " if earlier
+                     else "All your files have been backed up to Nextcloud. ")
+        notify(f"✅ Your {name} is safe to format", backed_up + ejected
                + last_photo(rec),
                "safe", rec)
     elif state == "uploading":
@@ -628,6 +676,7 @@ def import_card(card, rec, folder, cfg):
             keys[str(dst)] = key
             copied += new
             append_durably(LEDGER, key)
+            append_durably(LEDGER, f"sha|{key}|{h}")
             done += 1
         except CardGone:
             tmp.unlink(missing_ok=True)
@@ -775,6 +824,8 @@ def main():
         if not new:
             break
         seen = {}
+        for card in new:
+            recognise(card, cfg)
         for card in new:            # record what is on each card first, so its state is right even if we stop
             info = card_info(card, cfg)
             with card_db() as data:
@@ -806,7 +857,7 @@ def main():
                 imported = True
             rec = refresh_cards(cfg, quiet=True)["cards"][info["id"]]
             if result is None and (seen[card] or manual):    # nothing new on it: say where it stands
-                announce(rec, cfg)
+                announce(rec, cfg, earlier=True)
     waiting = check_uploads(cfg)
     if manual and not done:     # button clicked with no card in: say whether uploads are done
         if waiting:

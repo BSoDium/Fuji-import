@@ -161,5 +161,20 @@ FUJI_IMPORT_BACKUP_GRACE=0 run --check; FUJI_IMPORT_BACKUP_GRACE=0 run --check
 mv "$T/upload-status.real" "$T/home/upload-status"; run --check
 [ ! -e "$T/home/backup-pending.json" ] && ok "followed until uploaded" || bad "still pending"
 
+echo "14. Culled photos stay deleted when file times on the card shift"
+echo '{"destination":"'"$T/dest"'","extensions":["jpg","raf"]}' > "$T/home/config.json"
+hdiutil attach -quiet -nobrowse -mountpoint "$CARD" "$T/card.dmg" 2>/dev/null
+P="$CARD/DCIM/100_FUJI/DSCF0002.JPG"; shift_time() { /usr/bin/python3 -c 'import os,sys; s=os.stat(sys.argv[1]); os.utime(sys.argv[1],(s.st_atime,s.st_mtime+3600))' "$1"; }
+sed -i '' '/^sha|/d' "$T/home/imported.txt"; run      # history from an earlier version: checksums get filled in
+grep -q "^sha|DSCF0002.JPG|" "$T/home/imported.txt" && ok "checksums added to older history" || bad "no checksum recorded"
+rm -f "$T"/dest/DSCF0002*; shift_time "$P"; run
+[ ! -e "$T/dest/DSCF0002.JPG" ] && ok "not imported again after an hour's shift" || bad "deleted photo came back"
+[ "$(cardstate 100-0001)" = safe ] && ok "card still safe" || bad "card state $(cardstate 100-0001)"
+L=$(wc -l < "$T/home/import.log"); run --manual
+tail -n +$((L+1)) "$T/home/import.log" | grep -q "were backed up to Nextcloud earlier" && ok "old card: says backed up earlier" || bad "wrong wording"
+hdiutil attach -quiet -nobrowse -mountpoint "$CARD" "$T/card.dmg" 2>/dev/null
+printf 'jpg 9999\n' > "$P"; shift_time "$P"; run     # same name and size, other content
+grep -qx "jpg 9999" "$T/dest/DSCF0002.JPG" 2>/dev/null && ok "different photo with the same name and size is imported" || bad "new photo skipped"
+
 hdiutil detach -force -quiet "$CARD" 2>/dev/null
 echo; echo "$PASS passed, $FAIL failed"; [ "$FAIL" = 0 ]

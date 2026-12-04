@@ -40,7 +40,7 @@ Renaming or moving the destination folder inside Nextcloud is followed automatic
 
 1. A LaunchAgent runs at login, on every mount and every 5 minutes. It starts the app only if a camera card is present (`/Volumes/*/DCIM/*FUJI`, or RAF files in `DCIM`) or uploads (photos or the settings backup) are still awaiting confirmation.
 2. Each new file (not in the import history) is read from the card while bypassing the RAM cache, written to a private staging folder, flushed to disk (`F_FULLFSYNC`), then read again from both card and copy. All three checksums must match.
-3. The copy is moved into the destination without ever overwriting: if a different file has the same name (camera counter reset), the new one gets a date suffix. Then it is recorded in the history.
+3. The copy is moved into the destination without ever overwriting: if a different file has the same name (camera counter reset), the new one gets a date suffix. Then it is recorded in the history, with its checksum. If a file's time on the card later shifts (clock or daylight saving change), the checksum shows it is the same photo, so photos you deleted don't come back.
 4. The app asks macOS's File Provider for each file's upload state, the same state Finder's cloud icons show. When every file from the card is uploaded, it announces "Safe to format". Errors and long delays raise an alert.
 
 The card is only ever read. The Mac is kept awake during an import.
@@ -48,6 +48,8 @@ The card is only ever read. The Mac is kept awake during an import.
 ## Formatting the right card
 
 The camera's format menu only says Slot 1 or Slot 2, and cards of the same size look alike. So the "safe to format" message ends with the card's last photo: frame number and time, as the camera shows them in playback.
+
+"Safe to format" means every file reached Nextcloud, not that it is all still there: if you delete or move photos afterwards, the card is not re-checked against your folder.
 
 **Before formatting a slot,** play back its last photo. It must match the last "safe to format" message.
 
