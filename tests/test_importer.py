@@ -86,7 +86,8 @@ class Importer(unittest.TestCase):
     def run_app(self, *args):
         """One run of the importer, as the LaunchAgent or the button starts it."""
         sys.argv = ["fuji_import.py", *args]
-        with contextlib.redirect_stdout(io.StringIO()):
+        with contextlib.redirect_stdout(io.StringIO()), warnings.catch_warnings():
+            warnings.simplefilter("ignore", ResourceWarning)   # the importer keeps its lock open until it exits
             self.f.main()
 
     def log(self):
@@ -560,5 +561,4 @@ class OtherCameras(Importer):
 
 
 if __name__ == "__main__":
-    warnings.simplefilter("ignore", ResourceWarning)   # the importer keeps its lock file open until it exits
     unittest.main(verbosity=2)
