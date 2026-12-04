@@ -362,11 +362,21 @@ def card_info(card, cfg):
     total = shutil.disk_usage(card).total
     files = list(card_files(card, cfg))
     frames = sorted({(src.parent.name, src.stem): src for src, _, _ in files}.items())
-    vol_id = info.get("VolumeUUID") or f"{card.name}|{total}"
     disk = info.get("ParentWholeDisk")
+    hw = hardware_serial(disk) if disk else None
+    # Identity: the card's own serial when the reader reports it. Fujifilm cameras format cards without a volume
+    # serial (VolumeUUID is all zeros), so that is only used if it is real; otherwise the first file on the card,
+    # which stays the same until the card is formatted.
+    vol = info.get("VolumeUUID") or ""
+    if hw:
+        cid = f"hw:{hw}"
+    elif vol and vol.strip("0-"):
+        cid = vol
+    else:
+        cid = f"{card.name}|{total}|{files[0][1] if files else 'empty'}"
     return {
-        "id": vol_id,                                   # changes when the camera formats the card
-        "hw": hardware_serial(disk) if disk else None,  # does not change; used for nicknames
+        "id": cid,
+        "hw": hw,                                       # does not change when formatted; used for nicknames
         "volume": card.name, "capacity": total, "photos": len(frames),
         "first": frame(frames[0][1]) if frames else None, "last": frame(frames[-1][1]) if frames else None,
         "last_shot": max((s.st_mtime for _, _, s in files), default=None),
@@ -403,6 +413,8 @@ def restore_names(cfg):
     except (OSError, ValueError):
         return
     with card_db() as data:
+        for cid in [c for c in data["cards"] if not c.strip("0-")]:
+            del data["cards"][cid]          # blank Fujifilm volume ID used by an earlier version; rebuilt on scan
         for rec in data["cards"].values():
             rec.pop("importing", None)      # left over from a crash; we hold the import lock
         if saved and not data["names"]:

@@ -12,7 +12,7 @@ for card in found:
     info = f.card_info(card, cfg)
     print(f"\nCard in the Mac as \"{card.name}\"")
     print(f"  Description : {f.label(info, {})}: {f.contents(info)}")
-    print(f"  Volume ID   : {info['id']}  (changes when the camera formats the card)")
+    print(f"  Card ID     : {info['id']}")
     print(f"  Card serial : {info['hw'] or 'NOT REPORTED: nicknames will reset after each format'}")
     print(f"  On camera   : play back this card; the last photo should show {info['last']} "
           f"and {f.when(info['last_shot'])}")

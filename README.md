@@ -60,7 +60,7 @@ The camera's format menu only says Slot 1 or Slot 2, and every card from one cam
 
 On the X-T4: during playback the top right shows the slot icon and the frame number as `folder-file` (`101-1120`). Press and hold the playback button to switch slots (playback menu > SWITCH SLOT). FORMAT (set-up menu > USER SETTING) then asks for the slot: pick the one you just checked.
 
-"Safe" is worked out from the files actually on the card: new photos on it make it unsafe again until they are imported and uploaded. A card is identified by its volume ID (which changes when the camera formats it) and, where the card reader reports it, by its hardware serial, so nicknames survive formatting. Without a serial, a nickname must be given again after each format.
+"Safe" is worked out from the files actually on the card: new photos on it make it unsafe again until they are imported and uploaded. A card is identified by its own serial number, which the Mac's built-in reader reports and formatting doesn't change, so nicknames stay. (Fujifilm cameras leave the volume ID blank, so it can't tell cards apart.) With a reader that doesn't report the serial, a card is identified by its first file instead, and its nickname must be given again after each format.
 
 ## Files
 

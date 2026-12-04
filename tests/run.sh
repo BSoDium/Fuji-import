@@ -21,8 +21,15 @@ verify() {  # every card file has an identical copy in dest; nothing partial any
   [ "$missing" = 0 ] && [ -z "$(ls -A "$T/home/staging")" ]
 }
 wait_files() { while [ "$(ls "$T/dest" | wc -l)" -lt "$1" ]; do perl -e 'select(undef,undef,undef,0.05)'; done; }
-hdiutil create -quiet -size 400m -fs MS-DOS -volname CARD -ov "$T/card.dmg"
-mkdir -p "$CARD"; hdiutil attach -quiet -nobrowse -mountpoint "$CARD" "$T/card.dmg"
+# Virtual card formatted like a Fujifilm camera does it: FAT with a zero volume serial (macOS VolumeUUID 0000…).
+mkcard() {  # mkcard <dmg> <size> <mountpoint>
+  hdiutil create -quiet -size "$2" -fs MS-DOS -layout MBRSPUD -volname CARD -ov "$1"
+  local dev; dev=$(hdiutil attach -nomount "$1" 2>/dev/null | awk 'NR==1{print $1}')
+  newfs_msdos -I 0 -v CARD "${dev/disk/rdisk}s1" >/dev/null
+  hdiutil detach -quiet "$dev"; mkdir -p "$3"; hdiutil attach -quiet -nobrowse -mountpoint "$3" "$1" 2>/dev/null
+}
+mkcard "$T/card.dmg" 400m "$CARD"
+diskutil info "$CARD" | grep -q "Volume UUID: *00000000-0000-0000-0000-000000000000" && echo "  (virtual card has a blank volume ID, like a camera-formatted card)"
 mkdir -p "$CARD/DCIM/100_FUJI"
 for i in $(seq 1 12 | xargs printf "%04d "); do head -c 25000000 /dev/urandom > "$CARD/DCIM/100_FUJI/DSCF$i.RAF"; echo "jpg $i" > "$CARD/DCIM/100_FUJI/DSCF$i.JPG"; done
 state() { /usr/bin/python3 -c 'import json,sys; c=json.load(open(sys.argv[1]))["cards"]; print(" ".join(sorted(r["state"] for r in c.values())))' "$T/home/cards.json"; }
@@ -42,7 +49,7 @@ hdiutil detach -force -quiet "$CARD"; wait $P; rc=$?
 grep -q "was removed during import" "$T/home/import.log" && ok "removal reported (exit $rc)" || bad "removal not reported"
 [ "$(state)" = incomplete ] && ok "card state: not fully imported" || bad "incomplete card state is $(state)"
 tail -n +$((L+1)) "$T/home/import.log" | grep -q "is safe to format" && bad "incomplete card called safe" || ok "never called safe to format"
-hdiutil attach -quiet -nobrowse -mountpoint "$CARD" "$T/card.dmg"; run
+hdiutil attach -quiet -nobrowse -mountpoint "$CARD" "$T/card.dmg" 2>/dev/null; run
 verify && ok "reinsert finished the import, all copies identical" || bad "data mismatch after removal"
 
 echo "3. Same file name, different photo (camera counter reset)"
@@ -71,9 +78,8 @@ grep "is safe to format" "$T/home/import.log" | grep -q "frames 100-0001 → .*l
   && ok "card identified by frame numbers to check in playback" || bad "safe message lacks frame numbers"
 [ "$(state)" = safe ] && ok "card state: safe" || bad "card state is $(state)"
 
-echo "7. Second card with the same volume name"
-hdiutil create -quiet -size 50m -fs MS-DOS -volname CARD -ov "$T/card2.dmg"
-CARD2="$T/vols/CARD2"; mkdir -p "$CARD2"; hdiutil attach -quiet -nobrowse -mountpoint "$CARD2" "$T/card2.dmg"
+echo "7. Second card with the same volume name and blank volume ID"
+CARD2="$T/vols/CARD2"; mkcard "$T/card2.dmg" 50m "$CARD2"
 mkdir -p "$CARD2/DCIM/101_FUJI"; echo b1 > "$CARD2/DCIM/101_FUJI/DSCF0500.JPG"; echo b2 > "$CARD2/DCIM/101_FUJI/DSCF0501.JPG"
 run; [ "$(state)" = "safe safe" ] && ok "tracked as two separate cards" || bad "card states: $(state)"
 status | grep -q "frames 101-0500 → 101-0501" && status | grep -q "frames 100-0001 →" \
