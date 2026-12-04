@@ -67,7 +67,8 @@ On the X-T4: playback shows the slot icon and the frame number (`101-1122`) at t
 | Crash, power loss, killed process | Partial copies are discarded on next run; finished files are on disk. Reinsert to finish. |
 | Network down, Nextcloud closed or server down | Files wait on the Mac. If Nextcloud isn't running, it is started. Upload errors raise an alert only if they last over 10 minutes (short outages clear by themselves); after an hour without upload, a reminder. |
 | Nextcloud folder unavailable | Nothing is imported; alert. Waiting uploads keep waiting: they are not taken for deleted photos. |
-| Photo deleted, moved out or saved over before its upload was confirmed | "Please check before formatting" alert. The card is never reported safe to format. |
+| Photo deleted, moved out or saved over before its upload was confirmed | "Please check before formatting" alert. The card is never reported safe to format. An edit is recognised by its checksum while the file is on this Mac; once Nextcloud has uploaded and removed it from the Mac, only by its size. |
+| Videos or other media on the card that the app doesn't import | "Please check before formatting" alert naming them. The card is never reported safe to format. |
 | Photo folder renamed or moved in Nextcloud while uploads wait | Followed: uploads are confirmed in the new place. |
 | Photo deleted, moved or edited after "safe to format" | Nothing: it is not imported again, and an edit saved over it is kept. |
 | Clock or time zone changed (file times on the card shift) | Each photo is recognised by its checksum, so nothing is imported twice and deleted photos stay deleted. |
@@ -78,13 +79,13 @@ On the X-T4: playback shows the slot icon and the frame number (`101-1122`) at t
 
 ## Other cameras
 
-Any card a camera formatted should work: the app looks for a camera folder in `DCIM` (`100CANON`, `100MSDCF`, `100NCZ_6`…, as the DCF standard names them) on a FAT or exFAT card. A Mac disk (APFS, HFS+) holding a copy of an old card is ignored. Fujifilm cards are found as before, on any file system.
+Any card a camera formatted should work: the app looks for a camera folder in `DCIM` (`100CANON`, `100MSDCF`, `100NCZ_6`…, as the DCF standard names them) on a FAT or exFAT card that macOS reports as removable media. A Mac disk (APFS, HFS+) or an external SSD or hard disk holding a copy of an old card is ignored. Fujifilm cards are found as before, on any file system.
 
-File types imported by default: JPEG, HEIF/HEIC, TIFF, MOV, MP4, and the RAW formats of Fujifilm (RAF), Canon (CR3, CR2, CRW), Nikon (NEF, NRW), Sony (ARW, SRF, SR2), Panasonic (RW2), OM System/Olympus (ORF), Pentax (PEF), Leica, Ricoh and others (DNG), Samsung, Sigma, Hasselblad, Phase One, GoPro (GPR) and Insta360. Running `./install.sh` again adds new types to an existing setup and keeps any you added.
+File types imported by default: JPEG, HEIF/HEIC, TIFF, MOV, MP4, and the RAW formats of Fujifilm (RAF), Canon (CR3, CR2, CRW), Nikon (NEF, NRW), Sony (ARW, SRF, SR2), Panasonic (RW2), OM System/Olympus (ORF), Pentax (PEF), Leica, Ricoh and others (DNG), Samsung, Sigma, Hasselblad, Phase One, GoPro (GPR) and Insta360. Running `./install.sh` again adds types it hasn't offered before; types you added stay, and types you removed from `config.json` stay removed.
 
 **Not tested with a real camera of another make,** only with virtual cards laid out like theirs. Known limits:
 
-- Only files in `DCIM` are imported. Cameras that save video elsewhere (Sony's `PRIVATE/M4ROOT`, AVCHD) won't have their videos imported.
+- Only files in `DCIM` are imported. Cameras that save video elsewhere (Sony's `PRIVATE/M4ROOT`, AVCHD) won't have their videos imported. Such a card is never called safe to format: you get *"Please check before formatting"*, naming the files to copy yourself. The same goes for a photo, video or voice memo in `DCIM` whose type is not in your settings.
 - "Last photo" in the safe-to-format message uses the folder and file numbers (`100-0042` for `100CANON/IMG_0042.CR3`), which matches most cameras' playback, but not all.
 
 ## Settings backup

@@ -16,12 +16,17 @@ swiftc -O "$SRC/upload_status.swift" -o "$DATA/upload-status"
 import glob, json, os, sys
 data, dest = sys.argv[1], sys.argv[2]
 cfg_path = os.path.join(data, "config.json")
-# Same list as DEFAULT_EXTENSIONS in fuji_import.py: Fujifilm's file types, then other makes' RAW, photo and video.
-EXTENSIONS = ["jpg", "jpeg", "raf", "hif", "heif", "heic", "mov", "mp4",
-              "dng", "cr2", "cr3", "crw", "nef", "nrw", "arw", "srf", "sr2", "orf", "ori", "rw2", "pef",
-              "srw", "x3f", "3fr", "fff", "iiq", "rwl", "erf", "mrw", "kdc", "dcr", "gpr",
-              "tif", "tiff", "insp", "insv", "mts", "m2ts", "avi", "mxf", "crm", "lrv"]
-cfg = json.load(open(cfg_path)) if os.path.exists(cfg_path) else {"extensions": [], "eject_when_done": True}
+import ast
+def default_extensions(script):     # DEFAULT_EXTENSIONS from the importer, so the list lives in one place
+    try:
+        for node in ast.parse(open(script).read()).body:
+            if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "DEFAULT_EXTENSIONS":
+                return ast.literal_eval(node.value)
+    except (OSError, SyntaxError, ValueError):
+        pass
+    return []
+EXTENSIONS = default_extensions(os.path.join(data, "fuji_import.py"))
+cfg = json.load(open(cfg_path)) if os.path.exists(cfg_path) else {"extensions": [], "offered_extensions": [], "eject_when_done": True}
 if not dest and "destination" not in cfg:
     pattern = os.path.expanduser("~/Library/CloudStorage/*/FujiImport/")
     found = sorted(glob.glob(pattern + "backup-*.json"), key=os.path.basename, reverse=True)    # newest first
@@ -38,10 +43,15 @@ if not dest and "destination" not in cfg:
         sys.exit("No previous setup found in your cloud drives. Pass the destination folder: ./install.sh <folder>")
     root = os.path.dirname(os.path.dirname(path))
     cfg.update({k: v for k, v in old.items() if k not in ("destination", "destination_relative", "backup_dir")})
+    if "offered_extensions" not in old:     # backed up before this was kept: its types are the old defaults
+        cfg.pop("offered_extensions", None)
     dest = os.path.join(root, old.get("destination_relative") or old["destination"])
     print(f"Restored settings from {path}")
-# An update adds new file types and keeps any you added yourself.
-cfg["extensions"] = cfg.get("extensions", []) + [e for e in EXTENSIONS if e not in cfg.get("extensions", [])]
+# An update adds file types it hasn't offered before. Types you added stay, and types you removed stay removed.
+offered = cfg.get("offered_extensions", ["jpg", "jpeg", "raf", "hif", "heif", "mov", "mp4"])  # before this was kept
+cfg["extensions"] = cfg.get("extensions", []) + [e for e in EXTENSIONS
+                                                 if e not in offered and e not in cfg.get("extensions", [])]
+cfg["offered_extensions"] = sorted(set(offered) | set(EXTENSIONS))
 if dest:
     dest = os.path.abspath(os.path.expanduser(dest))
     if not os.path.isdir(dest):
