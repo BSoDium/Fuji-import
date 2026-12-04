@@ -15,7 +15,7 @@ HOME_DIR = Path(os.environ.get("FUJI_IMPORT_HOME", Path.home() / "Library/Applic
 CONFIG = HOME_DIR / "config.json"
 LEDGER = HOME_DIR / "imported.txt"      # name|size|mtime of every file already imported
 PENDING = HOME_DIR / "pending.json"     # imported files not yet confirmed on the server
-CARDS = HOME_DIR / "cards.json"         # every card seen: what is on it, its state, nicknames
+CARDS = HOME_DIR / "cards.json"         # every card seen: what is on it and whether it is safe to format
 LOG = HOME_DIR / "import.log"
 STAGING = HOME_DIR / "staging"          # partial copies never appear in the destination
 AUTO_MARK = HOME_DIR / "auto-run"       # touched by the LaunchAgent, absent for a manual click
@@ -48,16 +48,19 @@ def osascript(*lines, args=(), wait=True):
     return (subprocess.run if wait else subprocess.Popen)(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def notify(msg, problem=False, alert=False):
-    log(("PROBLEM: " if problem else "") + msg)
+def notify(headline, detail="", kind="info"):
+    """One notification: an icon headline ("✅ The 32 GB card is safe to format") and a short detail line.
+    Problems also open an alert, because a missed notification must not lead to a formatted card."""
+    problem = kind == "problem"
+    log(("PROBLEM: " if problem else "") + headline + (f". {detail}" if detail else ""))
     if QUIET:
         return
-    sound = ' sound name "Basso"' if problem else ' sound name "Glass"' if alert else ""
-    osascript("on run a", f'display notification (item 1 of a) with title "Fuji Import"{sound}', "end run", args=[msg])
-    if problem or alert:   # a notification can be missed; problems and "safe to format" must not be
-        kind = "warning" if problem else "informational"
-        osascript("on run a", f'display alert "Fuji Import" message (item 1 of a) as {kind}', "end run",
-                  args=[msg], wait=False)
+    sound = {"problem": "Basso", "safe": "Glass"}.get(kind)
+    osascript("on run a", 'display notification (item 2 of a) with title "Fuji Import" subtitle (item 1 of a)'
+              + (f' sound name "{sound}"' if sound else ""), "end run", args=[headline, detail])
+    if problem:
+        osascript("on run a", "display alert (item 1 of a) message (item 2 of a) as warning", "end run",
+                  args=[headline.lstrip("⚠️ "), detail], wait=False)
 
 
 # ---------------------------------------------------------------- files
@@ -216,9 +219,6 @@ def backup_state(cfg):
             portable["destination_relative"] = str(Path(cfg["destination"]).relative_to(root))
         write_atomically(b / "config.json", json.dumps(portable, indent=2, ensure_ascii=False) + "\n")
         write_atomically(b / "imported.txt", "\n".join(sorted(read_ledger(cfg))) + "\n")
-        names = read_cards()[1]
-        if names:
-            write_atomically(b / "names.json", json.dumps(names, indent=1, ensure_ascii=False) + "\n")
     except OSError as e:
         log(f"Could not back up state to {b}: {e}")
 
@@ -245,8 +245,8 @@ def destination(cfg):
         return path
     root = cloud_root(path)
     if root and not root.is_dir():
-        notify(f"The cloud drive {root.name} is not available. Is Nextcloud running? Nothing was imported; "
-               "the card is untouched.", problem=True)
+        notify("⚠️ Nextcloud isn't available", f"{root.name} is missing. Is Nextcloud running? Nothing was "
+               "imported; the card is untouched.", "problem")
         return None
     if inode and root:
         for base, dirs, _ in os.walk(root):
@@ -376,7 +376,7 @@ def card_info(card, cfg):
         cid = f"{card.name}|{total}|{files[0][1] if files else 'empty'}"
     return {
         "id": cid,
-        "hw": hw,                                       # does not change when formatted; used for nicknames
+        "hw": hw,                                       # does not change when formatted
         "volume": card.name, "capacity": total, "photos": len(frames),
         "first": frame(frames[0][1]) if frames else None, "last": frame(frames[-1][1]) if frames else None,
         "last_shot": max((s.st_mtime for _, _, s in files), default=None),
@@ -386,64 +386,52 @@ def card_info(card, cfg):
 
 @contextmanager
 def card_db():
-    """cards.json, locked for read-modify-write (the status window may write a nickname meanwhile)."""
+    """cards.json, locked for read-modify-write."""
     with (HOME_DIR / "cards.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         data = json.loads(CARDS.read_text()) if CARDS.exists() else {}
         data.setdefault("cards", {})
-        data.setdefault("names", {})
         yield data
         write_atomically(CARDS, json.dumps(data, indent=1, ensure_ascii=False) + "\n")
 
 
 def read_cards():
-    data = json.loads(CARDS.read_text()) if CARDS.exists() else {}
-    return data.get("cards", {}), data.get("names", {})
+    return json.loads(CARDS.read_text()).get("cards", {}) if CARDS.exists() else {}
 
 
-def nickname(rec, names):
-    return (names.get(f"hw:{rec['hw']}") if rec.get("hw") else None) or names.get(f"id:{rec['id']}")
-
-
-def restore_names(cfg):
-    """On a new Mac, bring back card nicknames from the cloud backup."""
-    b = backup_dir(cfg)
-    try:
-        saved = json.loads((b / "names.json").read_text()) if b and (b / "names.json").exists() else {}
-    except (OSError, ValueError):
-        return
+def tidy_cards():
     with card_db() as data:
         for cid in [c for c in data["cards"] if not c.strip("0-")]:
             del data["cards"][cid]          # blank Fujifilm volume ID used by an earlier version; rebuilt on scan
         for rec in data["cards"].values():
             rec.pop("importing", None)      # left over from a crash; we hold the import lock
-        if saved and not data["names"]:
-            data["names"].update(saved)
 
 
-def gb(n):
-    return f"{n / 1e9:.0f} GB" if n >= 10e9 else f"{n / 1e9:.1f} GB"
+def card_name(rec):
+    n = rec["capacity"]
+    return f"{n / 1e9:.0f} GB card" if n >= 10e9 else f"{n / 1e9:.1f} GB card"
 
 
-def when(t):
-    return time.strftime("%-d %b %H:%M", time.localtime(t)) if t else "?"
-
-
-def label(rec, names):
-    nick = nickname(rec, names)
-    return f'Card "{nick}" ({gb(rec["capacity"])})' if nick else f'The {gb(rec["capacity"])} card'
-
-
-def contents(rec):
+def last_photo(rec):
+    """What to compare with the camera's playback before formatting (several cards can have the same size)."""
     if not rec["photos"]:
-        return "no photos"
-    span = rec["first"] if rec["first"] == rec["last"] else f"{rec['first']} → {rec['last']}"
-    return f"{rec['photos']} photos, frames {span}, last shot {when(rec['last_shot'])}"
+        return "The card has no photos."
+    shot = time.strftime("%-d %b %H:%M", time.localtime(rec["last_shot"]))
+    return f"Last photo: {rec['last']}, {shot}."
 
 
-def check_hint(rec):
-    return (f"Before formatting, open playback for that slot: the last frame must be {rec['last']} "
-            f"(shot {when(rec['last_shot'])}).") if rec["photos"] else ""
+def announce(rec):
+    """Tell the user where a card stands."""
+    state, n, name = rec["state"], rec["count"], card_name(rec)
+    if state == "safe":
+        notify(f"✅ The {name} is safe to format", "Everything is on Nextcloud. " + last_photo(rec), "safe")
+    elif state == "uploading":
+        notify(f"☁️ Uploading from the {name}", f"{n} files left. Don't format yet.")
+    elif state == "check":
+        notify(f"⚠️ Check before formatting the {name}", f"{n} files were moved before their upload was "
+               "confirmed. Make sure they are on Nextcloud.", "problem")
+    elif state == "incomplete":
+        notify(f"⚠️ Don't format the {name}", f"{n} files aren't imported yet. Reinsert the card.", "problem")
 
 
 def card_state(rec, ledger, uploading, problems):
@@ -459,12 +447,11 @@ def card_state(rec, ledger, uploading, problems):
     return "safe", 0
 
 
-def refresh_cards(cfg, announce=True):
+def refresh_cards(cfg, quiet=False):
     """Recompute every card's state; announce cards that just became safe to format or need checking."""
     ledger, batches = read_ledger(cfg), load_pending()
     uploading = {b["keys"][p] for b in batches for p in b["files"] if p in b.get("keys", {})}
     with card_db() as data:
-        names = data["names"]
         for cid in [c for c, r in data["cards"].items()
                     if time.time() - r.get("seen", 0) > 180 * 86400 and r.get("state") == "safe"]:
             del data["cards"][cid]          # formatted long ago; keep the file small
@@ -472,32 +459,27 @@ def refresh_cards(cfg, announce=True):
             state, n = card_state(rec, ledger, uploading, set(rec.get("unconfirmed", [])))
             prev = rec.get("state")
             rec["state"], rec["count"] = state, n
-            if not announce or state == prev:
-                continue
-            if state == "safe" and prev in ("uploading", "check", "incomplete"):
-                notify(f"{label(rec, names)} is safe to format: everything on it is on the server ({contents(rec)}). "
-                       + check_hint(rec), alert=True)
-            elif state == "check":
-                notify(f"{label(rec, names)}: {n} files were moved before their upload could be confirmed. "
-                       "Check them on the server before formatting this card.", problem=True)
+            if not quiet and state != prev and (state == "check" or
+                                                 state == "safe" and prev in ("uploading", "check", "incomplete")):
+                announce(rec)
     return data
 
 
 # ---------------------------------------------------------------- import
 
-def import_card(card, rec, names, folder, cfg):
+def import_card(card, rec, folder, cfg):
     seen = read_ledger(cfg)
     todo = [(src, key, s.st_size) for src, key, s in card_files(card, cfg) if key not in seen]
-    name = label(rec, names)
+    name = card_name(rec)
     if not todo:
         return None, True
     need = sum(t[2] for t in todo)
     for where in (HOME_DIR, folder):
         if shutil.disk_usage(where).free < need + 2 * 10**9:
-            notify(f"{name}: not enough free space ({need / 1e9:.1f} GB needed). Nothing was imported. "
-                   "Don't format this card.", problem=True)
+            notify(f"⚠️ Don't format the {name}", f"Not enough free space ({need / 1e9:.1f} GB needed). "
+                   "Nothing was imported.", "problem")
             return [], False
-    notify(f"{name}: importing {len(todo)} files ({need / 1e9:.1f} GB). Keep the card in.")
+    notify(f"📥 Importing the {name}", f"{len(todo)} files, {need / 1e9:.1f} GB. Keep the card in.")
     placed, keys, copied, failed, done = [], {}, 0, [], 0
     for src, key, _ in todo:
         tmp = STAGING / src.name
@@ -512,8 +494,8 @@ def import_card(card, rec, names, folder, cfg):
         except CardGone:
             tmp.unlink(missing_ok=True)
             left = len(todo) - done
-            notify(f"{name} was removed during import. {done} of {len(todo)} files are safe; "
-                   f"{left} were not imported. Reinsert the card to finish. Don't format it.", problem=True)
+            notify(f"⚠️ Don't format the {name}", f"It was removed during import: {left} of {len(todo)} files "
+                   "weren't copied. Reinsert it to finish.", "problem")
             return (placed, keys), False
         except OSError as e:
             failed.append(src.name)
@@ -521,12 +503,12 @@ def import_card(card, rec, names, folder, cfg):
             if tmp.exists():
                 tmp.unlink()
     backup_state(cfg)
-    msg = f"{name}: {copied} copied, {len(placed) - copied} already there → {folder.name}."
+    log(f"{name}: {copied} copied, {len(placed) - copied} already there → {folder}")
     if failed:
-        notify(msg + f" {len(failed)} FAILED: {', '.join(failed[:5])}{'…' if len(failed) > 5 else ''}. "
-               "Do not format this card. See the log.", problem=True)
+        notify(f"⚠️ Don't format the {name}", f"{len(failed)} files couldn't be copied "
+               f"({', '.join(failed[:3])}{'…' if len(failed) > 3 else ''}). See the log.", "problem")
     else:
-        notify(msg + " Not safe to format yet: waiting for the upload.")
+        notify(f"☁️ Uploading from the {name}", f"{len(placed)} files copied to {folder.name}. Don't format yet.")
     return (placed, keys), not failed
 
 
@@ -566,10 +548,10 @@ def check_uploads(cfg):
     batches = load_pending()
     status = upload_status([p for b in batches for p in b["files"]])
     keep, waiting, moved = [], 0, {}
-    cards_, names = read_cards()
+    cards_ = read_cards()
     for b in batches:
         rec = cards_.get(b["card"])
-        name = label(rec, names) if rec else b["card"]
+        name = card_name(rec) if rec else "card"
         errors = [p for p in b["files"] if status.get(p, "").startswith("error")]
         missing = [p for p in b["files"] if status.get(p) == "missing"]
         b["files"] = [p for p in b["files"] if status.get(p) not in ("uploaded", "local", "missing")]
@@ -583,14 +565,14 @@ def check_uploads(cfg):
         age = time.time() - b["started"]
         if errors and time.time() - b["warned"] > 3600:
             b["warned"] = time.time()
-            notify(f"{name}: Nextcloud reports upload errors for {len(errors)} files "
-                   f"({status[errors[0]][6:]}). Don't format this card.", problem=True)
+            notify(f"⚠️ Don't format the {name}", f"Nextcloud can't upload {len(errors)} files "
+                   f"({status[errors[0]][6:]}).", "problem")
         elif age > 3600 and time.time() - b["warned"] > 6 * 3600:
             b["warned"] = time.time()
             running = subprocess.run(["pgrep", "-x", "Nextcloud"], capture_output=True).returncode == 0
-            hint = "" if running else " Nextcloud is not running: open it."
-            notify(f"{name}: {len(b['files'])} files still not uploaded after {age / 3600:.0f} h.{hint} "
-                   "Don't format this card yet.", problem=True)
+            hint = "" if running else " Nextcloud isn't running: open it."
+            notify(f"⚠️ Don't format the {name} yet", f"{len(b['files'])} files still not uploaded after "
+                   f"{age / 3600:.0f} h.{hint}", "problem")
         keep.append(b)
     if moved:
         with card_db() as data:
@@ -603,105 +585,16 @@ def check_uploads(cfg):
     return waiting
 
 
-# ---------------------------------------------------------------- status window
-
-STATE_TEXT = {
-    "importing": "IMPORTING. Keep it in. Don't format.",
-    "incomplete": "NOT FULLY IMPORTED ({n} files). Reinsert it. Don't format.",
-    "uploading": "UPLOADING ({n} files left). Don't format yet.",
-    "check": "CHECK {n} files on the server before formatting.",
-    "safe": "SAFE TO FORMAT",
-}
-
-
-def status_text(present):
-    cards_, names = read_cards()
-    recent = sorted(cards_.values(), key=lambda r: (r["id"] not in present, -r.get("seen", 0)))
-    recent = [r for r in recent if r["id"] in present or time.time() - r.get("seen", 0) < 30 * 86400][:6]
-    if not recent:
-        return "No camera card seen yet. Insert one to import it."
-    blocks = []
-    for r in recent:
-        where = "INSERTED NOW" if r["id"] in present else f"Not inserted (last seen {when(r.get('seen'))})"
-        state = STATE_TEXT.get(r.get("state"), "?").format(n=r.get("count", 0))
-        block = f"{label(r, names)}: {state}\n{where}\n{contents(r)}"
-        if r.get("state") == "safe" and r["photos"]:
-            block += f"\n→ In playback, the slot's last frame must be {r['last']}."
-        blocks.append(block)
-    return "\n\n".join(blocks) + "\n\nFormat a card only if its last frame matches."
-
-
-def ask(script, *args):
-    lines = ["on run a", "tell me to activate"] + script.split("\n") + ["end run"]
-    r = subprocess.run(["osascript"] + [x for l in lines for x in ("-e", l)] + list(args),
-                       capture_output=True, text=True)
-    return r.stdout.strip() if r.returncode == 0 else None
-
-
-def status_window(cfg):
-    while True:
-        present = set()
-        for card in cards():
-            try:
-                present.add(card_info(card, cfg)["id"])
-            except OSError:
-                pass
-        choice = ask('display dialog (item 1 of a) with title "Fuji Import" buttons {"Name a card…", "Refresh", '
-                     '"Done"} default button "Done"', status_text(present))
-        if not choice or "Done" in choice:
-            return
-        if "Name" in choice:
-            name_card(present)
-
-
-def name_card(present):
-    cards_, names = read_cards()
-    recs = sorted(cards_.values(), key=lambda r: (r["id"] not in present, -r.get("seen", 0)))[:6]
-    if not recs:
-        return
-    options = [f"{label(r, names)}: {contents(r)}" for r in recs]
-    picked = ask('set r to choose from list (rest of a) with title "Fuji Import" with prompt (item 1 of a)\n'
-                 'if r is false then return ""\nreturn item 1 of r',
-                 "Which card? Name it like the sticker on it.", *options)
-    if not picked:
-        return
-    rec = recs[options.index(picked)]
-    old = nickname(rec, names) or ""
-    new = ask('text returned of (display dialog (item 1 of a) default answer (item 2 of a) with title "Fuji Import")',
-              "Name for this card (for example the letter on its sticker). Stored on this Mac only; "
-              "nothing is written to the card.", old)
-    if new is None:
-        return
-    with card_db() as data:
-        key = f"hw:{rec['hw']}" if rec.get("hw") else f"id:{rec['id']}"
-        if new.strip():
-            data["names"][key] = new.strip()
-        else:
-            data["names"].pop(key, None)
-    log(f"Card {rec['id']} named {new.strip()!r}")
-    backup_state(load_config())
-
-
 # ---------------------------------------------------------------- main
-
-def show_status_later():
-    subprocess.Popen(["/usr/bin/python3", __file__, "--status"], stdin=subprocess.DEVNULL,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-
 
 def main():
     for d in (HOME_DIR, STAGING):
         d.mkdir(parents=True, exist_ok=True)
     cfg = load_config()
-    if "--status" in sys.argv:          # read-only window; runs alongside an import
-        status_window(cfg)
-        return
     lock = (HOME_DIR / "lock").open("w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
-        if "--manual" in sys.argv:
-            show_status_later()
         return
     manual = "--manual" in sys.argv and not AUTO_MARK.exists()
     AUTO_MARK.unlink(missing_ok=True)
@@ -718,7 +611,7 @@ def main():
         return
     if not QUIET:   # keep the Mac awake (also on battery, lid open) until this process ends
         subprocess.Popen(["caffeinate", "-ims", "-w", str(os.getpid())])
-    restore_names(cfg)
+    tidy_cards()
     done, imported = set(), False
     while True:     # rescan, so a second card inserted mid-import is handled too
         new = [c for c in cards() if c not in done]
@@ -732,38 +625,37 @@ def main():
                 seen[card] = time.time() - rec.get("seen", 0) > 400     # inserted now, not the 5-minute recheck
                 rec.update(info, seen=time.time())
                 if seen[card] or manual:
-                    log(f"{label(rec, data['names'])} inserted ({card.name}, id {info['id']}, serial {info['hw']}): "
-                        + contents(rec))
-        refresh_cards(cfg, announce=False)
+                    log(f"{card_name(rec)} inserted ({card.name}, id {info['id']}): {rec['photos']} photos, "
+                        f"{rec['first']} → {rec['last']}")
+        refresh_cards(cfg, quiet=True)
         folder = destination(cfg)
         if not folder:
-            notify("Import cancelled: no destination folder. The card is untouched. Don't format it.", problem=True)
+            notify("⚠️ Import cancelled", "No destination folder. The card is untouched.", "problem")
             return
         for card in new:
             done.add(card)
             info = card_info(card, cfg)
             with card_db() as data:
                 rec = data["cards"][info["id"]] = {**data["cards"].get(info["id"], {}), **info, "importing": True}
-                names = data["names"]
             try:
-                result, ok = import_card(card, rec, names, folder, cfg)
+                result, ok = import_card(card, rec, folder, cfg)
             finally:
                 with card_db() as data:
                     data["cards"][info["id"]].pop("importing", None)
             if result and result[0]:
                 add_pending(rec, *result)
                 imported = True
-            data = refresh_cards(cfg, announce=False)
-            rec = data["cards"][info["id"]]
-            if result is None and (seen[card] or manual):
-                state = STATE_TEXT[rec["state"]].format(n=rec["count"])
-                hint = " " + check_hint(rec) if rec["state"] == "safe" else ""
-                notify(f"{label(rec, names)}: nothing new. {state}.{hint}".replace("..", "."))
+            rec = refresh_cards(cfg, quiet=True)["cards"][info["id"]]
+            if result is None and (seen[card] or manual):    # nothing new on it: say where it stands
+                announce(rec)
             if ok and cfg.get("eject_when_done"):
                 subprocess.run(["diskutil", "eject", str(card)], capture_output=True)
     waiting = check_uploads(cfg)
-    if manual:
-        show_status_later()
+    if manual and not done:     # button clicked with no card in: say whether uploads are done
+        if waiting:
+            notify("☁️ Still uploading", f"{waiting} files left. Don't format any card yet.")
+        else:
+            notify("✅ Everything is on Nextcloud")
     deadline = time.time() + UPLOAD_WAIT
     while waiting and imported and time.time() < deadline:
         time.sleep(15)
@@ -776,5 +668,5 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as e:
-        notify(f"Import error: {e}. Don't format the card. See the log.", problem=True)
+        notify("⚠️ Import error", f"{e}. Don't format the card. See the log.", "problem")
         raise

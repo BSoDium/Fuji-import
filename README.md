@@ -21,9 +21,12 @@ cd fuji-import
 
 ## Use
 
-- **Automatic:** insert a card. You get a notification when the import starts and when it ends, then an alert when everything is on the server ("safe to format").
-- **Button:** open **Fuji Import** (in `~/Applications`, or via Spotlight). It imports any inserted card, then opens the status window.
-- **Status window:** every card seen in the last 30 days, with its state (importing, not fully imported, uploading, check, safe to format), whether it is inserted, and what is on it. **Name a card…** gives a card a nickname, such as the letter on a sticker. Names are kept on the Mac and in the Nextcloud backup, never written to the card.
+- **Automatic:** insert a card. Notifications tell you where it stands:
+  - 📥 **Importing the 32 GB card**: keep the card in.
+  - ☁️ **Uploading from the 32 GB card**: copied to the Mac, not yet on Nextcloud. Don't format.
+  - ✅ **The 32 GB card is safe to format**: everything is on Nextcloud. Last photo: 101-1122, 4 Dec 18:08.
+  - ⚠️ **Don't format the 32 GB card**: something went wrong. These also open an alert, so they can't be missed.
+- **Button:** open **Fuji Import** (in `~/Applications`, or via Spotlight). It imports any inserted card and tells you where it stands. With no card in, it says whether uploads are finished.
 - **Change folder:** `/usr/bin/python3 "$HOME/Library/Application Support/FujiImport/fuji_import.py" --choose-folder`
 - **Uninstall:** `bash "$HOME/Library/Application Support/FujiImport/uninstall.sh"`
 
@@ -38,6 +41,16 @@ Renaming or moving the destination folder inside Nextcloud is followed automatic
 
 The card is only ever read. The Mac is kept awake during an import.
 
+## Formatting the right card
+
+The camera's format menu only says Slot 1 or Slot 2, and cards of the same size look alike. So the "safe to format" message ends with the card's last photo: frame number and time, as the camera shows them in playback.
+
+**Before formatting a slot,** play back its last photo. It must match the last "safe to format" message.
+
+On the X-T4: playback shows the slot icon and the frame number (`101-1122`) at the top right. Press and hold the playback button to switch slots (or playback menu > SWITCH SLOT). FORMAT (set-up menu > USER SETTING) then asks for the slot: pick the one you just checked.
+
+"Safe" is worked out from the files actually on the card: new photos make it unsafe again until they are imported and uploaded. Cards are told apart by their serial number, which the Mac's built-in reader reports (Fujifilm cameras leave the volume ID blank, so it can't be used).
+
 ## What happens when things go wrong
 
 | Event | Result |
@@ -49,18 +62,6 @@ The card is only ever read. The Mac is kept awake during an import.
 | Card read error or bad copy | File is skipped and listed; alert says not to format. |
 | Disk full | Nothing is imported; alert. |
 | Mac lost | History and settings are in Nextcloud. Anything not yet "safe to format" is still on the card. |
-
-## Formatting the right card
-
-The camera's format menu only says Slot 1 or Slot 2, and every card from one camera has the same volume name. So Fuji Import describes each card by what you can check on the camera:
-
-> Card "A" (64 GB) is safe to format: everything on it is on the server (312 photos, frames 100-0699 → 101-1120, last shot 4 Dec 14:32). Before formatting, open playback for that slot: the last frame must be 101-1120.
-
-**Rule:** before formatting a slot, play back its last photo. Its frame number and time must match a card the status window marks **SAFE TO FORMAT**.
-
-On the X-T4: during playback the top right shows the slot icon and the frame number as `folder-file` (`101-1120`). Press and hold the playback button to switch slots (playback menu > SWITCH SLOT). FORMAT (set-up menu > USER SETTING) then asks for the slot: pick the one you just checked.
-
-"Safe" is worked out from the files actually on the card: new photos on it make it unsafe again until they are imported and uploaded. A card is identified by its own serial number, which the Mac's built-in reader reports and formatting doesn't change, so nicknames stay. (Fujifilm cameras leave the volume ID blank, so it can't tell cards apart.) With a reader that doesn't report the serial, a card is identified by its first file instead, and its nickname must be given again after each format.
 
 ## Files
 

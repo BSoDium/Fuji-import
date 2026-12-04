@@ -11,11 +11,8 @@ if not found:
 for card in found:
     info = f.card_info(card, cfg)
     print(f"\nCard in the Mac as \"{card.name}\"")
-    print(f"  Description : {f.label(info, {})}: {f.contents(info)}")
-    print(f"  Card ID     : {info['id']}")
-    print(f"  Card serial : {info['hw'] or 'NOT REPORTED: nicknames will reset after each format'}")
-    print(f"  On camera   : play back this card; the last photo should show {info['last']} "
-          f"and {f.when(info['last_shot'])}")
+    print(f"  Name in messages : {f.card_name(info)}")
+    print(f"  Photos           : {info['photos']} ({info['first']} → {info['last']})")
+    print(f"  {f.last_photo(info)}   <- compare with the camera's playback")
+    print(f"  Card ID          : {info['id']}")
 PY
-echo; echo "Opening the status window…"
-/usr/bin/python3 fuji_import.py --status
