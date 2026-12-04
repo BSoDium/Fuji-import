@@ -22,7 +22,9 @@ wait_files() { while [ "$(ls "$T/dest" | wc -l)" -lt "$1" ]; do perl -e 'select(
 hdiutil create -quiet -size 400m -fs MS-DOS -volname CARD -ov "$T/card.dmg"
 mkdir -p "$CARD"; hdiutil attach -quiet -nobrowse -mountpoint "$CARD" "$T/card.dmg"
 mkdir -p "$CARD/DCIM/100_FUJI"
-for i in $(seq 1 12); do head -c 25000000 /dev/urandom > "$CARD/DCIM/100_FUJI/DSCF$i.RAF"; echo "jpg $i" > "$CARD/DCIM/100_FUJI/DSCF$i.JPG"; done
+for i in $(seq 1 12 | xargs printf "%04d "); do head -c 25000000 /dev/urandom > "$CARD/DCIM/100_FUJI/DSCF$i.RAF"; echo "jpg $i" > "$CARD/DCIM/100_FUJI/DSCF$i.JPG"; done
+state() { /usr/bin/python3 -c 'import json,sys; c=json.load(open(sys.argv[1]))["cards"]; print(" ".join(sorted(r["state"] for r in c.values())))' "$T/home/cards.json"; }
+status() { /usr/bin/python3 -c 'import sys; sys.argv=["x"]; sys.path.insert(0,"."); import fuji_import as f; print(f.status_text({r["id"] for r in f.read_cards()[0].values() if r["volume"] != "gone"}))'; }
 
 echo "1. Process killed mid-import (crash / power loss)"
 FUJI_IMPORT_TEST_DELAY=0.05 /usr/bin/python3 fuji_import.py >/dev/null 2>&1 & P=$!; wait_files 5; kill -9 $P; wait $P 2>/dev/null
@@ -31,11 +33,13 @@ run; verify && ok "rerun completed, all copies identical, no partial files" || b
 [ "$(ls "$T/dest" | wc -l | tr -d ' ')" = 24 ] && ok "no duplicates" || bad "unexpected file count"
 
 echo "2. Card pulled out mid-import"
+L=$(wc -l < "$T/home/import.log")
 rm -f "$T/home/imported.txt"; rm -f "$T"/dest/*
 FUJI_IMPORT_TEST_DELAY=0.05 /usr/bin/python3 fuji_import.py >> "$T/out.log" 2>&1 & P=$!; wait_files 5
 hdiutil detach -force -quiet "$CARD"; wait $P; rc=$?
 grep -q "was removed during import" "$T/home/import.log" && ok "removal reported (exit $rc)" || bad "removal not reported"
-grep -q "import was incomplete. Reinsert" "$T/home/import.log" && ok "not called safe to format" || bad "incomplete card called safe"
+[ "$(state)" = incomplete ] && ok "card state: not fully imported" || bad "incomplete card state is $(state)"
+tail -n +$((L+1)) "$T/home/import.log" | grep -q "is safe to format" && bad "incomplete card called safe" || ok "never called safe to format"
 hdiutil attach -quiet -nobrowse -mountpoint "$CARD" "$T/card.dmg"; run
 verify && ok "reinsert finished the import, all copies identical" || bad "data mismatch after removal"
 
@@ -45,8 +49,8 @@ echo "other photo" > "$T/dest/NEW1.JPG"; echo "new photo" > "$CARD/DCIM/100_FUJI
   && ok "existing file kept, new one saved alongside" || bad "overwrite or loss"
 
 echo "4. Already imported photo sorted away, card reinserted"
-mkdir -p "$T/sorted"; mv "$T/dest/DSCF1.RAF" "$T/sorted/"; run
-[ ! -e "$T/dest/DSCF1.RAF" ] && ok "not imported again" || bad "re-imported"
+mkdir -p "$T/sorted"; mv "$T/dest/DSCF0001.RAF" "$T/sorted/"; run
+[ ! -e "$T/dest/DSCF0001.RAF" ] && ok "not imported again" || bad "re-imported"
 
 echo "5. Destination missing (cloud drive gone)"
 mv "$T/dest" "$T/dest-away"; echo "x" > "$CARD/DCIM/100_FUJI/LATE.JPG"
@@ -55,11 +59,37 @@ import json,os; p=os.environ["FUJI_IMPORT_HOME"]+"/config.json"; c=json.load(ope
 c["destination"]="/x/Library/CloudStorage/Gone/Elliot"; json.dump(c,open(p,"w"))
 PY
 run; grep -q "is not available" "$T/home/import.log" && ok "reported, nothing written" || bad "not reported"
+[ "$(state)" = incomplete ] && ok "card with a new photo is no longer safe" || bad "card state is $(state)"
 grep -q "LATE.JPG" "$T/home/imported.txt" && bad "marked imported without copy" || ok "file not marked imported"
 
 echo "6. Upload confirmation (local folder counts as final)"
 mv "$T/dest-away" "$T/dest"; echo '{"destination":"'"$T/dest"'","extensions":["jpg","raf"]}' > "$T/home/config.json"
-run; run --check; grep -q "Safe to format" "$T/home/import.log" && ok "safe-to-format reported" || bad "no confirmation"
+run; run --check; grep -q "is safe to format" "$T/home/import.log" && ok "safe-to-format reported" || bad "no confirmation"
+grep "is safe to format" "$T/home/import.log" | grep -q "frames 100-0001 → .*last frame must be" \
+  && ok "card identified by frame numbers to check in playback" || bad "safe message lacks frame numbers"
+[ "$(state)" = safe ] && ok "card state: safe" || bad "card state is $(state)"
+
+echo "7. Second card with the same volume name"
+hdiutil create -quiet -size 50m -fs MS-DOS -volname CARD -ov "$T/card2.dmg"
+CARD2="$T/vols/CARD2"; mkdir -p "$CARD2"; hdiutil attach -quiet -nobrowse -mountpoint "$CARD2" "$T/card2.dmg"
+mkdir -p "$CARD2/DCIM/101_FUJI"; echo b1 > "$CARD2/DCIM/101_FUJI/DSCF0500.JPG"; echo b2 > "$CARD2/DCIM/101_FUJI/DSCF0501.JPG"
+run; [ "$(state)" = "safe safe" ] && ok "tracked as two separate cards" || bad "card states: $(state)"
+status | grep -q "frames 101-0500 → 101-0501" && status | grep -q "frames 100-0001 →" \
+  && ok "status window tells them apart by frame numbers" || bad "status window ambiguous"
+/usr/bin/python3 - "$T/home/cards.json" <<'PY2'
+import json, sys; p = sys.argv[1]; d = json.load(open(p))
+cid = next(c for c, r in d["cards"].items() if r["first"] == "101-0500"); d["names"]["id:" + cid] = "B"
+json.dump(d, open(p, "w"))
+PY2
+status | grep -q 'Card "B" (0.1 GB): SAFE TO FORMAT' && ok "nickname shown" || bad "nickname missing"
+echo b3 > "$CARD2/DCIM/101_FUJI/DSCF0502.JPG"; cp "$T/home/config.json" "$T/config.ok"
+/usr/bin/python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); c["destination"]="/x/Library/CloudStorage/Gone/Elliot"; json.dump(c,open(sys.argv[1],"w"))' "$T/home/config.json"; run
+status | grep -q 'Card "B" (0.1 GB): NOT FULLY IMPORTED (1 files)' && ok "new photo on card B makes only B unsafe" \
+  || bad "card B state wrong"
+[ "$(state)" = "incomplete safe" ] && ok "card A still safe" || bad "card states: $(state)"
+cp "$T/config.ok" "$T/home/config.json"; run
+status | grep -q 'Card "B" (0.1 GB): SAFE TO FORMAT' && ok "B safe again once its new photo is uploaded" || bad "B not safe after import"
+hdiutil detach -force -quiet "$CARD2"
 
 hdiutil detach -force -quiet "$CARD"
 echo; echo "$PASS passed, $FAIL failed"; [ "$FAIL" = 0 ]

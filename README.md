@@ -21,8 +21,9 @@ cd fuji-import
 
 ## Use
 
-- **Automatic:** insert a card. You get a notification when the import starts, when it ends, and when everything is on the server ("Safe to format").
-- **Button:** open **Fuji Import** (in `~/Applications`, or via Spotlight). With no card inserted it reports whether uploads are still pending.
+- **Automatic:** insert a card. You get a notification when the import starts and when it ends, then an alert when everything is on the server ("safe to format").
+- **Button:** open **Fuji Import** (in `~/Applications`, or via Spotlight). It imports any inserted card, then opens the status window.
+- **Status window:** every card seen in the last 30 days, with its state (importing, not fully imported, uploading, check, safe to format), whether it is inserted, and what is on it. **Name a card…** gives a card a nickname, such as the letter on a sticker. Names are kept on the Mac and in the Nextcloud backup, never written to the card.
 - **Change folder:** `/usr/bin/python3 "$HOME/Library/Application Support/FujiImport/fuji_import.py" --choose-folder`
 - **Uninstall:** `bash "$HOME/Library/Application Support/FujiImport/uninstall.sh"`
 
@@ -49,7 +50,15 @@ The card is only ever read. The Mac is kept awake during an import.
 | Disk full | Nothing is imported; alert. |
 | Mac lost | History and settings are in Nextcloud. Anything not yet "safe to format" is still on the card. |
 
-**Rule:** only format a card after the "Safe to format" notification for it.
+## Formatting the right card
+
+The camera's format menu only says Slot 1 or Slot 2, and every card from one camera has the same volume name. So Fuji Import describes each card by what you can check on the camera:
+
+> Card "A" (64 GB) is safe to format: everything on it is on the server (312 photos, frames 100-0699 → 101-1120, last shot 4 Dec 14:32). Before formatting, open playback for that slot: the last frame must be 101-1120.
+
+**Rule:** before formatting a slot, play back its last photo. Its frame number (shown as `101-1120`) and time must match a card the status window marks **SAFE TO FORMAT**.
+
+"Safe" is worked out from the files actually on the card: new photos on it make it unsafe again until they are imported and uploaded. A card is identified by its volume ID (which changes when the camera formats it) and, where the card reader reports it, by its hardware serial, so nicknames survive formatting. Without a serial, a nickname must be given again after each format.
 
 ## Files
 
@@ -58,4 +67,4 @@ The card is only ever read. The Mac is kept awake during an import.
 - `install.sh`, `uninstall.sh`
 - `tests/run.sh`: failure tests on a virtual card (crash, card removal, name clash, missing drive)
 
-Runtime data: `~/Library/Application Support/FujiImport` (`config.json`, `imported.txt`, `pending.json`, `import.log`).
+Runtime data: `~/Library/Application Support/FujiImport` (`config.json`, `imported.txt`, `pending.json`, `cards.json`, `import.log`).
