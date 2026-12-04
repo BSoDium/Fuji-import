@@ -129,11 +129,11 @@ count() { ls "$B"/backup-*.json | wc -l | tr -d ' '; }
 newest() { ls "$B"/backup-*.json | tail -1; }
 run --backup; first=$(newest); sum=$(shasum < "$first"); run --backup
 [ "$(count)" = 1 ] && ok "unchanged settings: no new file" || bad "$(count) backups"
-grep -q "does not contain your photos" "$B/README.txt" && ok "folder explains itself" || bad "no README"
-chflags uchg "$first" "$B/README.txt"; echo "later.jpg|1|1" >> "$T/home/imported.txt"; run --backup
+grep -qi "does not contain your photos" "$B/README.md" && ok "folder explains itself" || bad "no README"
+chflags uchg "$first" "$B/README.md"; echo "later.jpg|1|1" >> "$T/home/imported.txt"; run --backup
 [ "$(count)" = 2 ] && [ "$(shasum < "$first")" = "$sum" ] && grep -q "later.jpg" "$(newest)" \
   && ok "change saved as a new file although the old ones are locked" || bad "new backup not written"
-chflags nouchg "$first" "$B/README.txt"
+chflags nouchg "$first" "$B/README.md"
 echo '{"half' > "$B/backup-99990101-000000-000.json"
 cp "$T/home/imported.txt" "$T/ledger"; rm "$T/home/imported.txt"
 /usr/bin/python3 -c 'import sys; sys.path.insert(0,"."); import fuji_import as f; sys.exit("later.jpg|1|1" not in f.read_ledger(f.load_config()))' \

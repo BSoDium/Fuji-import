@@ -249,16 +249,14 @@ def read_ledger(cfg):
     return seen
 
 
-README = """Fuji Import - settings and import history
+README = """# Fuji Import
 
-This folder is used by the Fuji Import app. It does not contain your photos.
-Your photos are saved in the folder you chose for them. When this file was created, that was:
-    {photos}
+This folder holds the **settings and import history** of the Fuji Import app. **It does not contain your photos.**
 
-The backup-....json files record the app's settings and which photos have already been imported.
-They are used to continue where you left off on a new Mac.
+Your photos are saved in the folder you chose for them. When this file was created, that was **{photos}**.
 
-Please do not edit, rename or delete these files. Opening them in the Nextcloud web editor can lock them.
+The `backup-….json` files are used to continue where you left off on a new Mac.
+Please do not edit, rename or delete them.
 """
 
 
@@ -274,8 +272,8 @@ def backup_state(cfg):
         root = cloud_root(cfg["destination"])
         if root:
             portable["destination_relative"] = str(Path(cfg["destination"]).relative_to(root))
-        if not (b / "README.txt").exists():
-            write_new(b / "README.txt", README.format(photos=portable.get("destination_relative", cfg["destination"])))
+        if not (b / "README.md").exists():
+            write_new(b / "README.md", README.format(photos=portable.get("destination_relative", cfg["destination"])))
         data = {"config": portable, "imported": sorted(read_ledger(cfg))}
         if latest_backup(b)[1] != data:
             now = time.time()

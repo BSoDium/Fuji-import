@@ -70,7 +70,7 @@ On the X-T4: playback shows the slot icon and the frame number (`101-1122`) at t
 
 ## Settings backup
 
-The `FujiImport` folder in your Nextcloud holds the settings and import history, not photos (a `README.txt` there says so). Each change is saved as a new `backup-<date>.json`; earlier files are never rewritten, because a file locked on the server (for example after opening it in the web editor) would never receive changes. Old backups are kept.
+The `FujiImport` folder in your Nextcloud holds the settings and import history, not photos (a `README.md` there says so). Each change is saved as a new `backup-<date>.json`; earlier files are never rewritten, because a file locked on the server (for example after opening it in the web editor) would never receive changes. Old backups are kept.
 
 You are warned if a backup can't be written, or hasn't reached Nextcloud after a day. Photo imports carry on.
 
