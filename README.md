@@ -41,7 +41,7 @@ Renaming or moving the destination folder inside Nextcloud is followed automatic
 1. A LaunchAgent runs at login, on every mount and every 5 minutes. It starts the app only if a camera card is present (`/Volumes/*/DCIM/*FUJI`, RAF files in `DCIM`, or any camera folder such as `DCIM/100CANON` on a FAT or exFAT card) or uploads (photos or the settings backup) are still awaiting confirmation.
 2. Each new file (not in the import history) is read from the card while bypassing the RAM cache, written to a private staging folder, flushed to disk (`F_FULLFSYNC`), then read again from both card and copy. All three checksums must match.
 3. The copy is moved into the destination without ever overwriting: if a different file has the same name (camera counter reset), the new one gets a date suffix. Then it is recorded in the history, with its checksum. If a file's time on the card later shifts (clock or daylight saving change), the checksum shows it is the same photo, so photos you deleted don't come back.
-4. The app asks macOS's File Provider for each file's upload state, the same state Finder's cloud icons show. When every file from the card is uploaded, it announces "Safe to format". Errors and long delays raise an alert.
+4. The app asks macOS's File Provider for each file's upload state, the same state Finder's cloud icons show. When a file is reported uploaded and still has the checksum it was copied with, it goes on the **confirmed list**. A card is announced "Safe to format" only when **every** file on it is on that list. Anything else (still waiting, lost track of after a crash, imported on another Mac, an unknown file on the card) is never "safe". Errors and long delays raise an alert.
 
 The card is only ever read. The Mac is kept awake during an import.
 
@@ -57,17 +57,17 @@ If a photo is deleted, moved out of the folder or saved over **before** its uplo
 
 On the X-T4: playback shows the slot icon and the frame number (`101-1122`) at the top right. Press and hold the playback button to switch slots (or playback menu > SWITCH SLOT). FORMAT (set-up menu > USER SETTING) then asks for the slot: pick the one you just checked.
 
-"Safe" is worked out from the files actually on the card: new photos make it unsafe again until they are imported and uploaded. Cards are told apart by their serial number, which the Mac's built-in reader reports (Fujifilm cameras leave the volume ID blank, so it can't be used).
+"Safe" is worked out from the files actually on the card: new photos make it unsafe again until they are imported and uploaded. A "please check" belongs to the photo, not the card, so it also shows on the second card of the X-T4's Backup mode, and it stays after you delete other photos on the camera. It clears once the photo is found again in your folder, uploaded. Cards are told apart by their serial number, which the Mac's built-in reader reports (Fujifilm cameras leave the volume ID blank, so it can't be used).
 
 ## What happens when things go wrong
 
 | Event | Result |
 |---|---|
 | Card pulled out mid-import | Alert with how many files were not imported. Reinsert to finish. Never reported safe to format. |
-| Crash, power loss, killed process | Partial copies are discarded on next run; finished files are on disk. Reinsert to finish. |
+| Crash, power loss, killed process | Partial copies are discarded on next run; finished files are on disk and recorded as waiting for upload before they count as imported. Reinsert to finish. |
 | Network down, Nextcloud closed or server down | Files wait on the Mac. If Nextcloud isn't running, it is started. Upload errors raise an alert only if they last over 10 minutes (short outages clear by themselves); after an hour without upload, a reminder. |
 | Nextcloud folder unavailable | Nothing is imported; alert. Waiting uploads keep waiting: they are not taken for deleted photos. |
-| Photo deleted, moved out or saved over before its upload was confirmed | "Please check before formatting" alert. The card is never reported safe to format. An edit is recognised by its checksum while the file is on this Mac; once Nextcloud has uploaded and removed it from the Mac, only by its size. |
+| Photo deleted, moved out or saved over before its upload was confirmed | "Please check before formatting" alert. The card is never reported safe to format. An edit is recognised by its checksum (a file Nextcloud already removed from the Mac is downloaded for it). A file that can't be read to check keeps waiting. |
 | Videos or other media on the card that the app doesn't import | "Please check before formatting" alert naming them. The card is never reported safe to format. |
 | Photo folder renamed or moved in Nextcloud while uploads wait | Followed: uploads are confirmed in the new place. |
 | Photo deleted, moved or edited after "safe to format" | Nothing: it is not imported again, and an edit saved over it is kept. |
@@ -76,6 +76,7 @@ On the X-T4: playback shows the slot icon and the frame number (`101-1122`) at t
 | Disk full | Nothing is imported; alert. |
 | Restart, logout, sleep | Picks up at login: a card left in is imported, waiting uploads are checked again, and Nextcloud is started if needed. |
 | Mac lost | History and settings are in Nextcloud. Anything not yet "safe to format" is still on the card. |
+| New Mac, reinstall or second Mac | The history restored from Nextcloud stops re-imports, but only uploads confirmed by a Mac count as proof. A card with other photos is checked against your folder by checksum: found and uploaded is safe, otherwise "Please check before formatting". |
 
 ## Other cameras
 
@@ -85,7 +86,8 @@ File types imported by default: JPEG, HEIF/HEIC, TIFF, MOV, MP4, and the RAW for
 
 **Not tested with a real camera of another make,** only with virtual cards laid out like theirs. Known limits:
 
-- Only files in `DCIM` are imported. Cameras that save video elsewhere (Sony's `PRIVATE/M4ROOT`, AVCHD) won't have their videos imported. Such a card is never called safe to format: you get *"Please check before formatting"*, naming the files to copy yourself. The same goes for a photo, video or voice memo in `DCIM` whose type is not in your settings.
+- Only files in `DCIM` are imported. Cameras that save video elsewhere (Sony's `PRIVATE/M4ROOT`, AVCHD) won't have their videos imported. Such a card is never called safe to format: you get *"Please check before formatting"*, naming the files to copy yourself. The same goes for any file in `DCIM` whose type is not in your settings or not known (for example Nikon's N-RAW `.NEV`). Only camera housekeeping files (thumbnails, catalogues, print orders) are left out without a word.
+- Cards of other makes count only when macOS reports them as removable media. Some CFexpress readers report fixed media: such cards are ignored.
 - "Last photo" in the safe-to-format message uses the folder and file numbers (`100-0042` for `100CANON/IMG_0042.CR3`), which matches most cameras' playback, but not all.
 
 ## Settings backup
