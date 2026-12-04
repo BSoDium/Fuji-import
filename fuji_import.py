@@ -50,9 +50,6 @@ def osascript(*lines, args=(), wait=True):
     return (subprocess.run if wait else subprocess.Popen)(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-STATE_ICONS = [("📥", "import"), ("☁️", "upload"), ("✅", "safe"), ("⚠️", "problem")]
-
-
 def notify(headline, detail="", kind="start", card=None):
     """Show where things stand. Each card has one notification that is updated in place (grouped per card).
     kind: start (banner), progress (silent update), safe (banner + sound), problem (banner + sound + alert,
@@ -62,14 +59,12 @@ def notify(headline, detail="", kind="start", card=None):
     if QUIET:
         return
     key = f"card-{card['id']}" if card else "general"
-    # The app shows the state as an icon in the style of its own, in place of the headline's emoji. The plain
-    # fallback notification has no icons, so it keeps the emoji.
-    icon, title = next(((name, headline[len(e):].lstrip()) for e, name in STATE_ICONS if headline.startswith(e)),
-                       ("", headline))
+    # In the app's notification the words carry the state; the plain fallback keeps the headline's emoji.
+    title = headline.lstrip("📥☁️✅⚠️ ")
     sent = False
     if NOTIFIER.exists():
         try:
-            sent = subprocess.run([str(NOTIFIER), "notify", key, key, kind, title, detail, icon],
+            sent = subprocess.run([str(NOTIFIER), "notify", key, key, kind, title, detail],
                                   capture_output=True, timeout=90).returncode == 0
         except (OSError, subprocess.TimeoutExpired):
             pass

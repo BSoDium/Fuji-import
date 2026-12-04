@@ -46,9 +46,9 @@ PY
 # (macOS notifications that update in place and group per card).
 BUILD="$(mktemp -d)"
 swiftc -O "$SRC/app/main.swift" -o "$BUILD/Fuji Import"
-swift "$SRC/app/make_icon.swift" "$BUILD/AppIcon.iconset" "$BUILD/states" && iconutil -c icns "$BUILD/AppIcon.iconset" -o "$BUILD/AppIcon.icns"
+swift "$SRC/app/make_icon.swift" "$BUILD/AppIcon.iconset" && iconutil -c icns "$BUILD/AppIcon.iconset" -o "$BUILD/AppIcon.icns"
 rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$BUILD/Fuji Import" "$APP/Contents/MacOS/"; cp "$BUILD/AppIcon.icns" "$BUILD"/states/*.png "$APP/Contents/Resources/" 2>/dev/null || true
+cp "$BUILD/Fuji Import" "$APP/Contents/MacOS/"; cp "$BUILD/AppIcon.icns" "$APP/Contents/Resources/" 2>/dev/null || true
 cat > "$APP/Contents/Info.plist" <<'INFO'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
