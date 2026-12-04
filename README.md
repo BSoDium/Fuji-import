@@ -21,12 +21,13 @@ cd fuji-import
 
 ## Use
 
-- **Automatic:** insert a card. Notifications tell you where it stands:
+- **Automatic:** insert a card. Each card gets **one notification that updates itself** as it goes, grouped per card in Notification Center. Only "safe to format" and problems make a sound:
   - 📥 **Importing the 32 GB card**: keep the card in.
   - ☁️ **Uploading from the 32 GB card**: copied to the Mac, not yet on Nextcloud. Don't format.
   - ✅ **The 32 GB card is safe to format**: everything is on Nextcloud. The card was ejected. Last photo: 101-1122, 4 Dec 18:08.
   - ⚠️ **Don't format the 32 GB card**: something went wrong. These also open an alert, so they can't be missed.
 - **Button:** open **Fuji Import** (in `~/Applications`, or via Spotlight). It imports any inserted card and tells you where it stands. With no card in, it says whether uploads are finished.
+- **First run:** macOS asks to allow notifications from Fuji Import and access to the card: click **Allow**. If notifications were refused, turn them on in System Settings > Notifications > Fuji Import (until then, plain notifications are used).
 - **Eject:** a card is ejected once it is safe to format (not before), so you can pull it out and put it back in the camera. To turn this off, set `"eject_when_done": false` in `config.json`.
 - **Change folder:** `/usr/bin/python3 "$HOME/Library/Application Support/FujiImport/fuji_import.py" --choose-folder`
 - **Uninstall:** `bash "$HOME/Library/Application Support/FujiImport/uninstall.sh"`
@@ -58,19 +59,20 @@ On the X-T4: playback shows the slot icon and the frame number (`101-1122`) at t
 |---|---|
 | Card pulled out mid-import | Alert with how many files were not imported. Reinsert to finish. Never reported safe to format. |
 | Crash, power loss, killed process | Partial copies are discarded on next run; finished files are on disk. Reinsert to finish. |
-| Network down, Nextcloud closed or server down | Files wait on the Mac. Upload errors raise an alert; after an hour without upload, a reminder (and a hint if Nextcloud isn't running). |
+| Network down, Nextcloud closed or server down | Files wait on the Mac. If Nextcloud isn't running, it is started. Upload errors raise an alert only if they last over 10 minutes (short outages clear by themselves); after an hour without upload, a reminder. |
 | Nextcloud folder unavailable | Nothing is imported; alert. |
 | Card read error or bad copy | File is skipped and listed; alert says not to format. |
 | Disk full | Nothing is imported; alert. |
-| Restart, logout, sleep | Picks up at login: a card left in is imported, waiting uploads are checked again. Nextcloud must be set to launch at login. |
+| Restart, logout, sleep | Picks up at login: a card left in is imported, waiting uploads are checked again, and Nextcloud is started if needed. |
 | Mac lost | History and settings are in Nextcloud. Anything not yet "safe to format" is still on the card. |
 
 ## Files
 
 - `fuji_import.py`: the importer (uses the system Python 3.9, no dependencies)
 - `upload_status.swift`: reads upload state from the File Provider, compiled at install
+- `app/`: the Fuji Import app (button, permissions, notifications) and its icon, built at install
 - `install.sh`, `uninstall.sh`
-- `tests/run.sh`: failure tests on a virtual card (crash, card removal, name clash, missing drive, two cards)
+- `tests/run.sh`: failure tests on virtual cards (crash, card removal, name clash, missing drive, two cards, eject, re-insertion, upload errors)
 - `tests/card-check.sh`: read-only check with a real card inserted
 
 Runtime data: `~/Library/Application Support/FujiImport` (`config.json`, `imported.txt`, `pending.json`, `cards.json`, `import.log`).

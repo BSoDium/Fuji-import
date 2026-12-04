@@ -20,6 +20,7 @@ LOG = HOME_DIR / "import.log"
 STAGING = HOME_DIR / "staging"          # partial copies never appear in the destination
 AUTO_MARK = HOME_DIR / "auto-run"       # touched by the LaunchAgent, absent for a manual click
 STATUS_TOOL = HOME_DIR / "upload-status"
+NOTIFIER = Path.home() / "Applications/Fuji Import.app/Contents/MacOS/Fuji Import"
 VOLUMES = Path(os.environ.get("FUJI_IMPORT_VOLUMES", "/Volumes"))
 QUIET = bool(os.environ.get("FUJI_IMPORT_QUIET"))
 SF_DATALESS = 0x40000000                # cloud file whose content is not on this Mac
@@ -28,6 +29,7 @@ F_FULLFSYNC = getattr(fcntl, "F_FULLFSYNC", 51)
 CHUNK = 4 << 20
 TEST_DELAY = float(os.environ.get("FUJI_IMPORT_TEST_DELAY", 0))    # tests only: slow copying down
 UPLOAD_WAIT = int(os.environ.get("FUJI_IMPORT_UPLOAD_WAIT", 600))   # seconds to watch uploads right after import
+ERROR_GRACE = int(os.environ.get("FUJI_IMPORT_ERROR_GRACE", 600))  # upload errors shorter than this are not alerted
 
 
 class CardGone(Exception):
@@ -48,16 +50,26 @@ def osascript(*lines, args=(), wait=True):
     return (subprocess.run if wait else subprocess.Popen)(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def notify(headline, detail="", kind="info"):
-    """One notification: an icon headline ("✅ The 32 GB card is safe to format") and a short detail line.
-    Problems also open an alert, because a missed notification must not lead to a formatted card."""
+def notify(headline, detail="", kind="start", card=None):
+    """Show where things stand. Each card has one notification that is updated in place (grouped per card).
+    kind: start (banner), progress (silent update), safe (banner + sound), problem (banner + sound + alert,
+    because a missed problem must not lead to a formatted card)."""
     problem = kind == "problem"
     log(("PROBLEM: " if problem else "") + headline + (f". {detail}" if detail else ""))
     if QUIET:
         return
-    sound = {"problem": "Basso", "safe": "Glass"}.get(kind)
-    osascript("on run a", 'display notification (item 2 of a) with title "Fuji Import" subtitle (item 1 of a)'
-              + (f' sound name "{sound}"' if sound else ""), "end run", args=[headline, detail])
+    key = f"card-{card['id']}" if card else "general"
+    sent = False
+    if NOTIFIER.exists():
+        try:
+            sent = subprocess.run([str(NOTIFIER), "notify", key, key, kind, headline, detail],
+                                  capture_output=True, timeout=90).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    if not sent:    # notifications not allowed for the app, or app missing: fall back to a plain notification
+        sound = ' sound name "Basso"' if problem else ' sound name "Glass"' if kind == "safe" else ""
+        osascript("on run a", 'display notification (item 2 of a) with title "Fuji Import" subtitle (item 1 of a)'
+                  + sound, "end run", args=[headline, detail])
     if problem:
         osascript("on run a", "display alert (item 1 of a) message (item 2 of a) as warning", "end run",
                   args=[headline.lstrip("⚠️ "), detail], wait=False)
@@ -353,6 +365,19 @@ def hardware_serial(disk):
     return _serial_text(found[0]) if found else None
 
 
+def insertion_id(disk):
+    """IORegistry entry ID of the card's disk: new each time a card is inserted, so a re-insertion is always seen."""
+    try:
+        nodes = plistlib.loads(subprocess.run(["ioreg", "-a", "-r", "-c", "IOMedia", "-k", "BSD Name"],
+                                              capture_output=True, timeout=30).stdout)
+    except Exception:
+        return None
+    for n in nodes if isinstance(nodes, list) else [nodes]:
+        if n.get("BSD Name") == disk:
+            return n.get("IORegistryEntryID")
+    return None
+
+
 def card_info(card, cfg):
     """Identity and a camera-checkable description of the card. Reads only file metadata."""
     try:
@@ -377,6 +402,7 @@ def card_info(card, cfg):
     return {
         "id": cid,
         "hw": hw,                                       # does not change when formatted
+        "insertion": insertion_id(disk) if disk else None,
         "volume": card.name, "capacity": total, "photos": len(frames),
         "first": frame(frames[0][1]) if frames else None, "last": frame(frames[-1][1]) if frames else None,
         "last_shot": max((s.st_mtime for _, _, s in files), default=None),
@@ -442,14 +468,14 @@ def announce(rec, cfg=None):
     if state == "safe":
         ejected = eject(rec, cfg) if cfg and cfg.get("eject_when_done") else ""
         notify(f"✅ The {name} is safe to format", "Everything is on Nextcloud. " + ejected + last_photo(rec),
-               "safe")
+               "safe", rec)
     elif state == "uploading":
-        notify(f"☁️ Uploading from the {name}", f"{n} files left. Don't format yet.")
+        notify(f"☁️ Uploading from the {name}", f"{n} files left. Don't format yet.", "start", rec)
     elif state == "check":
         notify(f"⚠️ Check before formatting the {name}", f"{n} files were moved before their upload was "
-               "confirmed. Make sure they are on Nextcloud.", "problem")
+               "confirmed. Make sure they are on Nextcloud.", "problem", rec)
     elif state == "incomplete":
-        notify(f"⚠️ Don't format the {name}", f"{n} files aren't imported yet. Reinsert the card.", "problem")
+        notify(f"⚠️ Don't format the {name}", f"{n} files aren't imported yet. Reinsert the card.", "problem", rec)
 
 
 def card_state(rec, ledger, uploading, problems):
@@ -495,9 +521,9 @@ def import_card(card, rec, folder, cfg):
     for where in (HOME_DIR, folder):
         if shutil.disk_usage(where).free < need + 2 * 10**9:
             notify(f"⚠️ Don't format the {name}", f"Not enough free space ({need / 1e9:.1f} GB needed). "
-                   "Nothing was imported.", "problem")
+                   "Nothing was imported.", "problem", rec)
             return [], False
-    notify(f"📥 Importing the {name}", f"{len(todo)} files, {need / 1e9:.1f} GB. Keep the card in.")
+    notify(f"📥 Importing the {name}", f"{len(todo)} files, {need / 1e9:.1f} GB. Keep the card in.", "start", rec)
     placed, keys, copied, failed, done = [], {}, 0, [], 0
     for src, key, _ in todo:
         tmp = STAGING / src.name
@@ -513,7 +539,7 @@ def import_card(card, rec, folder, cfg):
             tmp.unlink(missing_ok=True)
             left = len(todo) - done
             notify(f"⚠️ Don't format the {name}", f"It was removed during import: {left} of {len(todo)} files "
-                   "weren't copied. Reinsert it to finish.", "problem")
+                   "weren't copied. Reinsert it to finish.", "problem", rec)
             return (placed, keys), False
         except OSError as e:
             failed.append(src.name)
@@ -524,9 +550,10 @@ def import_card(card, rec, folder, cfg):
     log(f"{name}: {copied} copied, {len(placed) - copied} already there → {folder}")
     if failed:
         notify(f"⚠️ Don't format the {name}", f"{len(failed)} files couldn't be copied "
-               f"({', '.join(failed[:3])}{'…' if len(failed) > 3 else ''}). See the log.", "problem")
+               f"({', '.join(failed[:3])}{'…' if len(failed) > 3 else ''}). See the log.", "problem", rec)
     else:
-        notify(f"☁️ Uploading from the {name}", f"{len(placed)} files copied to {folder.name}. Don't format yet.")
+        notify(f"☁️ Uploading from the {name}", f"{len(placed)} files copied to {folder.name}. Don't format yet.",
+               "progress", rec)
     return (placed, keys), not failed
 
 
@@ -571,6 +598,15 @@ def check_uploads(cfg):
         rec = cards_.get(b["card"])
         name = card_name(rec) if rec else "card"
         errors = [p for p in b["files"] if status.get(p, "").startswith("error")]
+        since = b.setdefault("error_since", {})     # short outages clear by themselves: alert only lasting errors
+        for p in list(since):
+            if p not in errors:
+                del since[p]
+        for p in errors:
+            if p not in since:
+                since[p] = time.time()
+                log(f"{name}: upload error for {Path(p).name} ({status[p][6:]}); alerting if it lasts")
+        lasting = [p for p in errors if time.time() - since[p] >= ERROR_GRACE]
         missing = [p for p in b["files"] if status.get(p) == "missing"]
         b["files"] = [p for p in b["files"] if status.get(p) not in ("uploaded", "local", "missing")]
         if missing:
@@ -581,16 +617,15 @@ def check_uploads(cfg):
             continue
         waiting += len(b["files"])
         age = time.time() - b["started"]
-        if errors and time.time() - b["warned"] > 3600:
+        if lasting and time.time() - b["warned"] > 3600:
             b["warned"] = time.time()
-            notify(f"⚠️ Don't format the {name}", f"Nextcloud can't upload {len(errors)} files "
-                   f"({status[errors[0]][6:]}).", "problem")
+            notify(f"⚠️ Don't format the {name}", f"Nextcloud can't upload {len(lasting)} files "
+                   f"({status[lasting[0]][6:]}).", "problem", rec)
         elif age > 3600 and time.time() - b["warned"] > 6 * 3600:
             b["warned"] = time.time()
-            running = subprocess.run(["pgrep", "-x", "Nextcloud"], capture_output=True).returncode == 0
-            hint = "" if running else " Nextcloud isn't running: open it."
+            hint = "" if nextcloud_running() else " Nextcloud isn't running: open it."
             notify(f"⚠️ Don't format the {name} yet", f"{len(b['files'])} files still not uploaded after "
-                   f"{age / 3600:.0f} h.{hint}", "problem")
+                   f"{age / 3600:.0f} h.{hint}", "problem", rec)
         keep.append(b)
     if moved:
         with card_db() as data:
@@ -599,8 +634,15 @@ def check_uploads(cfg):
                     rec = data["cards"][cid]
                     rec["unconfirmed"] = sorted(set(rec.get("unconfirmed", [])) | {k for k in keys if k})
     save_pending(keep)
+    if waiting and not QUIET and not nextcloud_running():   # e.g. not set to launch at login
+        if subprocess.run(["open", "-g", "-a", "Nextcloud"], capture_output=True).returncode == 0:
+            log("Nextcloud was not running; started it so the uploads can finish")
     refresh_cards(cfg)
     return waiting
+
+
+def nextcloud_running():
+    return subprocess.run(["pgrep", "-x", "Nextcloud"], capture_output=True).returncode == 0
 
 
 # ---------------------------------------------------------------- main
@@ -640,7 +682,9 @@ def main():
             info = card_info(card, cfg)
             with card_db() as data:
                 rec = data["cards"].setdefault(info["id"], {})
-                seen[card] = time.time() - rec.get("seen", 0) > 400     # inserted now, not the 5-minute recheck
+                # inserted now, not the 5-minute recheck of a card that stayed in
+                seen[card] = (rec.get("insertion") != info["insertion"] if info["insertion"]
+                              else time.time() - rec.get("seen", 0) > 400)
                 rec.update(info, seen=time.time(), mount=str(card))
                 if seen[card] or manual:
                     log(f"{card_name(rec)} inserted ({card.name}, id {info['id']}): {rec['photos']} photos, "

@@ -42,14 +42,33 @@ if cfg.get("backup_dir"):
     print("Settings and import history are backed up in", cfg["backup_dir"])
 PY
 
-# An app wrapper gives macOS something to attach card and cloud-folder permissions to, and is the manual button.
-rm -rf "$APP"
-osacompile -o "$APP" \
-  -e 'do shell script "/usr/bin/python3 " & quoted form of (POSIX path of (path to home folder) & "Library/Application Support/FujiImport/fuji_import.py") & " --manual"'
-plutil -replace LSUIElement -bool true "$APP/Contents/Info.plist"
-plutil -replace CFBundleIdentifier -string local.fuji-import "$APP/Contents/Info.plist"
-plutil -replace NSRemovableVolumesUsageDescription -string "Read photos from your camera card." "$APP/Contents/Info.plist"
-codesign --force --deep -s - "$APP" 2>/dev/null
+# A small native app: the manual button, the holder of card and cloud-folder permissions, and the notifier
+# (macOS notifications that update in place and group per card).
+BUILD="$(mktemp -d)"
+swiftc -O "$SRC/app/main.swift" -o "$BUILD/Fuji Import"
+swift "$SRC/app/make_icon.swift" "$BUILD/AppIcon.iconset" && iconutil -c icns "$BUILD/AppIcon.iconset" -o "$BUILD/AppIcon.icns"
+rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp "$BUILD/Fuji Import" "$APP/Contents/MacOS/"; cp "$BUILD/AppIcon.icns" "$APP/Contents/Resources/" 2>/dev/null || true
+cat > "$APP/Contents/Info.plist" <<'INFO'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>local.fuji-import</string>
+  <key>CFBundleName</key><string>Fuji Import</string>
+  <key>CFBundleDisplayName</key><string>Fuji Import</string>
+  <key>CFBundleExecutable</key><string>Fuji Import</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>2.0</string>
+  <key>CFBundleVersion</key><string>2</string>
+  <key>LSMinimumSystemVersion</key><string>12.0</string>
+  <key>LSUIElement</key><true/>
+  <key>NSRemovableVolumesUsageDescription</key><string>Read photos from your camera card.</string>
+</dict></plist>
+INFO
+rm -rf "$BUILD"
+codesign --force -s - "$APP" 2>/dev/null
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP"
 
 # Runs at login, on every mount (card inserted) and every 5 minutes. It starts the app only when a camera card is
 # present or uploads are still waiting for confirmation, so it costs nothing otherwise.

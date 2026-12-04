@@ -104,5 +104,23 @@ echo "one more" > "$CARD/DCIM/100_FUJI/DSCF0013.JPG"; run
 [ ! -d "$CARD/DCIM" ] && grep -q "safe to format. Everything is on Nextcloud. The card was ejected." "$T/home/import.log" \
   && ok "card ejected after its upload was confirmed" || bad "card not ejected"
 
-hdiutil detach -force -quiet "$CARD"
+
+echo "9. Card reinserted right after being ejected"
+hdiutil attach -quiet -nobrowse -mountpoint "$CARD" "$T/card.dmg" 2>/dev/null; L=$(wc -l < "$T/home/import.log"); run
+tail -n +$((L+1)) "$T/home/import.log" | grep -q "is safe to format" && [ ! -d "$CARD/DCIM" ] \
+  && ok "reinsertion noticed at once: safe to format, ejected again" || bad "reinsertion not noticed"
+
+echo "10. Upload errors: short outages don't alarm, lasting ones do"
+hdiutil attach -quiet -nobrowse -mountpoint "$CARD" "$T/card.dmg" 2>/dev/null
+mv "$T/home/upload-status" "$T/upload-status.real"
+printf '#!/bin/sh\nwhile IFS= read -r p; do printf "error:offline\\t%%s\\n" "$p"; done\n' > "$T/home/upload-status"; chmod +x "$T/home/upload-status"
+echo "offline photo" > "$CARD/DCIM/100_FUJI/DSCF0014.JPG"; L=$(wc -l < "$T/home/import.log"); run; run --check
+tail -n +$((L+1)) "$T/home/import.log" | grep -q "PROBLEM.*can't upload" && bad "alarm for a short outage" || ok "no alarm during the grace period"
+[ -d "$CARD/DCIM" ] && ok "card kept in while upload fails" || bad "card ejected before upload"
+FUJI_IMPORT_ERROR_GRACE=0 run --check
+grep -q "PROBLEM.*can't upload 1 files (offline)" "$T/home/import.log" && ok "lasting error alerted" || bad "lasting error not alerted"
+mv "$T/upload-status.real" "$T/home/upload-status"; run --check
+[ ! -d "$CARD/DCIM" ] && ok "safe and ejected once the upload went through" || bad "not ejected after recovery"
+
+hdiutil detach -force -quiet "$CARD" 2>/dev/null
 echo; echo "$PASS passed, $FAIL failed"; [ "$FAIL" = 0 ]
