@@ -116,6 +116,13 @@ def write_atomically(path, text):
         raise
 
 
+def write_in_cloud(path, text):
+    """Write a file inside the Nextcloud folder in place. No temporary file renamed over it: Nextcloud does not
+    sync *.tmp names, and such a rename can leave the file stuck with a sync error."""
+    path.write_text(text)
+    fsync_file(path)
+
+
 def digest(path, nocache=True):
     h = hashlib.sha256()
     with path.open("rb") as f:
@@ -240,8 +247,8 @@ def backup_state(cfg):
         root = cloud_root(cfg["destination"])
         if root:
             portable["destination_relative"] = str(Path(cfg["destination"]).relative_to(root))
-        write_atomically(b / "config.json", json.dumps(portable, indent=2, ensure_ascii=False) + "\n")
-        write_atomically(b / "imported.txt", "\n".join(sorted(read_ledger(cfg))) + "\n")
+        write_in_cloud(b / "config.json", json.dumps(portable, indent=2, ensure_ascii=False) + "\n")
+        write_in_cloud(b / "imported.txt", "\n".join(sorted(read_ledger(cfg))) + "\n")
     except OSError as e:
         log(f"Could not back up state to {b}: {e}")
         flag = HOME_DIR / "backup-failed"
