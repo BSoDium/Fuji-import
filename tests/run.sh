@@ -122,14 +122,44 @@ grep -q "PROBLEM.*could not upload 1 file (offline)" "$T/home/import.log" && ok 
 mv "$T/upload-status.real" "$T/home/upload-status"; run --check
 [ ! -d "$CARD/DCIM" ] && ok "safe and ejected once the upload went through" || bad "not ejected after recovery"
 
-echo "11. Settings backup locked: warned once, again only after it has worked in between"
-echo '{"destination":"'"$T/dest"'","extensions":["jpg","raf"],"backup_dir":"'"$T/backup"'"}' > "$T/home/config.json"
-warned() { grep -c "settings could not be backed up" "$T/home/import.log"; }
-run --backup; chflags uchg "$T/backup/config.json"; run --backup; run --backup
-[ "$(warned)" = 1 ] && ok "one warning for repeated failures" || bad "warned $(warned) times"
-chflags nouchg "$T/backup/config.json"; run --backup; chflags uchg "$T/backup/config.json"; run --backup
-[ "$(warned)" = 2 ] && ok "warns again after a recovery" || bad "warned $(warned) times after recovery"
-chflags nouchg "$T/backup/config.json"
+echo "11. Settings backup: dated files, never rewritten"
+B="$T/backup"
+echo '{"destination":"'"$T/dest"'","extensions":["jpg","raf"],"backup_dir":"'"$B"'"}' > "$T/home/config.json"
+count() { ls "$B"/backup-*.json | wc -l | tr -d ' '; }
+newest() { ls "$B"/backup-*.json | tail -1; }
+run --backup; first=$(newest); sum=$(shasum < "$first"); run --backup
+[ "$(count)" = 1 ] && ok "unchanged settings: no new file" || bad "$(count) backups"
+grep -q "does not contain your photos" "$B/README.txt" && ok "folder explains itself" || bad "no README"
+chflags uchg "$first" "$B/README.txt"; echo "later.jpg|1|1" >> "$T/home/imported.txt"; run --backup
+[ "$(count)" = 2 ] && [ "$(shasum < "$first")" = "$sum" ] && grep -q "later.jpg" "$(newest)" \
+  && ok "change saved as a new file although the old ones are locked" || bad "new backup not written"
+chflags nouchg "$first" "$B/README.txt"
+echo '{"half' > "$B/backup-99990101-000000-000.json"
+cp "$T/home/imported.txt" "$T/ledger"; rm "$T/home/imported.txt"
+/usr/bin/python3 -c 'import sys; sys.path.insert(0,"."); import fuji_import as f; sys.exit("later.jpg|1|1" not in f.read_ledger(f.load_config()))' \
+  && ok "history read back from the newest readable backup" || bad "history not restored"
+cp "$T/ledger" "$T/home/imported.txt"
+
+echo "12. Restore on a new Mac picks the newest readable backup"
+H="$T/newmac"; R="$H/Library/CloudStorage/Cloud"; mkdir -p "$R/FujiImport" "$R/Old" "$R/New" "$H/data"
+echo '{"config":{"destination":"/a","destination_relative":"Old","extensions":["jpg"]},"imported":[]}' > "$R/FujiImport/backup-20260101-000000-000.json"
+echo '{"config":{"destination":"/b","destination_relative":"New","extensions":["jpg"]},"imported":[]}' > "$R/FujiImport/backup-20260201-000000-000.json"
+echo '{"half' > "$R/FujiImport/backup-20260301-000000-000.json"
+sed -n "/<<'PY'/,/^PY$/p" install.sh | sed '1d;$d' | HOME="$H" /usr/bin/python3 - "$H/data" "" >> "$T/out.log" 2>&1
+grep -q "CloudStorage/Cloud/New\"" "$H/data/config.json" && ok "restored" || bad "wrong or no backup restored"
+
+echo "13. Settings backup that can't be written or uploaded is reported"
+warned() { grep -c "$1" "$T/home/import.log"; }
+chflags uchg "$B"; echo "x.jpg|1|1" >> "$T/home/imported.txt"; run --backup; run --backup
+[ "$(warned 'could not be backed up')" = 1 ] && ok "one warning for repeated write failures" || bad "wrong number of warnings"
+chflags nouchg "$B"; run --backup
+mv "$T/home/upload-status" "$T/upload-status.real"
+printf '#!/bin/sh\nwhile IFS= read -r p; do printf "uploading\\t%%s\\n" "$p"; done\n' > "$T/home/upload-status"; chmod +x "$T/home/upload-status"
+run --check; [ "$(warned 'has not reached Nextcloud')" = 0 ] && ok "no warning during the first day" || bad "warned too early"
+FUJI_IMPORT_BACKUP_GRACE=0 run --check; FUJI_IMPORT_BACKUP_GRACE=0 run --check
+[ "$(warned 'has not reached Nextcloud')" = 1 ] && ok "stuck backup reported once" || bad "stuck backup warnings: $(warned 'has not reached Nextcloud')"
+mv "$T/upload-status.real" "$T/home/upload-status"; run --check
+[ ! -e "$T/home/backup-pending.json" ] && ok "followed until uploaded" || bad "still pending"
 
 hdiutil detach -force -quiet "$CARD" 2>/dev/null
 echo; echo "$PASS passed, $FAIL failed"; [ "$FAIL" = 0 ]

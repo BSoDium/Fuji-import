@@ -19,14 +19,23 @@ cfg_path = os.path.join(data, "config.json")
 cfg = json.load(open(cfg_path)) if os.path.exists(cfg_path) else {
     "extensions": ["jpg", "jpeg", "raf", "hif", "heif", "mov", "mp4"], "eject_when_done": True}
 if not dest and "destination" not in cfg:
-    found = sorted(glob.glob(os.path.expanduser("~/Library/CloudStorage/*/FujiImport/config.json")))
-    if not found:
+    pattern = os.path.expanduser("~/Library/CloudStorage/*/FujiImport/")
+    found = sorted(glob.glob(pattern + "backup-*.json"), key=os.path.basename, reverse=True)    # newest first
+    found += sorted(glob.glob(pattern + "config.json"))                      # backups made by earlier versions
+    old = None
+    for path in found:
+        try:
+            data = json.load(open(path))
+            old = data["config"] if os.path.basename(path) != "config.json" else data
+            break
+        except (OSError, ValueError, KeyError):
+            continue
+    if old is None:
         sys.exit("No previous setup found in your cloud drives. Pass the destination folder: ./install.sh <folder>")
-    old = json.load(open(found[0]))
-    root = os.path.dirname(os.path.dirname(found[0]))
+    root = os.path.dirname(os.path.dirname(path))
     cfg.update({k: v for k, v in old.items() if k not in ("destination", "destination_relative", "backup_dir")})
     dest = os.path.join(root, old.get("destination_relative") or old["destination"])
-    print(f"Restored settings from {found[0]}")
+    print(f"Restored settings from {path}")
 if dest:
     dest = os.path.abspath(os.path.expanduser(dest))
     if not os.path.isdir(dest):
@@ -71,7 +80,7 @@ codesign --force -s - "$APP" 2>/dev/null
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP"
 
 # Runs at login, on every mount (card inserted) and every 5 minutes. It starts the app only when a camera card is
-# present or uploads are still waiting for confirmation, so it costs nothing otherwise.
+# present or uploads (photos or the settings backup) are still waiting, so it costs nothing otherwise.
 cat > "$AGENT" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -82,7 +91,8 @@ cat > "$AGENT" <<'PLIST'
     <string>D="$HOME/Library/Application Support/FujiImport"; sleep 3
 run() { touch "$D/auto-run"; exec /usr/bin/open -g "$HOME/Applications/Fuji Import.app"; }
 for d in /Volumes/*/DCIM/*FUJI /Volumes/*/DCIM/*/*.RAF /Volumes/*/DCIM/*/*.raf; do [ -e "$d" ] &amp;&amp; run; done
-grep -q '"card"' "$D/pending.json" 2>/dev/null &amp;&amp; run; exit 0</string>
+grep -q '"card"' "$D/pending.json" 2>/dev/null &amp;&amp; run
+[ -e "$D/backup-pending.json" ] &amp;&amp; run; exit 0</string>
   </array>
   <key>StartOnMount</key><true/>
   <key>RunAtLoad</key><true/>

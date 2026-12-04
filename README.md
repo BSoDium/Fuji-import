@@ -16,7 +16,7 @@ cd fuji-import
 
 1. Install Nextcloud and sign in. Wait until your folders appear in Finder.
 2. Install the Command Line Tools, clone this repository and run `./install.sh` **without** a folder.
-   Settings and the import history are restored from the `FujiImport` folder in your Nextcloud.
+   Settings and the import history are restored from the newest backup in the `FujiImport` folder in your Nextcloud.
 3. Insert a card. Click **Allow** when macOS asks for access to the card and to Nextcloud.
 
 ## Use
@@ -38,7 +38,7 @@ Renaming or moving the destination folder inside Nextcloud is followed automatic
 
 ## How it works
 
-1. A LaunchAgent runs at login, on every mount and every 5 minutes. It starts the app only if a camera card is present (`/Volumes/*/DCIM/*FUJI`, or RAF files in `DCIM`) or uploads are still awaiting confirmation.
+1. A LaunchAgent runs at login, on every mount and every 5 minutes. It starts the app only if a camera card is present (`/Volumes/*/DCIM/*FUJI`, or RAF files in `DCIM`) or uploads (photos or the settings backup) are still awaiting confirmation.
 2. Each new file (not in the import history) is read from the card while bypassing the RAM cache, written to a private staging folder, flushed to disk (`F_FULLFSYNC`), then read again from both card and copy. All three checksums must match.
 3. The copy is moved into the destination without ever overwriting: if a different file has the same name (camera counter reset), the new one gets a date suffix. Then it is recorded in the history.
 4. The app asks macOS's File Provider for each file's upload state, the same state Finder's cloud icons show. When every file from the card is uploaded, it announces "Safe to format". Errors and long delays raise an alert.
@@ -68,7 +68,11 @@ On the X-T4: playback shows the slot icon and the frame number (`101-1122`) at t
 | Restart, logout, sleep | Picks up at login: a card left in is imported, waiting uploads are checked again, and Nextcloud is started if needed. |
 | Mac lost | History and settings are in Nextcloud. Anything not yet "safe to format" is still on the card. |
 
-If the settings backup on Nextcloud can't be written (for example, its files are locked), you get one warning; photo imports carry on.
+## Settings backup
+
+The `FujiImport` folder in your Nextcloud holds the settings and import history, not photos (a `README.txt` there says so). Each change is saved as a new `backup-<date>.json`; earlier files are never rewritten, because a file locked on the server (for example after opening it in the web editor) would never receive changes. Old backups are kept.
+
+You are warned if a backup can't be written, or hasn't reached Nextcloud after a day. Photo imports carry on.
 
 ## Files
 
@@ -76,7 +80,7 @@ If the settings backup on Nextcloud can't be written (for example, its files are
 - `upload_status.swift`: reads upload state from the File Provider, compiled at install
 - `app/`: the Fuji Import app (button, permissions, notifications) and its icon, built at install
 - `install.sh`, `uninstall.sh`
-- `tests/run.sh`: failure tests on virtual cards (crash, card removal, name clash, missing drive, two cards, eject, re-insertion, upload errors)
+- `tests/run.sh`: failure tests on virtual cards (crash, card removal, name clash, missing drive, two cards, eject, re-insertion, upload errors, settings backup and restore)
 - `tests/card-check.sh`: read-only check with a real card inserted
 
 Runtime data: `~/Library/Application Support/FujiImport` (`config.json`, `imported.txt`, `pending.json`, `cards.json`, `import.log`).

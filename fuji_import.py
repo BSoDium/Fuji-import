@@ -20,6 +20,7 @@ LOG = HOME_DIR / "import.log"
 STAGING = HOME_DIR / "staging"          # partial copies never appear in the destination
 AUTO_MARK = HOME_DIR / "auto-run"       # touched by the LaunchAgent, absent for a manual click
 STATUS_TOOL = HOME_DIR / "upload-status"
+BACKUP_PENDING = HOME_DIR / "backup-pending.json"   # newest settings backup not yet seen on the server
 NOTIFIER = Path.home() / "Applications/Fuji Import.app/Contents/MacOS/Fuji Import"
 VOLUMES = Path(os.environ.get("FUJI_IMPORT_VOLUMES", "/Volumes"))
 QUIET = bool(os.environ.get("FUJI_IMPORT_QUIET"))
@@ -30,6 +31,7 @@ CHUNK = 4 << 20
 TEST_DELAY = float(os.environ.get("FUJI_IMPORT_TEST_DELAY", 0))    # tests only: slow copying down
 UPLOAD_WAIT = int(os.environ.get("FUJI_IMPORT_UPLOAD_WAIT", 600))   # seconds to watch uploads right after import
 ERROR_GRACE = int(os.environ.get("FUJI_IMPORT_ERROR_GRACE", 600))  # upload errors shorter than this are not alerted
+BACKUP_GRACE = int(os.environ.get("FUJI_IMPORT_BACKUP_GRACE", 86400))  # warn if a backup takes longer to upload
 
 
 class CardGone(Exception):
@@ -111,10 +113,11 @@ def write_atomically(path, text):
         raise
 
 
-def write_in_cloud(path, text):
-    """Write a file inside the Nextcloud folder in place. No temporary file renamed over it: Nextcloud does not
-    sync *.tmp names, and such a rename can leave the file stuck with a sync error."""
-    path.write_text(text)
+def write_new(path, text):
+    """Create a file inside the Nextcloud folder, never replacing one. A file that already exists there can be locked
+    on the server (e.g. after being opened in the web editor), which leaves changes to it stuck for good."""
+    with path.open("x") as f:
+        f.write(text)
     fsync_file(path)
 
 
@@ -219,20 +222,49 @@ def backup_dir(cfg):
     return Path(d).expanduser() if d else None
 
 
+def latest_backup(folder):
+    """Newest readable backup in folder, as (path, data). Unreadable or half-written ones are skipped."""
+    for path in sorted(folder.glob("backup-*.json"), reverse=True):
+        try:
+            data = json.loads(path.read_text())
+            if isinstance(data["config"], dict) and isinstance(data["imported"], list):
+                return path, data
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return None, None
+
+
 def read_ledger(cfg):
     seen = set(LEDGER.read_text().splitlines()) if LEDGER.exists() else set()
     b = backup_dir(cfg)
-    if b and (b / "imported.txt").exists():
+    if b:
+        data = latest_backup(b)[1]
+        if data:
+            seen |= set(data["imported"])
         try:
-            seen |= set((b / "imported.txt").read_text().splitlines())
+            seen |= set((b / "imported.txt").read_text().splitlines())     # backups made by earlier versions
         except OSError:
             pass
     seen.discard("")
     return seen
 
 
+README = """Fuji Import - settings and import history
+
+This folder is used by the Fuji Import app. It does not contain your photos.
+Your photos are saved in the folder you chose for them. When this file was created, that was:
+    {photos}
+
+The backup-....json files record the app's settings and which photos have already been imported.
+They are used to continue where you left off on a new Mac.
+
+Please do not edit, rename or delete these files. Opening them in the Nextcloud web editor can lock them.
+"""
+
+
 def backup_state(cfg):
-    """Keep config and history next to the photos, so a new Mac can pick up where this one stopped."""
+    """Keep config and history next to the photos, so a new Mac can pick up where this one stopped.
+    Each change is saved as a new dated file; earlier ones are never rewritten."""
     b = backup_dir(cfg)
     if not b:
         return
@@ -242,17 +274,48 @@ def backup_state(cfg):
         root = cloud_root(cfg["destination"])
         if root:
             portable["destination_relative"] = str(Path(cfg["destination"]).relative_to(root))
-        write_in_cloud(b / "config.json", json.dumps(portable, indent=2, ensure_ascii=False) + "\n")
-        write_in_cloud(b / "imported.txt", "\n".join(sorted(read_ledger(cfg))) + "\n")
+        if not (b / "README.txt").exists():
+            write_new(b / "README.txt", README.format(photos=portable.get("destination_relative", cfg["destination"])))
+        data = {"config": portable, "imported": sorted(read_ledger(cfg))}
+        if latest_backup(b)[1] != data:
+            now = time.time()
+            path = b / f"backup-{time.strftime('%Y%m%d-%H%M%S', time.localtime(now))}-{int(now * 1000) % 1000:03d}.json"
+            write_new(path, json.dumps(data, indent=1, ensure_ascii=False) + "\n")
+            waiting = load_backup_pending() or {"since": now, "warned": 0}   # a newer backup doesn't reset the clock
+            write_atomically(BACKUP_PENDING, json.dumps({**waiting, "path": str(path)}) + "\n")
     except OSError as e:
         log(f"Could not back up state to {b}: {e}")
         flag = HOME_DIR / "backup-failed"
         if not flag.exists():   # warn once, not on every run, until a backup works again
             flag.touch()
             notify("⚠️ Your settings could not be backed up", "Your photos are not affected. Please check that the "
-                   f"files in the {b.name} folder on Nextcloud are not locked.")
+                   f"{b.name} folder is available on Nextcloud.")
     else:
         (HOME_DIR / "backup-failed").unlink(missing_ok=True)
+
+
+def load_backup_pending():
+    try:
+        return json.loads(BACKUP_PENDING.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def check_backup():
+    """Writing a backup on this Mac is not enough: follow it until the server has it, and say so if it doesn't."""
+    waiting = load_backup_pending()
+    if not waiting:
+        return
+    status = upload_status([waiting["path"]]).get(waiting["path"], "unknown")
+    if status in ("uploaded", "local", "missing"):
+        BACKUP_PENDING.unlink(missing_ok=True)
+        return
+    age = time.time() - waiting["since"]
+    if age >= BACKUP_GRACE and time.time() - waiting["warned"] >= 86400:
+        waiting["warned"] = time.time()
+        write_atomically(BACKUP_PENDING, json.dumps(waiting) + "\n")
+        notify("⚠️ Your settings backup has not reached Nextcloud", f"It has been waiting for {hours(age)}. Your photos "
+               "are not affected. Please check that Nextcloud is running and shows no errors.", "problem")
 
 
 def choose_folder(cfg, why="Please choose where your photos should be saved."):
@@ -673,6 +736,7 @@ def check_uploads(cfg):
         if subprocess.run(["open", "-g", "-a", "Nextcloud"], capture_output=True).returncode == 0:
             log("Nextcloud was not running; started it so the uploads can finish")
     refresh_cards(cfg)
+    check_backup()
     return waiting
 
 
