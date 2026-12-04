@@ -67,14 +67,14 @@ FUJI_IMPORT_HOME="$T/home" /usr/bin/python3 - <<'PY' >/dev/null 2>&1
 import json,os; p=os.environ["FUJI_IMPORT_HOME"]+"/config.json"; c=json.load(open(p))
 c["destination"]="/x/Library/CloudStorage/Gone/Elliot"; json.dump(c,open(p,"w"))
 PY
-run; grep -q "Nextcloud isn.t available" "$T/home/import.log" && ok "reported, nothing written" || bad "not reported"
+run; grep -q "Nextcloud is unavailable" "$T/home/import.log" && ok "reported, nothing written" || bad "not reported"
 [ "$(state)" = incomplete ] && ok "card with a new photo is no longer safe" || bad "card state is $(state)"
 grep -q "LATE.JPG" "$T/home/imported.txt" && bad "marked imported without copy" || ok "file not marked imported"
 
 echo "6. Upload confirmation (local folder counts as final)"
 mv "$T/dest-away" "$T/dest"; echo '{"destination":"'"$T/dest"'","extensions":["jpg","raf"]}' > "$T/home/config.json"
 run; run --check; grep -q "is safe to format" "$T/home/import.log" && ok "safe-to-format reported" || bad "no confirmation"
-grep "is safe to format" "$T/home/import.log" | grep -q "Everything is on Nextcloud. Last photo: .*, " \
+grep "is safe to format" "$T/home/import.log" | grep -q "All your files have been backed up to Nextcloud. Last photo: .*, " \
   && ok "safe message names the last photo to check in playback" || bad "safe message lacks last photo"
 [ "$(state)" = safe ] && ok "card state: safe" || bad "card state is $(state)"
 
@@ -101,7 +101,7 @@ a = next(r for r in f.read_cards().values() if r["first"] == "100-0001"); print(
 [ "$(cat "$T/ej")" = "''" ] && [ -d "$CARD/DCIM" ] && ok "another card at the same place is not ejected" || bad "wrong card ejected"
 hdiutil detach -force -quiet "$CARD"; hdiutil attach -quiet -nobrowse -mountpoint "$CARD" "$T/card.dmg" 2>/dev/null
 echo "one more" > "$CARD/DCIM/100_FUJI/DSCF0013.JPG"; run
-[ ! -d "$CARD/DCIM" ] && grep -q "safe to format. Everything is on Nextcloud. The card was ejected." "$T/home/import.log" \
+[ ! -d "$CARD/DCIM" ] && grep -q "safe to format. All your files have been backed up to Nextcloud. The card has been ejected." "$T/home/import.log" \
   && ok "card ejected after its upload was confirmed" || bad "card not ejected"
 
 
@@ -115,16 +115,16 @@ hdiutil attach -quiet -nobrowse -mountpoint "$CARD" "$T/card.dmg" 2>/dev/null
 mv "$T/home/upload-status" "$T/upload-status.real"
 printf '#!/bin/sh\nwhile IFS= read -r p; do printf "error:offline\\t%%s\\n" "$p"; done\n' > "$T/home/upload-status"; chmod +x "$T/home/upload-status"
 echo "offline photo" > "$CARD/DCIM/100_FUJI/DSCF0014.JPG"; L=$(wc -l < "$T/home/import.log"); run; run --check
-tail -n +$((L+1)) "$T/home/import.log" | grep -q "PROBLEM.*can't upload" && bad "alarm for a short outage" || ok "no alarm during the grace period"
+tail -n +$((L+1)) "$T/home/import.log" | grep -q "PROBLEM.*could not upload" && bad "alarm for a short outage" || ok "no alarm during the grace period"
 [ -d "$CARD/DCIM" ] && ok "card kept in while upload fails" || bad "card ejected before upload"
 FUJI_IMPORT_ERROR_GRACE=0 run --check
-grep -q "PROBLEM.*can't upload 1 files (offline)" "$T/home/import.log" && ok "lasting error alerted" || bad "lasting error not alerted"
+grep -q "PROBLEM.*could not upload 1 file (offline)" "$T/home/import.log" && ok "lasting error alerted" || bad "lasting error not alerted"
 mv "$T/upload-status.real" "$T/home/upload-status"; run --check
 [ ! -d "$CARD/DCIM" ] && ok "safe and ejected once the upload went through" || bad "not ejected after recovery"
 
 echo "11. Settings backup locked: warned once, again only after it has worked in between"
 echo '{"destination":"'"$T/dest"'","extensions":["jpg","raf"],"backup_dir":"'"$T/backup"'"}' > "$T/home/config.json"
-warned() { grep -c "Settings backup failed" "$T/home/import.log"; }
+warned() { grep -c "settings could not be backed up" "$T/home/import.log"; }
 run --backup; chflags uchg "$T/backup/config.json"; run --backup; run --backup
 [ "$(warned)" = 1 ] && ok "one warning for repeated failures" || bad "warned $(warned) times"
 chflags nouchg "$T/backup/config.json"; run --backup; chflags uchg "$T/backup/config.json"; run --backup

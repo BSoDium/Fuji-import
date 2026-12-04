@@ -22,10 +22,10 @@ cd fuji-import
 ## Use
 
 - **Automatic:** insert a card. Each card gets **one notification that updates itself** as it goes, grouped per card in Notification Center. Only "safe to format" and problems make a sound:
-  - 📥 **Importing the 32 GB card**: keep the card in.
-  - ☁️ **Uploading from the 32 GB card**: copied to the Mac, not yet on Nextcloud. Don't format.
-  - ✅ **The 32 GB card is safe to format**: everything is on Nextcloud. The card was ejected. Last photo: 101-1122, 4 Dec 18:08.
-  - ⚠️ **Don't format the 32 GB card**: something went wrong. These also open an alert, so they can't be missed.
+  - 📥 **Importing from your 32 GB card**: keep the card in.
+  - ☁️ **Uploading from your 32 GB card**: copied to the Mac, not yet on Nextcloud. Do not format.
+  - ✅ **Your 32 GB card is safe to format**: all your files have been backed up to Nextcloud. The card has been ejected. Last photo: 101-1122, 4 Dec 18:08.
+  - ⚠️ **Please do not format your 32 GB card**: something went wrong. These also open an alert, so they can't be missed.
 - **Button:** open **Fuji Import** (in `~/Applications`, or via Spotlight). It imports any inserted card and tells you where it stands. With no card in, it says whether uploads are finished.
 - **First run:** macOS asks to allow notifications from Fuji Import and access to the card: click **Allow**. If notifications were refused, turn them on in System Settings > Notifications > Fuji Import (until then, plain notifications are used).
 - **Eject:** a card is ejected once it is safe to format (not before), so you can pull it out and put it back in the camera. To turn this off, set `"eject_when_done": false` in `config.json`.
@@ -34,7 +34,7 @@ cd fuji-import
 
 Renaming or moving the destination folder inside Nextcloud is followed automatically. If it can't be found, you're asked to pick a folder.
 
-**Notifications on a new Mac:** in System Settings > Notifications > Fuji Import, turn on *Allow notifications* and turn off *Summarise notifications*, so "Don't format" is never reworded. We found no way for an app to opt out itself.
+**Notifications on a new Mac:** in System Settings > Notifications > Fuji Import, turn on *Allow notifications* and turn off *Summarise notifications*, so warnings are never reworded. We found no way for an app to opt out itself.
 
 ## How it works
 

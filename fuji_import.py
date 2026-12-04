@@ -249,13 +249,13 @@ def backup_state(cfg):
         flag = HOME_DIR / "backup-failed"
         if not flag.exists():   # warn once, not on every run, until a backup works again
             flag.touch()
-            notify("⚠️ Settings backup failed", f"Your photos aren't affected. Check that the files in {b.name} "
-                   "on Nextcloud aren't locked.")
+            notify("⚠️ Your settings could not be backed up", "Your photos are not affected. Please check that the "
+                   f"files in the {b.name} folder on Nextcloud are not locked.")
     else:
         (HOME_DIR / "backup-failed").unlink(missing_ok=True)
 
 
-def choose_folder(cfg, why="Where should camera photos go?"):
+def choose_folder(cfg, why="Please choose where your photos should be saved."):
     r = subprocess.run(["osascript", "-e", "on run a", "-e", "POSIX path of (choose folder with prompt (item 1 of a))",
                         "-e", "end run", why], capture_output=True, text=True)
     if r.returncode:
@@ -277,8 +277,8 @@ def destination(cfg):
         return path
     root = cloud_root(path)
     if root and not root.is_dir():
-        notify("⚠️ Nextcloud isn't available", f"{root.name} is missing. Is Nextcloud running? Nothing was "
-               "imported; the card is untouched.", "problem")
+        notify("⚠️ Nextcloud is unavailable", f"The {root.name} folder could not be found. Please make sure that "
+               "Nextcloud is running. Nothing was imported and your card was not changed.", "problem")
         return None
     if inode and root:
         for base, dirs, _ in os.walk(root):
@@ -292,7 +292,7 @@ def destination(cfg):
                     save_config(cfg)
                     log(f"Destination moved, now {found}")
                     return found
-    return choose_folder(cfg, f"The photo folder \"{path.name}\" was not found. Where should camera photos go?")
+    return choose_folder(cfg, f"The folder \"{path.name}\" could not be found. Please choose where your photos should be saved.")
 
 
 # ---------------------------------------------------------------- cards
@@ -453,6 +453,15 @@ def tidy_cards():
             rec.pop("importing", None)      # left over from a crash; we hold the import lock
 
 
+def files(n):
+    return "1 file" if n == 1 else f"{n} files"
+
+
+def hours(seconds):
+    n = round(seconds / 3600)
+    return "1 hour" if n == 1 else f"{n} hours"
+
+
 def card_name(rec):
     n = rec["capacity"]
     return f"{n / 1e9:.0f} GB card" if n >= 10e9 else f"{n / 1e9:.1f} GB card"
@@ -461,7 +470,7 @@ def card_name(rec):
 def last_photo(rec):
     """What to compare with the camera's playback before formatting (several cards can have the same size)."""
     if not rec["photos"]:
-        return "The card has no photos."
+        return "The card contains no photos."
     shot = time.strftime("%-d %b %H:%M", time.localtime(rec["last_shot"]))
     return f"Last photo: {rec['last']}, {shot}."
 
@@ -477,9 +486,9 @@ def eject(rec, cfg):
     r = subprocess.run(["diskutil", "eject", str(mount)], capture_output=True, text=True)
     if r.returncode:
         log(f"Could not eject {mount}: {(r.stderr or r.stdout).strip()}")
-        return "Couldn't eject it (an app may be using it): eject it in Finder. "
+        return "The card could not be ejected, possibly because an app is using it. Please eject it in Finder. "
     log(f"Ejected {mount}")
-    return "The card was ejected. "
+    return "The card has been ejected. "
 
 
 def announce(rec, cfg=None):
@@ -487,15 +496,18 @@ def announce(rec, cfg=None):
     state, n, name = rec["state"], rec["count"], card_name(rec)
     if state == "safe":
         ejected = eject(rec, cfg) if cfg and cfg.get("eject_when_done") else ""
-        notify(f"✅ The {name} is safe to format", "Everything is on Nextcloud. " + ejected + last_photo(rec),
+        notify(f"✅ Your {name} is safe to format", "All your files have been backed up to Nextcloud. " + ejected
+               + last_photo(rec),
                "safe", rec)
     elif state == "uploading":
-        notify(f"☁️ Uploading from the {name}", f"{n} files left. Don't format yet.", "start", rec)
+        notify(f"☁️ Uploading from your {name}", f"{files(n)} remaining. Please do not format the card yet.",
+               "start", rec)
     elif state == "check":
-        notify(f"⚠️ Check before formatting the {name}", f"{n} files were moved before their upload was "
-               "confirmed. Make sure they are on Nextcloud.", "problem", rec)
+        notify(f"⚠️ Please check before formatting your {name}", f"{files(n)} moved before the upload could be "
+               "confirmed. Please make sure your files are on Nextcloud.", "problem", rec)
     elif state == "incomplete":
-        notify(f"⚠️ Don't format the {name}", f"{n} files aren't imported yet. Reinsert the card.", "problem", rec)
+        notify(f"⚠️ Please do not format your {name}", f"{files(n)} not yet imported. Please reconnect the card.",
+               "problem", rec)
 
 
 def card_state(rec, ledger, uploading, problems):
@@ -540,10 +552,11 @@ def import_card(card, rec, folder, cfg):
     need = sum(t[2] for t in todo)
     for where in (HOME_DIR, folder):
         if shutil.disk_usage(where).free < need + 2 * 10**9:
-            notify(f"⚠️ Don't format the {name}", f"Not enough free space ({need / 1e9:.1f} GB needed). "
-                   "Nothing was imported.", "problem", rec)
+            notify(f"⚠️ Please do not format your {name}", f"There is not enough free space on this Mac "
+                   f"({need / 1e9:.1f} GB required). Nothing was imported.", "problem", rec)
             return [], False
-    notify(f"📥 Importing the {name}", f"{len(todo)} files, {need / 1e9:.1f} GB. Keep the card in.", "start", rec)
+    notify(f"📥 Importing from your {name}", f"{files(len(todo))}, {need / 1e9:.1f} GB. Please keep the card "
+           "connected.", "start", rec)
     placed, keys, copied, failed, done = [], {}, 0, [], 0
     for src, key, _ in todo:
         tmp = STAGING / src.name
@@ -558,8 +571,8 @@ def import_card(card, rec, folder, cfg):
         except CardGone:
             tmp.unlink(missing_ok=True)
             left = len(todo) - done
-            notify(f"⚠️ Don't format the {name}", f"It was removed during import: {left} of {len(todo)} files "
-                   "weren't copied. Reinsert it to finish.", "problem", rec)
+            notify(f"⚠️ Please do not format your {name}", f"The card was removed during import, with {left} of "
+                   f"{files(len(todo))} not yet copied. Please reconnect it to finish.", "problem", rec)
             return (placed, keys), False
         except OSError as e:
             failed.append(src.name)
@@ -569,10 +582,12 @@ def import_card(card, rec, folder, cfg):
     backup_state(cfg)
     log(f"{name}: {copied} copied, {len(placed) - copied} already there → {folder}")
     if failed:
-        notify(f"⚠️ Don't format the {name}", f"{len(failed)} files couldn't be copied "
-               f"({', '.join(failed[:3])}{'…' if len(failed) > 3 else ''}). See the log.", "problem", rec)
+        notify(f"⚠️ Please do not format your {name}", f"{files(len(failed))} could not be copied "
+               f"({', '.join(failed[:3])}{'…' if len(failed) > 3 else ''}). Please reconnect the card to try again.",
+               "problem", rec)
     else:
-        notify(f"☁️ Uploading from the {name}", f"{len(placed)} files copied to {folder.name}. Don't format yet.",
+        notify(f"☁️ Uploading from your {name}", f"{files(len(placed))} copied to {folder.name}. Please do not "
+               "format the card yet.",
                "progress", rec)
     return (placed, keys), not failed
 
@@ -639,13 +654,13 @@ def check_uploads(cfg):
         age = time.time() - b["started"]
         if lasting and time.time() - b["warned"] > 3600:
             b["warned"] = time.time()
-            notify(f"⚠️ Don't format the {name}", f"Nextcloud can't upload {len(lasting)} files "
+            notify(f"⚠️ Please do not format your {name}", f"Nextcloud could not upload {files(len(lasting))} "
                    f"({status[lasting[0]][6:]}).", "problem", rec)
         elif age > 3600 and time.time() - b["warned"] > 6 * 3600:
             b["warned"] = time.time()
-            hint = "" if nextcloud_running() else " Nextcloud isn't running: open it."
-            notify(f"⚠️ Don't format the {name} yet", f"{len(b['files'])} files still not uploaded after "
-                   f"{age / 3600:.0f} h.{hint}", "problem", rec)
+            hint = "" if nextcloud_running() else " Please open Nextcloud."
+            notify(f"⚠️ Please do not format your {name} yet", f"{files(len(b['files']))} still waiting to upload "
+                   f"after {hours(age)}.{hint}", "problem", rec)
         keep.append(b)
     if moved:
         with card_db() as data:
@@ -712,7 +727,7 @@ def main():
         refresh_cards(cfg, quiet=True)
         folder = destination(cfg)
         if not folder:
-            notify("⚠️ Import cancelled", "No destination folder. The card is untouched.", "problem")
+            notify("⚠️ Import cancelled", "No folder was chosen. Your card was not changed.", "problem")
             return
         for card in new:
             done.add(card)
@@ -733,9 +748,9 @@ def main():
     waiting = check_uploads(cfg)
     if manual and not done:     # button clicked with no card in: say whether uploads are done
         if waiting:
-            notify("☁️ Still uploading", f"{waiting} files left. Don't format any card yet.")
+            notify("☁️ Upload in progress", f"{files(waiting)} remaining. Please do not format your cards yet.")
         else:
-            notify("✅ Everything is on Nextcloud")
+            notify("✅ All your files have been backed up")
     deadline = time.time() + UPLOAD_WAIT
     while waiting and imported and time.time() < deadline:
         time.sleep(15)
@@ -748,5 +763,5 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as e:
-        notify("⚠️ Import error", f"{e}. Don't format the card. See the log.", "problem")
+        notify("⚠️ The import could not be completed", f"Please do not format your card. Details: {e}", "problem")
         raise
