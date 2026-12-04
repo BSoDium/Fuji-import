@@ -7,6 +7,8 @@ export FUJI_IMPORT_HOME="$T/home" FUJI_IMPORT_VOLUMES="$T/vols" FUJI_IMPORT_QUIE
 swiftc -O upload_status.swift -o "$T/home/upload-status"
 echo '{"destination":"'"$T/dest"'","extensions":["jpg","raf"]}' > "$T/home/config.json"
 CARD="$T/vols/CARD"; PASS=0; FAIL=0
+cleanup() { for m in "$T"/vols/*; do hdiutil detach -force -quiet "$m" 2>/dev/null; done; rm -rf "$T"; }
+trap cleanup EXIT
 ok()  { echo "  ok   $1"; PASS=$((PASS+1)); }
 bad() { echo "  FAIL $1"; FAIL=$((FAIL+1)); }
 run() { /usr/bin/python3 fuji_import.py "$@" >> "$T/out.log" 2>&1; }

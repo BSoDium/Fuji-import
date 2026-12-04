@@ -301,27 +301,56 @@ def frame(src):
     return src.stem
 
 
+def _serial_text(v):
+    if isinstance(v, bytes):
+        return v.hex() if any(v) else None
+    if isinstance(v, int):
+        return f"{v:x}" if v else None
+    return v.strip() if isinstance(v, str) and v.strip() else None
+
+
+def _has_bsd(node, disk):
+    if node.get("BSD Name") == disk:
+        return True
+    return any(_has_bsd(c, disk) for c in node.get("IORegistryEntryChildren", []) if isinstance(c, dict))
+
+
 def hardware_serial(disk):
-    """Serial number of the card itself (survives formatting), if the card reader reports it for this disk."""
+    """Serial number of the card itself (from its CID register; survives formatting), or None.
+
+    Apple's IOStorageFamily puts it under "Card Characteristics" > "Serial Number" for SD media; built-in readers
+    usually report it, USB readers usually don't. Only a serial attached to this exact disk is trusted, so a
+    reader's own serial can never be mistaken for a card's.
+    """
     try:
-        r = subprocess.run(["system_profiler", "-json", "SPCardReaderDataType"], capture_output=True, text=True,
+        r = subprocess.run(["ioreg", "-a", "-l", "-r", "-k", "Card Characteristics"], capture_output=True,
                            timeout=30)
-        data = json.loads(r.stdout)
+        nodes = plistlib.loads(r.stdout) if r.stdout.strip() else []
+    except Exception:
+        nodes = []
+    for node in nodes if isinstance(nodes, list) else [nodes]:
+        chars = node.get("Card Characteristics") or {}
+        serial = _serial_text(chars.get("Serial Number"))
+        if serial and _has_bsd(node, disk):
+            return f"{chars.get('Product Name', 'SD')}-{serial}".replace(" ", "")
+    try:   # fallback: some readers report it through system_profiler instead
+        data = json.loads(subprocess.run(["system_profiler", "-json", "SPCardReaderDataType"],
+                                         capture_output=True, text=True, timeout=30).stdout)
     except Exception:
         return None
     found = []
 
     def walk(o):
         if isinstance(o, dict):
-            if o.get("bsd_name") == disk:   # only trust a serial attached to this exact disk
-                found.extend(v for k, v in o.items() if "serial" in k.lower() and isinstance(v, str) and v.strip())
+            if o.get("bsd_name") == disk:
+                found.extend(v for k, v in o.items() if "serial" in k.lower() and _serial_text(v))
             for v in o.values():
                 walk(v)
         elif isinstance(o, list):
             for v in o:
                 walk(v)
     walk(data)
-    return found[0].strip() if found else None
+    return _serial_text(found[0]) if found else None
 
 
 def card_info(card, cfg):

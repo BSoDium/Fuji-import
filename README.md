@@ -56,7 +56,9 @@ The camera's format menu only says Slot 1 or Slot 2, and every card from one cam
 
 > Card "A" (64 GB) is safe to format: everything on it is on the server (312 photos, frames 100-0699 → 101-1120, last shot 4 Dec 14:32). Before formatting, open playback for that slot: the last frame must be 101-1120.
 
-**Rule:** before formatting a slot, play back its last photo. Its frame number (shown as `101-1120`) and time must match a card the status window marks **SAFE TO FORMAT**.
+**Rule:** before formatting a slot, play back its last photo. Its frame number and time must match a card the status window marks **SAFE TO FORMAT**.
+
+On the X-T4: during playback the top right shows the slot icon and the frame number as `folder-file` (`101-1120`). Press and hold the playback button to switch slots (playback menu > SWITCH SLOT). FORMAT (set-up menu > USER SETTING) then asks for the slot: pick the one you just checked.
 
 "Safe" is worked out from the files actually on the card: new photos on it make it unsafe again until they are imported and uploaded. A card is identified by its volume ID (which changes when the camera formats it) and, where the card reader reports it, by its hardware serial, so nicknames survive formatting. Without a serial, a nickname must be given again after each format.
 
@@ -65,6 +67,7 @@ The camera's format menu only says Slot 1 or Slot 2, and every card from one cam
 - `fuji_import.py`: the importer (uses the system Python 3.9, no dependencies)
 - `upload_status.swift`: reads upload state from the File Provider, compiled at install
 - `install.sh`, `uninstall.sh`
-- `tests/run.sh`: failure tests on a virtual card (crash, card removal, name clash, missing drive)
+- `tests/run.sh`: failure tests on a virtual card (crash, card removal, name clash, missing drive, two cards)
+- `tests/card-check.sh`: read-only check with a real card inserted
 
 Runtime data: `~/Library/Application Support/FujiImport` (`config.json`, `imported.txt`, `pending.json`, `cards.json`, `import.log`).
