@@ -1,10 +1,11 @@
 // Fuji Import.app: the button, the holder of macOS permissions, and the notifier.
 //
 //   Fuji Import                      run the importer (when opened from Finder, Spotlight or the LaunchAgent)
-//   Fuji Import notify ID GROUP KIND TITLE BODY
+//   Fuji Import notify ID GROUP KIND TITLE BODY [ICON]
 //                                    show or update a notification. A notification with the same ID replaces the
 //                                    previous one, so each card keeps a single, up-to-date notification.
 //                                    KIND: start (banner), progress (silent update), safe / problem (banner + sound).
+//                                    ICON: import, upload, safe or problem (drawn by make_icon.swift).
 //                                    Exit 2: notifications not allowed.
 import AppKit
 import UserNotifications
@@ -23,6 +24,15 @@ func runImporter() -> Never {
     exit(p.terminationStatus)
 }
 
+// A state icon (import, upload, safe, problem) from the app's Resources. macOS moves an attached file into its
+// own store, so a copy is attached.
+func stateIcon(_ name: String) -> UNNotificationAttachment? {
+    guard let source = Bundle.main.url(forResource: name, withExtension: "png") else { return nil }
+    let copy = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).png")
+    guard (try? FileManager.default.copyItem(at: source, to: copy)) != nil else { return nil }
+    return try? UNNotificationAttachment(identifier: name, url: copy, options: nil)
+}
+
 func notify() -> Never {
     guard args.count >= 7 else { exit(64) }
     let (id, group, kind, title, body) = (args[2], args[3], args[4], args[5], args[6])
@@ -36,6 +46,9 @@ func notify() -> Never {
         content.threadIdentifier = group
         content.interruptionLevel = kind == "progress" ? .passive : .active   // passive: updates quietly
         if kind == "safe" || kind == "problem" { content.sound = .default }
+        if args.count > 7, let icon = stateIcon(args[7]) {
+            content.attachments = [icon]   // the state icon, shown at the side of the notification
+        }
         center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil)) { error in
             if error != nil { status = 1 }
             done.signal()
