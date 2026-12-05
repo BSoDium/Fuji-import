@@ -515,9 +515,9 @@ extension Color {
 /// colour, so the whole chip reads as one tinted piece instead of a bright icon on grey.
 struct GlassChip: View {
     /// How strongly the colour stains the glass: enough to name the status, little enough that the photo shows.
-    static let glassTint = 0.6
+    static let glassTint = 0.5
     /// The colour laid on the glass itself, translucent so the photo still shows through.
-    static let fillTint = 0.28
+    static let fillTint = 0.22
     let text: String
     let symbol: String
     let tint: Color
@@ -546,7 +546,7 @@ struct GlassChip: View {
 struct SharpnessBadge: View {
     let hint: Sharpness.Hint
     var body: some View {
-        GlassChip(text: hint == .sharpest ? "Sharpest" : "Soft?", symbol: hint == .sharpest ? "scope" : "aqi.low",
+        GlassChip(text: hint == .sharpest ? "Sharpest" : "Soft?", symbol: hint == .sharpest ? "scope" : "questionmark.circle.fill",
                   tint: hint == .sharpest ? .green : .orange)
             .help(hint == .sharpest ? "The sharpest frame of this burst (a guess from fine detail in the JPEG)"
                   : "Much less fine detail than the sharpest frame of this burst: maybe out of focus or shaken")
