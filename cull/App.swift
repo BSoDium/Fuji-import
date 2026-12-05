@@ -1117,35 +1117,28 @@ struct ContentView: View {
             InfoPanel().inspectorColumnWidth(min: 240, ideal: 290, max: 380)
         }
         .onReceive(Timer.publish(every: 15, on: .main, in: .common).autoconnect()) { _ in model.refreshCloud() }
-        .toolbar {
-            ToolbarItem(placement: .navigation) {
-                Button { model.chooseFolder() } label: { Label("Choose Folder", systemImage: "folder") }
+        // A customisable toolbar: right-click it for Icon and Text / Icon Only / Text Only, as in the Finder or Mail.
+        // Icon and Text (labels under the symbols) is set once as the default, then the person's choice is kept.
+        .toolbar(id: "cull") {
+            ToolbarItem(id: "folder", placement: .navigation) {
+                Button { model.chooseFolder() } label: { Label("Folder", systemImage: "folder") }
                     .help("Choose the folder to cull (⌘O)")
             }
-            // The filters: one toolbar group, a symbol per filter with its count as the item's badge (macOS 26 toolbar
-            // badges, as Apple documents for toolbar items). The selected one is filled and tinted.
-            ToolbarItemGroup(placement: .principal) {
-                ForEach(Filter.allCases) { f in
-                    Button { model.filter = f } label: {
-                        Label(f.rawValue, systemImage: f.symbol)
-                            .symbolVariant(model.filter == f ? .fill : .none)
-                    }
-                    .foregroundStyle(model.filter == f ? Color.accentColor : Color.primary)
-                    .help("\(f.rawValue): \(model.count(f))")
-                    .badge(model.count(f))
-                    .accessibilityAddTraits(model.filter == f ? .isSelected : [])
-                }
-            }
-            ToolbarItem(placement: .primaryAction) {
+            filterItem(.all)
+            filterItem(.unmarked)
+            filterItem(.picks)
+            filterItem(.removing)
+            ToolbarItem(id: "trash", placement: .primaryAction) {
                 Button { model.prepareTrash() } label: { Label("Move to Trash", systemImage: "trash") }
-                .disabled(model.count(.removing) == 0)
-                .help("Move the \(model.count(.removing)) photos marked for removal to the Trash (⌘⌫)")
+                    .disabled(model.count(.removing) == 0)
+                    .help("Move the \(model.count(.removing)) photos marked for removal to the Trash (⌘⌫)")
             }
-            ToolbarItem(placement: .primaryAction) {
+            ToolbarItem(id: "details", placement: .primaryAction) {
                 Button { model.showInfo.toggle() } label: { Label("Details", systemImage: "info.circle") }
                     .help("Shooting details and file state (I)")
             }
         }
+        .background(ToolbarDefaults())
         .focusable()
         .focusEffectDisabled()
         .focused($focused)
@@ -1160,6 +1153,20 @@ struct ContentView: View {
             Button("Cancel", role: .cancel) { model.pendingPlan = nil }
         } message: {
             Text(trashSummary(model.pendingPlan))
+        }
+    }
+
+    /// One filter: its symbol and name, its count as the item's badge (toolbar badges, macOS 26); the one shown is
+    /// filled and tinted.
+    private func filterItem(_ f: Filter) -> some CustomizableToolbarContent {
+        ToolbarItem(id: "filter-\(f.id)", placement: .principal) {
+            Button { model.filter = f } label: {
+                Label(f.rawValue, systemImage: f.symbol).symbolVariant(model.filter == f ? .fill : .none)
+            }
+            .foregroundStyle(model.filter == f ? Color.accentColor : Color.primary)
+            .help("\(f.rawValue) (⌘\((Filter.allCases.firstIndex(of: f) ?? 0) + 1))")
+            .badge(model.count(f))
+            .accessibilityAddTraits(model.filter == f ? .isSelected : [])
         }
     }
 
@@ -1279,6 +1286,22 @@ struct FujiCullApp: App {
             }
         }
     }
+}
+
+/// Sets the toolbar to show labels under its symbols the first time the app runs; after that, whatever the person
+/// picks in the toolbar's menu is kept (AppKit saves it with the toolbar's configuration).
+struct ToolbarDefaults: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView {
+        let v = NSView()
+        DispatchQueue.main.async {
+            let key = "toolbarDisplayModeSet"
+            guard !UserDefaults.standard.bool(forKey: key), let toolbar = v.window?.toolbar else { return }
+            toolbar.displayMode = .iconAndLabel
+            UserDefaults.standard.set(true, forKey: key)
+        }
+        return v
+    }
+    func updateNSView(_ nsView: NSView, context: Context) {}
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
