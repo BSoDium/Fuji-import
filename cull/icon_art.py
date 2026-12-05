@@ -6,7 +6,7 @@
 # The picture: a low sun behind a wide, dark Fuji with a broad summit; its snowcap, rimmed in rock, runs down in
 # streaks that fan out with the slopes, the middle of the snow line dipping into a check mark. Full bleed: macOS cuts the shape and adds the glass, depth and shadows.
 # The layers never overlap, so the order Icon Composer stacks them in doesn't change the picture.
-import json, math, os, random, sys
+import json, math, os, sys
 from shapely.geometry import Polygon, Point, box
 from PIL import Image, ImageDraw
 
@@ -56,16 +56,11 @@ def shapes():
     base = [(x, y + 16) if 0 < i < len(base) - 1 else (x, y) for i, (x, y) in enumerate(base)]
     def base_y(x):
         return next(y0 + (y1 - y0) * (x - x0) / (x1 - x0) for (x0, y0), (x1, y1) in zip(base, base[1:]) if x0 <= x <= x1)
-    # Valleys and cuts at uneven places and lengths, as snow lies on a real mountain. Seeded, so the icon is the same
-    # every time it is generated; the middle of the line (the check mark) is left clean.
-    rng = random.Random(7)
+    # A few bold valleys at uneven places and lengths, as snow lies on a real mountain; the middle of the line (the
+    # check mark) is left clean. Fewer and broader than a real snowfield, so the edge still reads at small sizes.
     clear = lambda x: not 410 <= x <= 572
-    streaks, x = [], 214.0
-    while x < 856:
-        w = rng.uniform(12, 34)
-        if clear(x) and clear(x + w):
-            streaks.append((x + w / 2, w, rng.choice([rng.uniform(16, 40), rng.uniform(40, 80), rng.uniform(80, 120)])))
-        x += w + rng.uniform(10, 46)
+    streaks = [(238, 34, 80), (370, 38, 104),                           # x, width, length
+               (612, 28, 54), (692, 42, 120), (812, 36, 84)]
     line = [base[0]]
     for (x0, y0), (x1, y1) in zip(base, base[1:]):
         for sx, w, length in streaks:
@@ -76,13 +71,8 @@ def shapes():
     # The rock shows as a dark rim all round the snow, as in a woodcut.
     snow = mountain.buffer(-16, join_style=1).intersection(above)
     # Thin cuts of rock running up into the snow from its lower edge, pointing back up the slope.
-    for _ in range(11):
-        x = rng.uniform(236, 850)
-        if not clear(x):
-            continue
-        length = rng.choice([rng.uniform(18, 40), rng.uniform(40, 70), rng.uniform(70, 105)])
-        half = rng.uniform(3, 8)
-        a = math.radians(50 * max(-1.0, min(1.0, (x - 512) / 380)) + rng.uniform(-8, 8))
+    for x, length, half in [(302, 64, 7), (752, 70, 7)]:
+        a = math.radians(50 * max(-1.0, min(1.0, (x - 512) / 380)))
         edge = base_y(x) + 30
         tip = (x - length * math.sin(a) * 0.9, edge - 30 - length * math.cos(a))
         snow = snow.difference(Polygon([(x - half, edge), (x + half, edge), tip]))
