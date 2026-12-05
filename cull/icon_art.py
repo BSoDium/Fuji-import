@@ -19,8 +19,8 @@ LAYERS = {  # name: (light, dark)
 
 def flank(sign, n=60):
     # Wide, concave flanks from a broad summit, as Fuji stands: steep near the top, flattening out below.
-    x0, y0 = (424, 432) if sign < 0 else (604, 414)
-    return [(x0 + sign * 540 * t, y0 + 350 * t ** 0.68) for t in (i / n for i in range(n + 1))]
+    x0, y0 = (424, 468) if sign < 0 else (604, 450)
+    return [(x0 + sign * 540 * t, y0 + 314 * t ** 0.68) for t in (i / n for i in range(n + 1))]
 
 def y_on(fl, x):
     for (x0, y0), (x1, y1) in zip(fl, fl[1:]):
@@ -31,9 +31,9 @@ def streak(x, y, width, length):
     """A valley of snow running down the slope from (x, y): it leans the way the slope falls (outward on the
     flanks, straight down in the middle) and bends a little as it goes, so it follows the mountain's curve."""
     lean = max(-1.0, min(1.0, (x - 512) / 380))
-    a = math.radians(38 * lean)
+    a = math.radians(58 * lean)
     tip = (x + length * math.sin(a), y + length * math.cos(a))
-    ctrl = (x + 0.55 * length * math.sin(a * 0.4), y + 0.55 * length * math.cos(a * 0.4))   # bends outward lower down
+    ctrl = (x + 0.55 * length * math.sin(a * 0.15), y + 0.55 * length * math.cos(a * 0.15))   # bends outward lower down
     def side(x0):
         start = (x0, y)
         c = (ctrl[0] + (x0 - x) * 0.35, ctrl[1])
@@ -45,7 +45,7 @@ def streak(x, y, width, length):
 def shapes():
     left, right = flank(-1), flank(1)
     # A broad summit, slightly higher on the right, with a soft shoulder at each end: no teeth.
-    summit = [(604, 414), (580, 409), (540, 412), (500, 417), (462, 423), (440, 426), (424, 432)]
+    summit = [(604, 450), (580, 445), (540, 448), (500, 453), (462, 459), (440, 462), (424, 468)]
     mountain = Polygon(summit + left[1:] + [(-80, 1100), (1104, 1100)] + right[::-1][:-1])
     mountain = mountain.buffer(-14, join_style=1).buffer(14, join_style=1)     # round the summit's shoulders
     # Snow line, left to right: a gentle edge between streaks; in the middle a short drop and a long climb, the
@@ -58,12 +58,19 @@ def shapes():
     line = []
     for p in base:
         if p in streaks:
-            line += streak(p[0], p[1], *streaks[p])
+            line += streak(p[0], p[1] + 16, *streaks[p])
         else:
-            line.append(p)
+            line.append((p[0], p[1] + 16) if 0 < base.index(p) < len(base) - 1 else p)
     above = Polygon([(-200, line[0][1])] + line + [(1300, line[-1][1]), (1300, -200), (-200, -200)])
     # The rock shows as a dark rim all round the snow, as in a woodcut.
     snow = mountain.buffer(-16, join_style=1).intersection(above)
+    # Thin cuts of rock running up into the snow from its lower edge, pointing back up the slope.
+    for x, length in [(262, 56), (318, 70), (366, 44), (600, 40), (732, 64), (790, 74), (842, 50)]:
+        lean = max(-1.0, min(1.0, (x - 512) / 380))
+        a = math.radians(50 * lean)
+        edge = next(y0 + (y1 - y0) * (x - x0) / (x1 - x0) for (x0, y0), (x1, y1) in zip(base, base[1:]) if x0 <= x <= x1) + 46
+        tip = (x - length * math.sin(a) * 0.9, edge - 30 - length * math.cos(a))
+        snow = snow.difference(Polygon([(x - 6, edge), (x + 6, edge), tip]))
     body = mountain.difference(snow)
     sun = Point(512, 452).buffer(318, resolution=128).difference(mountain).intersection(box(0, 0, 1024, 1024))
     return {'sun': sun, 'mountain': body.intersection(box(-80, 0, 1104, 1100)), 'snow': snow}
