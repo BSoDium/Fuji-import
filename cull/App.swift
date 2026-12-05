@@ -443,7 +443,15 @@ final class CullModel: ObservableObject {
         if !r.failed.isEmpty {
             msg += " Not moved: " + r.failed.prefix(3).map { "\($0.url.lastPathComponent) (\($0.error))" }.joined(separator: ", ")
         }
-        if !plan.blocked.isEmpty { msg += " \(plan.blocked.count) left marked: not on Nextcloud yet, or changed since you confirmed." }
+        if !plan.blocked.isEmpty {
+            let n = plan.blocked.count
+            msg += " \(n) left marked (\(plan.blocked[0].reason)\(n > 1 ? ", …" : ""))."
+        }
+        if !s.clearedAsChanged.isEmpty {
+            let n = s.clearedAsChanged.count
+            msg += " \(n) mark\(n == 1 ? "" : "s") cleared and not moved: the files changed since you confirmed ("
+                + s.clearedAsChanged.sorted().prefix(3).joined(separator: ", ") + (n > 3 ? ", …" : "") + ")."
+        }
         status = msg
         sync()
         keepSelectionVisible()
