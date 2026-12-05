@@ -482,14 +482,40 @@ struct HalvesBadges: View {
     }
 }
 
+extension View {
+    /// Controls over a photo sit on Liquid Glass, as the Photos and Camera apps' overlays do: the photo shows
+    /// through, colour is kept to the symbol. Before macOS 26, the thin material that glass replaced.
+    @ViewBuilder func glassChip<S: Shape>(in shape: S) -> some View {
+        if #available(macOS 26, *) {
+            self.glassEffect(.regular, in: shape)
+        } else {
+            self.background(.ultraThinMaterial, in: shape)
+        }
+    }
+}
+
+/// A small label over a photo: a tinted symbol and plain text on glass, never a saturated fill.
+struct GlassChip: View {
+    let text: String
+    let symbol: String
+    let tint: Color
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: symbol).foregroundStyle(tint)
+            Text(text).foregroundStyle(.primary)
+        }
+        .font(.system(size: 11, weight: .medium))
+        .imageScale(.small)
+        .padding(.horizontal, 8).padding(.vertical, 4)
+        .glassChip(in: Capsule())
+    }
+}
+
 struct SharpnessBadge: View {
     let hint: Sharpness.Hint
     var body: some View {
-        Label(hint == .sharpest ? "Sharpest" : "Soft?", systemImage: hint == .sharpest ? "scope" : "aqi.low")
-            .font(.system(size: 10, weight: .semibold))
-            .padding(.horizontal, 6).padding(.vertical, 3)
-            .background((hint == .sharpest ? Color.green : Color.orange).opacity(0.85), in: Capsule())
-            .foregroundStyle(.white)
+        GlassChip(text: hint == .sharpest ? "Sharpest" : "Soft?", symbol: hint == .sharpest ? "scope" : "aqi.low",
+                  tint: hint == .sharpest ? .green : .orange)
             .help(hint == .sharpest ? "The sharpest frame of this burst (a guess from fine detail in the JPEG)"
                   : "Much less fine detail than the sharpest frame of this burst: maybe out of focus or shaken")
     }
@@ -506,12 +532,7 @@ struct MarkLabel: View {
             case .rawOnly: return ("camera.aperture", .orange)
             }
         }()
-        Label(mark.label, systemImage: icon)
-            .font(.system(size: 10.5, weight: .semibold))
-            .labelStyle(.titleAndIcon)
-            .padding(.horizontal, 6).padding(.vertical, 3)
-            .background(color.opacity(mark == .pick ? 0.9 : 0.85), in: Capsule())
-            .foregroundStyle(mark == .pick ? Color.black : Color.white)
+        GlassChip(text: mark.label, symbol: icon, tint: color)
     }
 }
 
@@ -542,16 +563,16 @@ struct Tile: View {
             .overlay(alignment: .topTrailing) {
                 if case .error(let m)? = cloud {
                     Image(systemName: "exclamationmark.icloud.fill")
-                        .font(.system(size: 11, weight: .semibold))
-                        .padding(5).background(.red.opacity(0.85), in: Circle())
-                        .foregroundStyle(.white)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.red)
+                        .frame(width: 24, height: 24).glassChip(in: Circle())
                         .help("Nextcloud couldn't upload it: \(m)")
                         .padding(6)
                 } else if uploading || cloud?.isPending == true {
                     Image(systemName: "icloud.and.arrow.up")
-                        .font(.system(size: 11, weight: .semibold))
-                        .padding(5).background(.black.opacity(0.6), in: Circle())
-                        .foregroundStyle(.white)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .frame(width: 24, height: 24).glassChip(in: Circle())
                         .help("Still uploading to Nextcloud: it can't be moved to the Trash yet")
                         .padding(6)
                 }
@@ -963,10 +984,9 @@ struct LoupePane: View {
             if loading { ProgressView().controlSize(.mini) }
             Text(loading && model.showRAW ? "Loading RAW…" : "\(source) · \(zoom)")
         }
-        .font(.system(size: 11, weight: .medium, design: .rounded))
+        .font(.system(size: 11, weight: .medium))
         .padding(.horizontal, 8).padding(.vertical, 4)
-        .background(.black.opacity(0.55), in: Capsule())
-        .foregroundStyle(.white.opacity(0.9))
+        .glassChip(in: Capsule())
     }
 
     /// The quick preview at once, then the full image. The RAW only when asked for (Tab), or for a RAW-only photo
@@ -1198,6 +1218,51 @@ struct FilterCounts: View {
     }
 }
 
+/// The filter control itself: AppKit's segmented control, so it is the system's own toolbar control, with every
+/// segment as wide as the widest label plus 14 pt a side, as Photos gives Years / Months / Days / All Photos equal
+/// segments. SwiftUI's segmented Picker sizes each segment to its text with tight insets, which cramped
+/// "To Remove". The width is measured in the semibold the selected segment uses, so selecting never clips.
+struct FilterSegments: NSViewRepresentable {
+    @Binding var selection: Filter
+    let titles: [String]
+    let tips: [String]
+    static let inset: CGFloat = 14
+
+    func makeNSView(context: Context) -> NSSegmentedControl {
+        let c = NSSegmentedControl(labels: titles, trackingMode: .selectOne,
+                                   target: context.coordinator, action: #selector(Coordinator.changed(_:)))
+        c.segmentStyle = .automatic
+        c.setContentHuggingPriority(.required, for: .horizontal)
+        return c
+    }
+
+    func updateNSView(_ c: NSSegmentedControl, context: Context) {
+        context.coordinator.selection = $selection
+        let size = c.font?.pointSize ?? NSFont.systemFontSize
+        let font = NSFont.systemFont(ofSize: size, weight: .semibold)
+        let widest = titles.map { ($0 as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
+        let width = ceil(widest) + 2 * Self.inset
+        for (i, t) in titles.enumerated() where i < c.segmentCount {
+            if c.label(forSegment: i) != t { c.setLabel(t, forSegment: i) }
+            c.setToolTip(tips[i], forSegment: i)
+            c.setWidth(width, forSegment: i)
+        }
+        c.selectedSegment = Filter.allCases.firstIndex(of: selection) ?? 0
+        c.invalidateIntrinsicContentSize()
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(selection: $selection) }
+
+    @MainActor final class Coordinator: NSObject {
+        var selection: Binding<Filter>
+        init(selection: Binding<Filter>) { self.selection = selection }
+        @objc func changed(_ sender: NSSegmentedControl) {
+            let i = sender.selectedSegment
+            if Filter.allCases.indices.contains(i) { selection.wrappedValue = Filter.allCases[i] }
+        }
+    }
+}
+
 struct ContentView: View {
     @EnvironmentObject var model: CullModel
     @FocusState private var focused: Bool
@@ -1314,17 +1379,12 @@ struct ContentView: View {
     /// out of four, so one control with a selected segment rather than four separate buttons. Text segments
     /// (the HIG asks for text or symbols, not both); the whole segment is the click target.
     private var filterControl: some View {
-        Picker("Show", selection: $model.filter) {
-            ForEach(Filter.allCases) { f in
-                Text(countStyle == .segments ? "\(f.short)  \(model.count(f))" : f.short)
-                    .monospacedDigit()
-                    .help("\(f.rawValue): \(f.phrase(model.count(f))) (⌘\((Filter.allCases.firstIndex(of: f) ?? 0) + 1))")
-                    .tag(f)
-            }
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
+        FilterSegments(
+            selection: $model.filter,
+            titles: Filter.allCases.map { f in countStyle == .segments ? "\(f.short)  \(model.count(f))" : f.short },
+            tips: Filter.allCases.enumerated().map { i, f in "\(f.rawValue): \(f.phrase(model.count(f))) (⌘\(i + 1))" })
         .fixedSize()
+        .accessibilityLabel("Show")
     }
 
     /// Under the folder's name: the Nextcloud state (the counts are in the footer), as Mail puts a mailbox's state
