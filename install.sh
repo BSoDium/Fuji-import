@@ -16,8 +16,17 @@ swiftc -O "$SRC/upload_status.swift" -o "$DATA/upload-status"
 import glob, json, os, sys
 data, dest = sys.argv[1], sys.argv[2]
 cfg_path = os.path.join(data, "config.json")
-cfg = json.load(open(cfg_path)) if os.path.exists(cfg_path) else {
-    "extensions": ["jpg", "jpeg", "raf", "hif", "heif", "mov", "mp4"], "eject_when_done": True}
+import ast
+def default_extensions(script):     # DEFAULT_EXTENSIONS from the importer, so the list lives in one place
+    try:
+        for node in ast.parse(open(script).read()).body:
+            if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "DEFAULT_EXTENSIONS":
+                return ast.literal_eval(node.value)
+    except (OSError, SyntaxError, ValueError):
+        pass
+    return []
+EXTENSIONS = default_extensions(os.path.join(data, "fuji_import.py"))
+cfg = json.load(open(cfg_path)) if os.path.exists(cfg_path) else {"extensions": [], "offered_extensions": [], "eject_when_done": True}
 if not dest and "destination" not in cfg:
     pattern = os.path.expanduser("~/Library/CloudStorage/*/FujiImport/")
     found = sorted(glob.glob(pattern + "backup-*.json"), key=os.path.basename, reverse=True)    # newest first
@@ -34,8 +43,15 @@ if not dest and "destination" not in cfg:
         sys.exit("No previous setup found in your cloud drives. Pass the destination folder: ./install.sh <folder>")
     root = os.path.dirname(os.path.dirname(path))
     cfg.update({k: v for k, v in old.items() if k not in ("destination", "destination_relative", "backup_dir")})
+    if "offered_extensions" not in old:     # backed up before this was kept: its types are the old defaults
+        cfg.pop("offered_extensions", None)
     dest = os.path.join(root, old.get("destination_relative") or old["destination"])
     print(f"Restored settings from {path}")
+# An update adds file types it hasn't offered before. Types you added stay, and types you removed stay removed.
+offered = cfg.get("offered_extensions", ["jpg", "jpeg", "raf", "hif", "heif", "mov", "mp4"])  # before this was kept
+cfg["extensions"] = cfg.get("extensions", []) + [e for e in EXTENSIONS
+                                                 if e not in offered and e not in cfg.get("extensions", [])]
+cfg["offered_extensions"] = sorted(set(offered) | set(EXTENSIONS))
 if dest:
     dest = os.path.abspath(os.path.expanduser(dest))
     if not os.path.isdir(dest):
@@ -80,7 +96,8 @@ codesign --force -s - "$APP" 2>/dev/null
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP"
 
 # Runs at login, on every mount (card inserted) and every 5 minutes. It starts the app only when a camera card is
-# present or uploads (photos or the settings backup) are still waiting, so it costs nothing otherwise.
+# present (a Fujifilm folder or RAF files, or any camera folder such as DCIM/100CANON: the app then checks that the
+# card is FAT or exFAT, as cameras format them) or uploads (photos or the settings backup) are still waiting, so it costs nothing otherwise.
 cat > "$AGENT" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -90,7 +107,8 @@ cat > "$AGENT" <<'PLIST'
     <string>/bin/sh</string><string>-c</string>
     <string>D="$HOME/Library/Application Support/FujiImport"; sleep 3
 run() { touch "$D/auto-run"; exec /usr/bin/open -g "$HOME/Applications/Fuji Import.app"; }
-for d in /Volumes/*/DCIM/*FUJI /Volumes/*/DCIM/*/*.RAF /Volumes/*/DCIM/*/*.raf; do [ -e "$d" ] &amp;&amp; run; done
+for d in /Volumes/*/DCIM/*FUJI /Volumes/*/DCIM/*/*.RAF /Volumes/*/DCIM/*/*.raf \
+         /Volumes/*/DCIM/[1-9][0-9][0-9][0-9A-Za-z_][0-9A-Za-z_][0-9A-Za-z_][0-9A-Za-z_][0-9A-Za-z_]; do [ -e "$d" ] &amp;&amp; run; done
 grep -q '"card"' "$D/pending.json" 2>/dev/null &amp;&amp; run
 [ -e "$D/backup-pending.json" ] &amp;&amp; run; exit 0</string>
   </array>

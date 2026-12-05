@@ -1,0 +1,967 @@
+#!/usr/bin/python3
+"""What happens to photos after they are imported, on cards made of plain folders.
+
+Runs on macOS and Linux with no setup: /usr/bin/python3 tests/test_importer.py
+(tests/run.sh runs it too, after the scenarios that need real FAT cards made with hdiutil.)
+
+Nextcloud is played by a stand-in for the upload-status tool: each file's upload state is whatever the test sets,
+and a file that is not there is "missing", as with the real tool.
+"""
+import contextlib, hashlib, warnings, importlib, io, json, os, shutil, sys, tempfile, time, unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO))
+
+STATUS_STUB = """#!{python}
+import json, os, sys
+cfg = json.load(open(sys.argv[0] + ".json"))
+for line in sys.stdin:
+    p = line.rstrip("\\n")
+    if p:
+        print((cfg["paths"].get(p, cfg["default"]) if os.path.exists(p) else "missing") + "\\t" + p)
+"""
+T0 = 1764849600     # 4 Dec 2025 12:00 UTC: card times are fixed, so a shift is exactly what the test makes it
+
+
+class Importer(unittest.TestCase):
+    """One Mac, one Nextcloud folder, cards made of folders. Each test starts from nothing."""
+    extensions = ["jpg", "raf"]
+
+    def setUp(self):
+        self.t = Path(tempfile.mkdtemp(prefix="fuji-import-test-"))
+        self.addCleanup(shutil.rmtree, self.t, ignore_errors=True)
+        self.home, self.vols = self.t / "home", self.t / "vols"
+        self.cloud = self.t / "Library/CloudStorage/Nextcloud-test"      # looks like a File Provider folder
+        self.dest = self.cloud / "Photos"
+        for d in (self.home, self.vols, self.dest):
+            d.mkdir(parents=True)
+        env = {"FUJI_IMPORT_HOME": str(self.home), "FUJI_IMPORT_VOLUMES": str(self.vols), "FUJI_IMPORT_QUIET": "1",
+               "FUJI_IMPORT_UPLOAD_WAIT": "0"}
+        old = {k: os.environ.get(k) for k in env}
+        os.environ.update(env)
+        self.addCleanup(lambda: [os.environ.pop(k) if v is None else os.environ.__setitem__(k, v)
+                                 for k, v in old.items()])
+        import fuji_import
+        self.f = importlib.reload(fuji_import)          # picks up the paths above
+        self.f.filesystem = lambda vol: "msdos"         # folders stand in for FAT cards
+        self.f.volume_info = lambda vol: {}             # on a Mac, diskutil would describe the disk holding the folder
+        self.f.removable = lambda vol: True             # ... and say it isn't removable
+        stub = self.home / "upload-status"
+        stub.write_text(STATUS_STUB.format(python=sys.executable))
+        stub.chmod(0o755)
+        self.uploads("uploaded")
+        self.config(destination=str(self.dest), extensions=self.extensions,
+                    backup_dir=str(self.cloud / "FujiImport"))
+
+    # ------------------------------------------------------------ helpers
+
+    def config(self, **changes):
+        path = self.home / "config.json"
+        cfg = json.loads(path.read_text()) if path.exists() else {}
+        cfg.update(changes)
+        path.write_text(json.dumps(cfg))
+
+    def uploads(self, default, **paths):
+        """Upload state Nextcloud reports: default for every file, or per file (path=state)."""
+        (self.home / "upload-status.json").write_text(json.dumps({"default": default, "paths": paths}))
+
+    def uploading(self, *files):
+        self.uploads("uploaded", **{str(p): "uploading" for p in files})
+
+    def card(self, name="CARD", folder="100_FUJI"):
+        d = self.vols / name / "DCIM" / folder
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def photo(self, folder, name, data=None, when=T0):
+        p = folder / name
+        p.write_bytes(data if data is not None else os.urandom(3000) + name.encode())
+        os.utime(p, (when, when))
+        return p
+
+    def shift(self, path, seconds):
+        s = path.stat()
+        os.utime(path, (s.st_atime, s.st_mtime + seconds))
+
+    def run_app(self, *args):
+        """One run of the importer, as the LaunchAgent or the button starts it."""
+        sys.argv = ["fuji_import.py", *args]
+        with contextlib.redirect_stdout(io.StringIO()), warnings.catch_warnings():
+            warnings.simplefilter("ignore", ResourceWarning)   # the importer keeps its lock open until it exits
+            self.f.main()
+
+    def log(self):
+        return (self.home / "import.log").read_text() if (self.home / "import.log").exists() else ""
+
+    def states(self):
+        return sorted(r["state"] for r in self.f.read_cards().values())
+
+    def state(self):
+        s = self.states()
+        self.assertEqual(len(s), 1, s)
+        return s[0]
+
+    def dest_files(self):
+        return sorted(p.name for p in self.dest.iterdir())
+
+    def sha(self, path):
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def warnings(self, text):
+        return sum(1 for line in self.log().splitlines() if "PROBLEM" in line and text in line)
+
+    def safe_card(self, n=3):
+        """A card whose photos are imported and uploaded: safe to format."""
+        folder = self.card()
+        photos = [self.photo(folder, f"DSCF{i:04d}.RAF") for i in range(1, n + 1)]
+        self.run_app()
+        self.assertEqual(self.state(), "safe")
+        return folder, photos
+
+
+class AfterUpload(Importer):
+    """Changes made in Nextcloud once the upload is confirmed don't bring photos back or change the card's state."""
+
+    def test_deleted_in_nextcloud_is_not_imported_again(self):
+        folder, photos = self.safe_card()
+        (self.dest / "DSCF0002.RAF").unlink()
+        self.run_app()
+        self.run_app("--check")
+        self.assertEqual(self.dest_files(), ["DSCF0001.RAF", "DSCF0003.RAF"])
+        self.assertEqual(self.state(), "safe")
+        self.assertEqual(self.warnings(""), 0)
+
+    def test_deleted_and_history_lost_on_this_mac_is_not_imported_again(self):
+        """New Mac, or the local history deleted: the backup in Nextcloud still knows the photo."""
+        folder, photos = self.safe_card()
+        (self.dest / "DSCF0002.RAF").unlink()
+        (self.home / "imported.txt").unlink()
+        self.run_app()
+        self.assertEqual(self.dest_files(), ["DSCF0001.RAF", "DSCF0003.RAF"])
+
+    def test_edited_and_saved_over_is_kept(self):
+        folder, photos = self.safe_card()
+        edited = b"edited in Lightroom" * 500
+        (self.dest / "DSCF0001.RAF").write_bytes(edited)
+        self.run_app()
+        self.run_app("--check")
+        self.assertEqual((self.dest / "DSCF0001.RAF").read_bytes(), edited)
+        self.assertEqual(self.dest_files(), ["DSCF0001.RAF", "DSCF0002.RAF", "DSCF0003.RAF"])
+        self.assertEqual(self.state(), "safe")
+
+    def test_edit_saved_as_new_file_is_left_alone(self):
+        folder, photos = self.safe_card()
+        (self.dest / "DSCF0001-edit.jpg").write_bytes(b"export")
+        self.run_app()
+        self.run_app("--check")
+        self.assertEqual((self.dest / "DSCF0001-edit.jpg").read_bytes(), b"export")
+        self.assertEqual(self.sha(self.dest / "DSCF0001.RAF"), self.sha(photos[0]))
+        self.assertEqual(len(self.dest_files()), 4)
+        self.assertEqual(self.state(), "safe")
+
+    def test_export_named_like_a_future_photo_is_not_overwritten(self):
+        """An export that happens to be called DSCF0004.JPG, before the camera's own DSCF0004.JPG is imported."""
+        folder, photos = self.safe_card()
+        (self.dest / "DSCF0004.JPG").write_bytes(b"my export")
+        new = self.photo(folder, "DSCF0004.JPG")
+        self.run_app()
+        self.assertEqual((self.dest / "DSCF0004.JPG").read_bytes(), b"my export")
+        copies = [p for p in self.dest.glob("DSCF0004_*.JPG")]
+        self.assertEqual(len(copies), 1)
+        self.assertEqual(self.sha(copies[0]), self.sha(new))
+        self.assertEqual(self.state(), "safe")
+
+    def test_moved_to_subfolder_is_not_imported_again(self):
+        folder, photos = self.safe_card()
+        (self.dest / "Keepers").mkdir()
+        (self.dest / "DSCF0001.RAF").rename(self.dest / "Keepers/DSCF0001.RAF")
+        self.run_app()
+        self.assertEqual(self.dest_files(), ["DSCF0002.RAF", "DSCF0003.RAF", "Keepers"])
+        self.assertEqual(self.state(), "safe")
+
+
+class BeforeUpload(Importer):
+    """A photo deleted, moved or changed before Nextcloud confirmed its upload: the card is not called safe."""
+
+    def import_waiting(self, n=3):
+        folder = self.card()
+        photos = [self.photo(folder, f"DSCF{i:04d}.RAF") for i in range(1, n + 1)]
+        self.uploads("uploading")
+        self.run_app()
+        self.assertEqual(self.state(), "uploading")
+        return folder, photos
+
+    def test_deleted_before_upload_asks_to_check(self):
+        self.import_waiting()
+        (self.dest / "DSCF0002.RAF").unlink()
+        self.uploads("uploaded")
+        self.run_app("--check")
+        self.assertEqual(self.state(), "check")
+        self.assertEqual(self.warnings("Please check before formatting"), 1)
+        self.assertIn("1 file moved, deleted or changed before the upload could be confirmed", self.log())
+        self.assertNotIn("is safe to format", self.log())
+
+    def test_moved_out_before_upload_asks_to_check(self):
+        self.import_waiting()
+        (self.dest / "DSCF0001.RAF").rename(self.cloud / "DSCF0001.RAF")
+        self.uploads("uploaded")
+        self.run_app("--check")
+        self.assertEqual(self.state(), "check")
+
+    def test_check_is_said_once_then_again_when_the_card_is_reinserted(self):
+        self.import_waiting()
+        (self.dest / "DSCF0002.RAF").unlink()
+        self.uploads("uploaded")
+        self.run_app("--check")
+        self.run_app("--check")
+        self.run_app()
+        self.assertEqual(self.warnings("Please check before formatting"), 1)
+        self.f.AUTO_MARK.unlink(missing_ok=True)
+        self.run_app("--manual")        # the button: says where the card stands
+        self.assertEqual(self.warnings("Please check before formatting"), 2)
+        self.assertEqual(self.state(), "check")
+
+    def test_deleted_before_upload_is_not_imported_again(self):
+        self.import_waiting()
+        (self.dest / "DSCF0002.RAF").unlink()
+        self.run_app()
+        self.assertNotIn("DSCF0002.RAF", self.dest_files())
+
+    def test_saved_over_before_upload_asks_to_check(self):
+        """The edit reached Nextcloud, the original from the card did not."""
+        self.import_waiting()
+        (self.dest / "DSCF0001.RAF").write_bytes(b"edited before upload")
+        self.uploads("uploaded")
+        self.run_app("--check")
+        self.assertEqual(self.state(), "check")
+        self.assertEqual((self.dest / "DSCF0001.RAF").read_bytes(), b"edited before upload")
+
+    def test_edit_saved_as_new_file_before_upload_is_fine(self):
+        self.import_waiting()
+        (self.dest / "DSCF0001-edit.jpg").write_bytes(b"export")
+        self.uploads("uploaded")
+        self.run_app("--check")
+        self.assertEqual(self.state(), "safe")
+
+    def test_uploads_that_finish_make_the_card_safe(self):
+        folder, photos = self.import_waiting()
+        self.uploading(self.dest / "DSCF0003.RAF")
+        self.run_app("--check")
+        self.assertEqual(self.state(), "uploading")
+        self.uploads("uploaded")
+        self.run_app("--check")
+        self.assertEqual(self.state(), "safe")
+        self.assertEqual(self.log().count("is safe to format"), 1)
+        self.assertFalse(json.loads((self.home / "pending.json").read_text()))
+
+    def test_destination_renamed_before_upload_is_followed(self):
+        """Renaming the photo folder in Nextcloud moves every waiting file: that is not a reason to worry."""
+        self.import_waiting()
+        self.dest.rename(self.cloud / "Photos 2026")
+        self.dest = self.cloud / "Photos 2026"
+        self.uploads("uploaded")
+        self.run_app("--check")
+        self.assertEqual(self.state(), "safe")
+        self.assertEqual(self.warnings(""), 0)
+        self.assertEqual(json.loads((self.home / "config.json").read_text())["destination"], str(self.dest))
+
+    def test_nextcloud_folder_gone_is_not_mistaken_for_deleted_photos(self):
+        """Nextcloud signed out or its folder unmounted: the files are not missing, the drive is."""
+        self.import_waiting()
+        away = self.t / "away"
+        self.cloud.rename(away)
+        self.run_app("--check")
+        self.assertEqual(self.state(), "uploading")
+        self.assertEqual(self.warnings("Please check"), 0)
+        away.rename(self.cloud)
+        self.uploads("uploaded")
+        self.run_app("--check")
+        self.assertEqual(self.state(), "safe")
+
+
+class ClockShift(Importer):
+    """FAT stores local time: a clock or time-zone change shifts every file's time on the card."""
+
+    def test_shift_both_ways_imports_nothing_again(self):
+        folder, photos = self.safe_card()
+        for seconds in (3600, -7200, 9 * 3600):
+            for p in photos:
+                self.shift(p, seconds)
+            self.run_app()
+            self.assertEqual(self.dest_files(), ["DSCF0001.RAF", "DSCF0002.RAF", "DSCF0003.RAF"], seconds)
+            self.assertEqual(self.state(), "safe")
+        self.assertEqual(self.log().count("already imported, only its time differs"), 9)
+
+    def test_shift_after_culling_on_nextcloud_stays_safe(self):
+        """Confirmed, then deleted on Nextcloud, then the clock changed: the confirmation follows the new time."""
+        folder, photos = self.safe_card()
+        (self.dest / "DSCF0002.RAF").unlink()
+        self.shift(photos[1], 3600)
+        self.run_app()
+        self.assertEqual(self.state(), "safe")
+        self.assertNotIn("DSCF0002.RAF", self.dest_files())
+
+    def test_shift_reads_only_files_whose_time_changed(self):
+        folder, photos = self.safe_card()
+        self.shift(photos[0], 3600)
+        self.run_app()
+        self.assertEqual(self.log().count("already imported, only its time differs"), 1)
+        self.run_app()
+        self.assertEqual(self.log().count("already imported, only its time differs"), 1)
+
+    def test_shift_while_upload_is_waiting(self):
+        """The waiting upload follows the file to its new time, so the card still becomes safe."""
+        folder = self.card()
+        photos = [self.photo(folder, f"DSCF{i:04d}.RAF") for i in (1, 2)]
+        self.uploads("uploading")
+        self.run_app()
+        for p in photos:
+            self.shift(p, 3600)
+        self.run_app()
+        self.assertEqual(self.state(), "uploading")
+        self.uploads("uploaded")
+        self.run_app("--check")
+        self.assertEqual(self.state(), "safe")
+        self.assertEqual(self.dest_files(), ["DSCF0001.RAF", "DSCF0002.RAF"])
+
+    def test_shift_after_deletion_before_upload_still_asks_to_check(self):
+        folder = self.card()
+        photos = [self.photo(folder, f"DSCF{i:04d}.RAF") for i in (1, 2)]
+        self.uploads("uploading")
+        self.run_app()
+        (self.dest / "DSCF0001.RAF").unlink()
+        self.uploads("uploaded")
+        self.run_app("--check")
+        self.assertEqual(self.state(), "check")
+        for p in photos:
+            self.shift(p, 3600)
+        self.run_app()
+        self.assertEqual(self.state(), "check")
+        self.assertNotIn("DSCF0001.RAF", self.dest_files())
+
+    def test_card_known_by_an_earlier_version_keeps_what_to_check(self):
+        """Earlier versions put the first file's time in the id of a card with no serial: carried over, not lost."""
+        folder = self.card()
+        self.photo(folder, "DSCF0001.RAF")
+        self.uploads("uploading")
+        self.run_app()
+        (self.dest / "DSCF0001.RAF").unlink()
+        self.uploads("uploaded")
+        self.run_app("--check")
+        self.photo(folder, "DSCF0002.RAF")
+        self.uploads("uploading")
+        self.run_app()                     # DSCF0002 waits for its upload
+        with self.f.card_db() as data:     # rewrite the record and the waiting upload as the earlier version had them
+            (cid, rec), = data["cards"].items()
+            old = f"{cid.rsplit('|h', 1)[0]}|{T0}"
+            data["cards"] = {old: {**rec, "id": old}}
+        batches = self.f.load_pending()
+        self.assertEqual(len(batches), 1)
+        batches[0]["card"] = old
+        self.f.save_pending(batches)
+        self.run_app()
+        self.assertEqual(list(self.f.read_cards()), [cid])
+        self.assertEqual([b["card"] for b in self.f.load_pending()], [cid])
+        self.assertEqual(self.state(), "uploading")
+        self.uploads("uploaded")
+        self.run_app("--check")
+        self.assertEqual(self.state(), "check")     # DSCF0001, deleted before upload, is not forgotten
+
+    def test_shifted_photo_with_new_content_is_imported(self):
+        """Counter reset: same name and size, other time and other photo. Both are kept."""
+        folder, photos = self.safe_card(1)
+        old = self.sha(photos[0])
+        size = photos[0].stat().st_size
+        self.photo(folder, "DSCF0001.RAF", os.urandom(size), when=T0 + 86400)
+        self.run_app()
+        self.assertEqual(len(self.dest_files()), 2)
+        self.assertEqual(self.sha(self.dest / "DSCF0001.RAF"), old)
+        self.assertEqual(self.states(), ["safe", "safe"])   # another first photo: seen as the card reformatted
+
+    def test_history_from_before_checksums_gets_them_once(self):
+        folder, photos = self.safe_card()
+        ledger = self.home / "imported.txt"
+        ledger.write_text("".join(l + "\n" for l in ledger.read_text().splitlines() if not l.startswith("sha|")))
+        shutil.rmtree(self.cloud / "FujiImport")        # and no backup that still has them
+        self.run_app()
+        self.assertEqual(sum(l.startswith("sha|") for l in ledger.read_text().splitlines()), 3)
+        (self.dest / "DSCF0002.RAF").unlink()
+        self.shift(photos[1], 3600)
+        self.run_app()
+        self.assertNotIn("DSCF0002.RAF", self.dest_files())
+
+    def test_shift_before_checksums_were_recorded_imports_again(self):
+        """Known limit: history from before checksums, and the time already shifted. The photo comes back, once."""
+        folder, photos = self.safe_card(1)
+        (self.home / "imported.txt").write_text(f"DSCF0001.RAF|{photos[0].stat().st_size}|{T0}\n")
+        shutil.rmtree(self.cloud / "FujiImport")
+        (self.dest / "DSCF0001.RAF").unlink()
+        self.shift(photos[0], 3600)
+        self.run_app()
+        self.assertEqual(self.dest_files(), ["DSCF0001.RAF"])
+
+
+class Checksums(Importer):
+    """A file is recorded only when card, copy and destination read back identically."""
+
+    def test_every_copy_matches_the_card_and_is_recorded_with_its_checksum(self):
+        folder, photos = self.safe_card()
+        ledger = (self.home / "imported.txt").read_text().splitlines()
+        for p in photos:
+            s = p.stat()
+            self.assertEqual(self.sha(self.dest / p.name), self.sha(p))
+            self.assertIn(f"sha|{p.name}|{s.st_size}|{int(s.st_mtime)}|{self.sha(p)}", ledger)
+
+    def test_card_reading_differently_twice_is_not_recorded(self):
+        folder = self.card()
+        self.photo(folder, "DSCF0001.RAF")
+        bad = self.photo(folder, "DSCF0002.RAF")
+        real = self.f.digest
+
+        def failing(path, nocache=True):
+            return "0" * 64 if Path(path) == bad else real(path, nocache)
+        self.f.digest = failing
+        self.run_app()
+        self.assertEqual(self.dest_files(), ["DSCF0001.RAF"])
+        self.assertNotIn("DSCF0002.RAF", (self.home / "imported.txt").read_text())
+        self.assertEqual(list(self.f.STAGING.iterdir()), [])
+        self.assertEqual(self.state(), "incomplete")
+        self.assertEqual(self.warnings("could not be copied (DSCF0002.RAF)"), 1)
+        self.f.digest = real                              # card reads fine again
+        self.run_app()
+        self.assertEqual(self.sha(self.dest / "DSCF0002.RAF"), self.sha(bad))
+        self.assertEqual(self.state(), "safe")
+
+    def test_bad_copy_in_destination_is_removed(self):
+        """The destination doesn't read back like the card: that copy is ours and wrong, so it doesn't stay."""
+        folder = self.card()
+        p = self.photo(folder, "DSCF0001.RAF")
+        real = self.f.digest
+
+        def failing(path, nocache=True):
+            return "0" * 64 if Path(path).parent == self.dest else real(path, nocache)
+        self.f.digest = failing
+        self.run_app()
+        self.assertEqual(self.dest_files(), [])
+        self.assertEqual(self.state(), "incomplete")
+        self.f.digest = real
+        self.run_app()
+        self.assertEqual(self.dest_files(), ["DSCF0001.RAF"])
+        self.assertEqual(self.sha(self.dest / "DSCF0001.RAF"), self.sha(p))
+
+    def test_same_photo_already_in_destination_is_not_copied_twice(self):
+        folder = self.card()
+        p = self.photo(folder, "DSCF0001.RAF")
+        shutil.copy2(p, self.dest / "DSCF0001.RAF")
+        self.run_app()
+        self.assertEqual(self.dest_files(), ["DSCF0001.RAF"])
+        self.assertEqual(self.state(), "safe")
+
+    def test_same_name_in_two_folders_of_the_card(self):
+        """Folder 101 can restart at DSCF0001: both photos are kept, neither overwritten."""
+        a = self.photo(self.card(folder="100_FUJI"), "DSCF0001.RAF")
+        b = self.photo(self.card(folder="101_FUJI"), "DSCF0001.RAF")
+        self.run_app()
+        self.assertEqual({self.sha(p) for p in self.dest.iterdir()}, {self.sha(a), self.sha(b)})
+        self.assertEqual(self.state(), "safe")
+
+
+class CardContents(Importer):
+    def test_only_configured_kinds_of_file_and_no_hidden_files(self):
+        folder = self.card()
+        self.photo(folder, "DSCF0001.RAF")
+        self.photo(folder, "DSCF0001.JPG")
+        self.photo(folder, "._DSCF0001.RAF")              # macOS metadata, written by Finder
+        self.photo(folder, "DSCF0002.WAV")                # voice memo: not in the list
+        self.run_app()
+        self.assertEqual(self.dest_files(), ["DSCF0001.JPG", "DSCF0001.RAF"])
+
+    def test_upper_and_lower_case_extensions(self):
+        folder = self.card()
+        self.photo(folder, "DSCF0001.raf")
+        self.photo(folder, "DSCF0002.Jpg")
+        self.run_app()
+        self.assertEqual(len(self.dest_files()), 2)
+
+    def test_second_run_while_one_is_running_does_nothing(self):
+        import fcntl
+        self.photo(self.card(), "DSCF0001.RAF")
+        with (self.home / "lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.run_app()
+        self.assertEqual(self.dest_files(), [])
+        self.run_app()
+        self.assertEqual(self.dest_files(), ["DSCF0001.RAF"])
+
+
+class OtherCameras(Importer):
+    """Cards from other makes, laid out as their cameras do (DCF: DCIM/100XXXXX). None tested with a real camera."""
+    extensions = None       # the defaults a new install gets
+
+    def setUp(self):
+        super().setUp()
+        cfg = json.loads((self.home / "config.json").read_text())
+        cfg["extensions"] = self.f.DEFAULT_EXTENSIONS
+        (self.home / "config.json").write_text(json.dumps(cfg))
+
+    LAYOUTS = {
+        "Canon": ("100CANON", ["IMG_0001.CR3", "IMG_0001.JPG", "MVI_0002.MP4"]),
+        "Nikon": ("100NCZ_6", ["DSC_0001.NEF", "DSC_0001.JPG", "DSC_0002.MOV"]),
+        "Sony": ("100MSDCF", ["DSC00001.ARW", "DSC00001.JPG", "DSC00002.HEIF"]),
+        "Panasonic": ("100_PANA", ["P1000001.RW2", "P1000001.JPG", "P1000002.MP4"]),
+        "OM System": ("100OMSYS", ["P1010001.ORF", "P1010001.JPG"]),
+        "Pentax": ("100_0101", ["IMGP0001.PEF", "IMGP0001.DNG", "IMGP0001.JPG"]),
+        "Leica": ("100LEICA", ["L1000001.DNG", "L1000001.JPG"]),
+        "Ricoh GR": ("100RICOH", ["R0000001.DNG", "R0000001.JPG"]),
+        "GoPro": ("100GOPRO", ["GOPR0001.JPG", "GX010001.MP4"]),
+        "DJI": ("100MEDIA", ["DJI_0001.DNG", "DJI_0001.JPG", "DJI_0002.MP4"]),
+    }
+
+    def test_each_make_is_imported(self):
+        for make, (folder, names) in self.LAYOUTS.items():
+            d = self.card(name=make.replace(" ", "_"), folder=folder)
+            for n in names:
+                self.photo(d, n)
+        self.run_app()
+        recs = {r["volume"]: r for r in self.f.read_cards().values()}
+        for make, (folder, names) in self.LAYOUTS.items():
+            with self.subTest(make):
+                for n in names:
+                    self.assertTrue((self.dest / n).exists(), n)
+                self.assertEqual(recs[make.replace(" ", "_")]["state"], "safe")
+
+    def test_last_photo_is_named_as_in_playback(self):
+        d = self.card(folder="100CANON")
+        self.photo(d, "IMG_0041.CR3")
+        self.photo(d, "IMG_0042.CR3")
+        self.run_app()
+        self.assertEqual([r["last"] for r in self.f.read_cards().values()], ["100-0042"])
+
+    def test_fujifilm_still_found_on_any_file_system(self):
+        self.f.filesystem = lambda vol: "apfs"
+        self.photo(self.card(folder="100_FUJI"), "DSCF0001.RAF")
+        self.photo(self.card(name="RENAMED", folder="MYPHOTOS"), "DSCF0002.RAF")
+        self.run_app()
+        self.assertEqual(self.dest_files(), ["DSCF0001.RAF", "DSCF0002.RAF"])
+
+    def test_not_a_camera_card(self):
+        self.photo(self.card(name="Backup_SSD", folder="Camera"), "IMG_0001.JPG")   # phone-style folder
+        self.photo(self.card(name="Archive", folder="2024 Holidays"), "IMG_0002.JPG")
+        (self.vols / "USB_STICK").mkdir()
+        self.photo(self.vols / "USB_STICK", "IMG_0003.JPG")                           # no DCIM at all
+        self.run_app()
+        self.assertEqual(self.dest_files(), [])
+        self.assertEqual(self.states(), [])
+
+    def test_camera_folders_on_a_mac_disk_are_ignored(self):
+        """A drive formatted for the Mac (APFS, HFS+) with an old card copied onto it is not a card."""
+        self.f.filesystem = lambda vol: "apfs"
+        self.photo(self.card(name="Archive", folder="100CANON"), "IMG_0001.CR3")
+        self.photo(self.card(name="iPhone_dump", folder="100APPLE"), "IMG_0002.HEIC")
+        self.run_app()
+        self.assertEqual(self.dest_files(), [])
+
+    def test_external_exfat_drive_is_not_a_card(self):
+        """Backup SSDs are often exFAT too: only removable media (cards) count."""
+        self.f.filesystem = lambda vol: "exfat"
+        self.f.removable = lambda vol: False
+        self.photo(self.card(name="Backup_SSD", folder="100CANON"), "IMG_0001.CR3")
+        self.run_app()
+        self.assertEqual(self.dest_files(), [])
+
+    def test_exfat_card(self):
+        self.f.filesystem = lambda vol: "exfat"
+        self.photo(self.card(folder="100CANON"), "IMG_0001.CR3")
+        self.run_app()
+        self.assertEqual(self.dest_files(), ["IMG_0001.CR3"])
+
+    def install_config(self, data, config=None):
+        """Run install.sh's settings step (only that: it writes nothing outside data)."""
+        import subprocess
+        script = (REPO / "install.sh").read_text().split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+        data.mkdir(exist_ok=True)
+        shutil.copy(REPO / "fuji_import.py", data)
+        if config is not None:
+            (data / "config.json").write_text(json.dumps(config))
+        subprocess.run([sys.executable, "-", str(data), str(self.dest)], input=script, text=True, check=True,
+                       capture_output=True, env={**os.environ, "HOME": str(self.t)})
+        return json.loads((data / "config.json").read_text())
+
+    def test_install_offers_the_same_file_types(self):
+        self.assertEqual(self.install_config(self.t / "new")["extensions"], self.f.DEFAULT_EXTENSIONS)
+
+    def test_update_adds_new_types_and_keeps_removed_ones_removed(self):
+        before = {"destination": str(self.dest), "extensions": ["jpg", "raf", "hif", "mp4", "xyz"]}   # took out mov
+        cfg = self.install_config(self.t / "old", before)
+        self.assertIn("cr3", cfg["extensions"])
+        self.assertIn("xyz", cfg["extensions"])
+        self.assertNotIn("mov", cfg["extensions"])
+        cfg["extensions"].remove("cr3")                 # and now cr3 too
+        cfg = self.install_config(self.t / "old", cfg)
+        self.assertNotIn("cr3", cfg["extensions"])
+        self.assertNotIn("mov", cfg["extensions"])
+
+    def test_mount_table_is_read(self):
+        table = ("/dev/disk3s1s1 on / (apfs, sealed, local, read-only, journaled)\n"
+                 "/dev/disk4s1 on /Volumes/NO NAME (msdos, local, nodev, nosuid, noowners, noatime)\n"
+                 "/dev/disk5s1 on /Volumes/EOS_DIGITAL (exfat, local, nodev, nosuid, noowners)\n")
+        self.assertEqual(self.f.parse_mounts(table), {"/": "apfs", "/Volumes/NO NAME": "msdos",
+                                                      "/Volumes/EOS_DIGITAL": "exfat"})
+
+
+
+class NotImported(Importer):
+    """Media the app doesn't import stays on the card: the card is never called safe, it asks to check."""
+    extensions = ["jpg", "raf", "mp4"]
+
+    def test_sony_video_outside_dcim(self):
+        self.f.filesystem = lambda vol: "exfat"
+        d = self.card(folder="100MSDCF")
+        self.photo(d, "DSC00001.JPG")
+        clip = self.vols / "CARD/PRIVATE/M4ROOT/CLIP"
+        clip.mkdir(parents=True)
+        self.photo(clip, "C0001.MP4")
+        self.run_app()
+        self.assertEqual(self.dest_files(), ["DSC00001.JPG"])
+        self.assertEqual(self.state(), "unimported")
+        self.assertEqual(self.warnings("1 file on it is not imported by Fuji Import (PRIVATE/M4ROOT/CLIP/C0001.MP4)"), 1)
+        self.assertNotIn("is safe to format", self.log())
+
+    def test_avchd(self):
+        self.photo(self.card(folder="100_PANA"), "P1000001.JPG")
+        stream = self.vols / "CARD/PRIVATE/AVCHD/BDMV/STREAM"
+        stream.mkdir(parents=True)
+        self.photo(stream, "00000.MTS")
+        self.photo(stream, "00001.MTS")
+        self.run_app()
+        self.assertEqual(self.state(), "unimported")
+        self.assertIn("2 files on it are not imported", self.log())
+
+    def test_type_left_out_of_the_settings(self):
+        d = self.card()
+        self.photo(d, "DSCF0001.RAF")
+        self.photo(d, "DSCF0002.MOV")             # mov not in this config
+        self.photo(d, "DSCF0003.WAV")             # voice memo
+        self.run_app()
+        self.assertEqual(self.state(), "unimported")
+        self.assertEqual(self.f.read_cards().popitem()[1]["skipped"], ["DCIM/100_FUJI/DSCF0002.MOV",
+                                                                       "DCIM/100_FUJI/DSCF0003.WAV"])
+        self.config(extensions=["jpg", "raf", "mov", "wav"])
+        self.run_app()
+        self.assertEqual(self.state(), "safe")
+
+    def test_camera_files_that_are_not_photos_are_ignored(self):
+        d = self.card()
+        self.photo(d, "DSCF0001.RAF")
+        self.photo(self.vols / "CARD/DCIM", "._DSCF0002.MOV")
+        (self.vols / "CARD/MISC").mkdir()
+        self.photo(self.vols / "CARD/MISC", "AUTPRINT.MRK")
+        (self.vols / "CARD/.Spotlight-V100").mkdir()
+        self.photo(self.vols / "CARD/.Spotlight-V100", "store.MOV")
+        self.run_app()
+        self.assertEqual(self.state(), "safe")
+
+
+class Identity(Importer):
+    """A waiting file is followed, or a card told apart, only when it is really the same one."""
+
+    def wait_for(self, *names):
+        folder = self.card()
+        photos = [self.photo(folder, n) for n in names]
+        self.uploads("uploading")
+        self.run_app()
+        return photos
+
+    def test_new_folder_then_old_one_deleted_is_not_followed(self):
+        """Another folder chosen, the old one deleted before its uploads finished: a photo of the same name and
+        size in the new folder is not the deleted one."""
+        photos = self.wait_for("DSCF0001.RAF")
+        new = self.cloud / "Other"
+        new.mkdir()
+        self.photo(new, "DSCF0001.RAF", os.urandom(photos[0].stat().st_size))
+        self.config(destination=str(new), destination_inode=new.stat().st_ino)
+        shutil.rmtree(self.dest)
+        self.uploads("uploaded")
+        self.run_app("--check")
+        self.assertEqual(self.state(), "check")
+
+    def test_renamed_folder_with_the_photo_replaced_is_not_followed(self):
+        photos = self.wait_for("DSCF0001.RAF")
+        self.config(destination_inode=self.dest.stat().st_ino)
+        renamed = self.cloud / "Photos 2026"
+        self.dest.rename(renamed)
+        (renamed / "DSCF0001.RAF").write_bytes(os.urandom(photos[0].stat().st_size))
+        self.uploads("uploaded")
+        self.run_app("--check")
+        self.assertEqual(self.state(), "check")
+
+    def test_same_size_edit_before_upload_asks_to_check(self):
+        photos = self.wait_for("DSCF0001.RAF")
+        p = self.dest / "DSCF0001.RAF"
+        p.write_bytes(os.urandom(p.stat().st_size))
+        self.uploads("uploaded")
+        self.run_app("--check")
+        self.assertEqual(self.state(), "check")
+
+    def test_two_cards_alike_but_for_their_photos(self):
+        """Same volume name and capacity, first photo with the same name and size (counter reset, uncompressed
+        RAW): still two cards."""
+        a = self.photo(self.card(), "DSCF0001.RAF")
+        self.run_app()
+        a.unlink()
+        self.photo(self.card(), "DSCF0001.RAF", os.urandom(a.stat().st_size if a.exists() else 3012))
+        self.run_app()
+        self.assertEqual(len(self.f.read_cards()), 2)
+
+    def test_no_hard_links_still_never_overwrites(self):
+        """Some folders can't take hard links: the copy is then created, never written over an existing file."""
+        def no_links(a, b):
+            raise OSError(18, "Cross-device link")
+        real = os.link
+        os.link = no_links
+        self.addCleanup(setattr, os, "link", real)
+        (self.dest / "DSCF0001.RAF").write_bytes(b"someone else's photo")
+        p = self.photo(self.card(), "DSCF0001.RAF")
+        self.run_app()
+        self.assertEqual((self.dest / "DSCF0001.RAF").read_bytes(), b"someone else's photo")
+        copies = list(self.dest.glob("DSCF0001_*.RAF"))
+        self.assertEqual([self.sha(c) for c in copies], [self.sha(p)])
+        self.assertEqual(list(self.f.STAGING.iterdir()), [])
+
+    def test_file_appearing_while_copying_is_not_overwritten(self):
+        """Nextcloud can put a file in the folder at any moment, between "is the name free?" and the copy."""
+        target = self.dest / "DSCF0001.RAF"
+        real_exists, real_link, calls = Path.exists, os.link, []
+
+        def stale_exists(path):
+            if path == target and len(calls) < 2:
+                calls.append(path)
+                if not real_exists(path):
+                    path.write_bytes(b"arrived from Nextcloud")
+                return False        # the check ran just before the file arrived
+            return real_exists(path)
+
+        def no_links(a, b):
+            raise OSError(18, "Cross-device link")
+        Path.exists, os.link = stale_exists, no_links
+        self.addCleanup(setattr, Path, "exists", real_exists)
+        self.addCleanup(setattr, os, "link", real_link)
+        p = self.photo(self.card(), "DSCF0001.RAF")
+        self.run_app()
+        self.assertEqual(target.read_bytes(), b"arrived from Nextcloud")
+        self.assertEqual([self.sha(c) for c in self.dest.glob("DSCF0001_*.RAF")], [self.sha(p)])
+
+    def test_renamed_folder_is_followed_only_if_it_is_the_same_folder(self):
+        """History from before checksums: name and size are all there is, so the folder must be the same one."""
+        photos = self.wait_for("DSCF0001.RAF")
+        ledger = self.home / "imported.txt"
+        ledger.write_text("".join(l + "\n" for l in ledger.read_text().splitlines() if not l.startswith("sha|")))
+        shutil.rmtree(self.cloud / "FujiImport")
+        new = self.cloud / "Other"
+        new.mkdir()
+        self.photo(new, "DSCF0001.RAF", os.urandom(photos[0].stat().st_size))
+        self.config(destination=str(new), destination_inode=new.stat().st_ino)
+        shutil.rmtree(self.dest)
+        self.uploads("uploaded")
+        self.run_app("--check")
+        self.assertEqual(self.state(), "check")
+
+
+class SafeMeansConfirmed(Importer):
+    """A card is safe only when every file on it was seen uploaded: never because nothing says otherwise."""
+
+    def test_crash_between_copy_and_record_leaves_files_waiting(self):
+        """Power cut, kernel panic, or macOS ending the app at shutdown, mid-import."""
+        folder = self.card()
+        for i in (1, 2, 3):
+            self.photo(folder, f"DSCF{i:04d}.RAF")
+        self.uploads("waiting")
+        real, calls = self.f.append_durably, []
+
+        def dying(path, line):
+            real(path, line)
+            calls.append(line)
+            if len(calls) == 6:                     # all 3 recorded as imported: killed before the end of the card
+                raise SystemExit("killed")
+        self.f.append_durably = dying
+        with self.assertRaises(SystemExit):
+            self.run_app()
+        self.f.append_durably = real
+        waiting = [Path(p).name for b in self.f.load_pending() for p in b["files"]]
+        self.assertEqual(waiting, ["DSCF0001.RAF", "DSCF0002.RAF", "DSCF0003.RAF"])
+        self.run_app()
+        self.run_app("--check")
+        self.assertEqual(self.state(), "uploading")
+        self.assertNotIn("is safe to format", self.log())
+        self.uploads("uploaded")
+        self.run_app("--check")
+        self.assertEqual(self.state(), "safe")
+
+    def lose_this_mac(self):
+        for n in ("imported.txt", "confirmed.txt", "pending.json", "cards.json", "check.json"):
+            (self.home / n).unlink(missing_ok=True)
+
+    def test_history_restored_from_backup_is_not_proof_of_upload(self):
+        """Another Mac, or this one reinstalled: its history came back from Nextcloud, the photos never did."""
+        folder = self.card()
+        for i in (1, 2):
+            self.photo(folder, f"DSCF{i:04d}.RAF")
+        self.uploads("waiting")
+        self.run_app()
+        self.lose_this_mac()
+        for p in self.dest.iterdir():
+            p.unlink()
+        self.run_app()
+        self.assertEqual(self.dest_files(), [])        # not imported again: the history is right about that
+        self.assertEqual(self.state(), "unconfirmed")
+        self.assertNotIn("is safe to format", self.log())
+        self.assertEqual(self.warnings("could not be confirmed"), 1)
+
+    def test_history_restored_and_photos_on_nextcloud_is_safe(self):
+        folder = self.card()
+        for i in (1, 2):
+            self.photo(folder, f"DSCF{i:04d}.RAF")
+        self.uploads("waiting")
+        self.run_app()
+        self.lose_this_mac()
+        self.uploads("uploaded")                       # the photos did reach the server after all
+        self.run_app()
+        self.assertEqual(self.state(), "safe")
+
+    def test_confirmations_reach_another_mac(self):
+        folder, photos = self.safe_card()
+        self.lose_this_mac()
+        shutil.rmtree(self.dest)                       # culled on Nextcloud after the upload
+        self.dest.mkdir()
+        self.run_app()
+        self.assertEqual(self.state(), "safe")
+        self.assertEqual(self.dest_files(), [])
+
+    def test_check_belongs_to_the_photo_not_the_card(self):
+        """Deleting the first photo on the camera makes the card look like another one: the warning stays."""
+        folder = self.card()
+        p = [self.photo(folder, f"DSCF{i:04d}.RAF") for i in (1, 2, 3)]
+        self.uploads("uploading")
+        self.run_app()
+        (self.dest / "DSCF0003.RAF").unlink()
+        self.uploads("uploaded")
+        self.run_app("--check")
+        p[0].unlink()
+        self.run_app()
+        self.assertEqual(self.states(), ["check", "check"])
+        self.assertNotIn("is safe to format", self.log())
+
+    def test_backup_slot_card_with_the_same_photos(self):
+        """The X-T4 in Backup mode writes the same photos to both slots: both cards need checking."""
+        a = self.card("SLOT1")
+        for i in (1, 2):
+            self.photo(a, f"DSCF{i:04d}.RAF", data=f"photo{i}".encode() * 500)
+        self.uploads("uploading")
+        self.run_app()
+        (self.dest / "DSCF0002.RAF").unlink()
+        self.uploads("uploaded")
+        self.run_app("--check")
+        b = self.card("SLOT2")
+        for i in (1, 2):
+            self.photo(b, f"DSCF{i:04d}.RAF", data=f"photo{i}".encode() * 500)
+        self.photo(self.vols / "SLOT2", "pad.txt")
+        self.run_app()
+        self.assertEqual({r["volume"]: r["state"] for r in self.f.read_cards().values()},
+                         {"SLOT1": "check", "SLOT2": "check"})
+
+    def test_check_clears_once_the_photo_is_back(self):
+        folder = self.card()
+        p = [self.photo(folder, f"DSCF{i:04d}.RAF") for i in (1, 2)]
+        self.uploads("uploading")
+        self.run_app()
+        (self.dest / "DSCF0002.RAF").rename(self.t / "DSCF0002.RAF")    # moved out before upload
+        self.uploads("uploaded")
+        self.run_app("--check")
+        self.assertEqual(self.state(), "check")
+        (self.t / "DSCF0002.RAF").rename(self.dest / "DSCF0002.RAF")    # and put back
+        self.run_app()
+        self.assertEqual(self.state(), "safe")
+        self.assertEqual(self.f.load_checks(), {})
+
+    def test_local_inside_the_cloud_folder_is_not_uploaded(self):
+        self.photo(self.card(), "DSCF0001.RAF")
+        self.uploads("local")
+        self.run_app()
+        self.run_app("--check")
+        self.assertEqual(self.state(), "uploading")
+
+    def test_local_folder_outside_the_cloud_is_final(self):
+        plain = self.t / "Pictures"
+        plain.mkdir()
+        self.config(destination=str(plain), destination_inode=plain.stat().st_ino)
+        self.photo(self.card(), "DSCF0001.RAF")
+        self.uploads("local")
+        self.run_app()
+        self.assertEqual(self.state(), "safe")
+
+    def test_file_unreadable_during_the_check_keeps_waiting(self):
+        self.photo(self.card(), "DSCF0001.RAF")
+        self.uploads("uploading")
+        self.run_app()
+        p = self.dest / "DSCF0001.RAF"
+        p.write_bytes(os.urandom(p.stat().st_size))    # same-size edit
+        real = self.f.digest
+
+        def failing(path, nocache=True):
+            if str(path).startswith(str(self.dest)):
+                raise OSError(5, "Input/output error")
+            return real(path, nocache)
+        self.f.digest = failing
+        self.uploads("uploaded")
+        self.run_app("--check")
+        self.assertEqual(self.state(), "uploading")
+        self.f.digest = real
+        self.run_app("--check")
+        self.assertEqual(self.state(), "check")
+
+    def test_unknown_file_type_is_not_ignored(self):
+        self.config(extensions=self.f.DEFAULT_EXTENSIONS)
+        d = self.card(folder="100NCZ_9")
+        self.photo(d, "DSC_0001.NEF")
+        self.photo(d, "DSC_0002.NEV")                  # Nikon N-RAW video
+        self.photo(d, "DSC_0003.JXL")
+        self.photo(self.vols / "CARD", "NOEXTENSION")
+        self.run_app()
+        self.assertEqual(self.state(), "unimported")
+        self.assertEqual(sorted(self.f.read_cards().popitem()[1]["skipped"]),
+                         ["DCIM/100NCZ_9/DSC_0002.NEV", "DCIM/100NCZ_9/DSC_0003.JXL", "NOEXTENSION"])
+
+    def test_voice_memo_is_imported_by_default(self):
+        self.config(extensions=self.f.DEFAULT_EXTENSIONS)
+        d = self.card()
+        self.photo(d, "DSCF0001.RAF")
+        self.photo(d, "DSCF0001.WAV")
+        self.run_app()
+        self.assertEqual(self.dest_files(), ["DSCF0001.RAF", "DSCF0001.WAV"])
+        self.assertEqual(self.state(), "safe")
+
+    def test_state_from_an_earlier_version(self):
+        """Before the confirmed list: imported here and not waiting meant uploaded; checks were kept per card."""
+        folder = self.card()
+        p = [self.photo(folder, f"DSCF{i:04d}.RAF") for i in (1, 2, 3)]
+        self.uploads("uploading")
+        self.run_app()
+        self.uploading(self.dest / "DSCF0003.RAF")
+        self.run_app("--check")                        # 1 and 2 uploaded, 3 waiting
+        keys = {Path(k.split("|")[0]).stem: k for k in self.f.read_cards().popitem()[1]["keys"]}
+        (self.home / "confirmed.txt").unlink()         # as the earlier version left things
+        (self.home / "check.json").unlink(missing_ok=True)
+        with self.f.card_db() as data:
+            for rec in data["cards"].values():
+                rec["unconfirmed"] = [keys["DSCF0002"]]
+        self.run_app("--check")
+        self.assertEqual(sorted((self.home / "confirmed.txt").read_text().split()), [keys["DSCF0001"]])
+        self.assertEqual(list(self.f.load_checks()), [keys["DSCF0002"]])
+        self.assertEqual(self.state(), "uploading")
+        self.uploads("uploaded")
+        self.run_app("--check")
+        self.assertEqual(self.state(), "check")
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
