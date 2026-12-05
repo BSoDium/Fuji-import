@@ -512,7 +512,7 @@ extension Color {
 /// colour, so the whole chip reads as one tinted piece instead of a bright icon on grey.
 struct GlassChip: View {
     /// How strongly the colour stains the glass: enough to name the status, little enough that the photo shows.
-    static let glassTint = 0.32
+    static let glassTint = 0.6
     let text: String
     let symbol: String
     let tint: Color
