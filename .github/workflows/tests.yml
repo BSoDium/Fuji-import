@@ -61,19 +61,3 @@ jobs:
         if: steps.cull.outputs.present == 'true'
         run: cull/build.sh
 
-  diag-detach:   # TEMPORARY: why scenario 2 can't pull the virtual card on hosted runners
-    runs-on: macos-latest
-    steps:
-      - run: |
-          set -x
-          T=$RUNNER_TEMP/d; mkdir -p $T/m
-          hdiutil create -quiet -size 400m -fs MS-DOS -layout MBRSPUD -volname CARD -ov $T/c.dmg
-          hdiutil attach -nobrowse -mountpoint $T/m $T/c.dmg
-          head -c 200000000 /dev/urandom > $T/m/big
-          python3 -c 'import time,sys; f=open(sys.argv[1],"rb"); [ (f.read(1<<20), time.sleep(0.05)) for _ in range(190)]; print("reader done")' $T/m/big & P=$!
-          sleep 2
-          time hdiutil detach -force "$T/m"; echo "detach rc=$?"
-          mount | grep "$T" || echo "unmounted"
-          wait $P; echo "reader rc=$?"
-          time diskutil unmount force "$T/m"; echo "diskutil rc=$?"
-          hdiutil info

@@ -44,7 +44,8 @@ run; verify && ok "rerun completed, all copies identical, no partial files" || b
 echo "2. Card pulled out mid-import"
 L=$(wc -l < "$T/home/import.log")
 rm -f "$T/home/imported.txt"; rm -f "$T"/dest/*
-FUJI_IMPORT_TEST_DELAY=0.05 /usr/bin/python3 fuji_import.py >> "$T/out.log" 2>&1 & P=$!; wait_files 5
+# Slow enough that the import outlasts the forced detach, which takes about 10 s on GitHub's macOS VMs.
+FUJI_IMPORT_TEST_DELAY=0.4 /usr/bin/python3 fuji_import.py >> "$T/out.log" 2>&1 & P=$!; wait_files 5
 hdiutil detach -force -quiet "$CARD"; wait $P; rc=$?
 grep -q "removed during import" "$T/home/import.log" && ok "removal reported (exit $rc)" || bad "removal not reported"
 [ "$(state)" = incomplete ] && ok "card state: not fully imported" || bad "incomplete card state is $(state)"
