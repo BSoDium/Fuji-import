@@ -154,6 +154,26 @@ struct Plan: Equatable {
     }
 }
 
+extension Plan {
+    /// What may be moved once the person has confirmed `confirmed`: the folder is listed again just before moving
+    /// (uploads may have started), and anything that changed since the dialog is left alone. A photo whose files
+    /// differ from what was confirmed (a RAW that has just arrived for a "Delete both", say) stays marked, so no
+    /// file the person didn't see in the dialog is ever moved.
+    func limited(to confirmed: Plan) -> Plan {
+        let agreed = Dictionary(confirmed.items.map { ($0.photoID, $0) }, uniquingKeysWith: { a, _ in a })
+        var out = Plan(items: [], blocked: blocked)
+        for item in items {
+            guard let c = agreed[item.photoID] else { continue }       // newly marked: not in the dialog
+            if c.mark == item.mark && Set(c.files) == Set(item.files) {
+                out.items.append(item)
+            } else {
+                out.blocked.append((item.photoID, "changed since you confirmed"))
+            }
+        }
+        return out
+    }
+}
+
 struct Trashed: Equatable {
     let original: URL
     let inTrash: URL?

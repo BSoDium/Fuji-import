@@ -263,6 +263,24 @@ test("matched by name, so a different path to the same folder still blocks") {
     check(s.plan().items.isEmpty && s.plan().blocked.count == 1, "blocked")
 }
 
+test("only what was confirmed is moved") {
+    let d = tempDir()
+    touch(d, "A.JPG"); touch(d, "B.JPG"); touch(d, "B.RAF"); touch(d, "C.JPG")
+    let s = try session(d)
+    s.setMark(.reject, for: "a"); s.setMark(.reject, for: "b")
+    let confirmed = s.plan()
+    touch(d, "A.RAF")                  // arrives while the dialog is open
+    s.setMark(.reject, for: "c")       // marked after the dialog: wasn't confirmed
+    try s.reload()
+    let p = s.plan().limited(to: confirmed)
+    check(p.items.map(\.photoID) == ["b"], "only B, unchanged, is moved: \(p.items.map(\.photoID))")
+    check(p.blocked.map(\.photoID) == ["a"], "A changed, left marked")
+    _ = s.apply(p, trasher: FakeTrash())
+    check(exists(d.appendingPathComponent("A.JPG")) && exists(d.appendingPathComponent("A.RAF")), "A untouched")
+    check(exists(d.appendingPathComponent("C.JPG")) && s.marks["c"] == .reject, "C untouched, still marked")
+    check(!exists(d.appendingPathComponent("B.JPG")) && !exists(d.appendingPathComponent("B.RAF")), "B moved")
+}
+
 test("unreadable or unexpected pending.json blocks everything") {
     for raw in ["{not json", "{\"files\": []}", "[{\"nofiles\": 1}]"] {
         let d = tempDir()

@@ -257,7 +257,9 @@ final class CullModel: ObservableObject {
         marks = s.marks
         updateHints()
         canUndo = s.canUndo
-        if let f = folder { try? store.save(s.marks, for: f) }
+        if let f = folder {
+            do { try store.save(s.marks, for: f) } catch { status = "Marks couldn't be saved: \(error.localizedDescription)" }
+        }
     }
 
     // MARK: Navigation
@@ -400,16 +402,21 @@ final class CullModel: ObservableObject {
     }
 
     func confirmTrash() {
-        guard let s = session else { return }
+        guard let s = session, let confirmed = pendingPlan else { return }
         pendingPlan = nil
-        try? s.reload()      // re-check uploads at the moment of moving
-        let plan = s.plan()
+        // Re-check the folder and the uploads at the moment of moving. If that fails, move nothing.
+        do { try s.reload() } catch {
+            status = "Nothing moved: can't read \(s.folder.lastPathComponent) (\(error.localizedDescription))."
+            sync()
+            return
+        }
+        let plan = s.plan().limited(to: confirmed)
         let r = s.apply(plan, trasher: trasher)
         var msg = "Moved \(r.moved.count) file\(r.moved.count == 1 ? "" : "s") to the Trash (⌘Z puts them back)."
         if !r.failed.isEmpty {
             msg += " Not moved: " + r.failed.prefix(3).map { "\($0.url.lastPathComponent) (\($0.error))" }.joined(separator: ", ")
         }
-        if !plan.blocked.isEmpty { msg += " \(plan.blocked.count) left for now: still uploading." }
+        if !plan.blocked.isEmpty { msg += " \(plan.blocked.count) left marked: still uploading or changed since you confirmed." }
         status = msg
         sync()
         keepSelectionVisible()
