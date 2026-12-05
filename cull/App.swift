@@ -612,5 +612,10 @@ struct FujiCullApp: App {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    // A folder passed on the command line is read by CullModel. Without this, AppKit treats it as a file to open
+    // and SwiftUI then skips opening the main window at launch.
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        UserDefaults.standard.register(defaults: ["NSTreatUnknownArgumentsAsOpen": "NO"])
+    }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 }
