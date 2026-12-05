@@ -1,6 +1,7 @@
 // Fuji Cull: look through the photo folder, mark, and move what you don't keep to the Trash.
 // The logic and its safety rules are in Core.swift; this file is the window, the keys and the previews.
 import AppKit
+import CoreImage
 import ImageIO
 import SwiftUI
 
@@ -86,8 +87,11 @@ final class CullModel: ObservableObject {
     @Published private(set) var folder: URL?
     @Published private(set) var photos: [Photo] = []
     @Published private(set) var marks: [String: Mark] = [:]
-    @Published var selection: String?
-    @Published var loupe = false
+    @Published var selection: String? { didSet { if selection != oldValue { showRAW = false } } }
+    @Published var loupe = false { didSet { if !loupe { actualSize = false; showRAW = false } } }
+    @Published var actualSize = false       // loupe at 100%
+    @Published var showRAW = false          // loupe shows the developed RAW (downloads it); reset on every move
+    var zoomCenter = CGPoint(x: 0.5, y: 0.5) // kept from photo to photo, to compare the same spot in a burst
     @Published var filter: Filter = .all { didSet { keepSelectionVisible() } }
     @Published var status = ""
     @Published var pendingPlan: Plan?
@@ -187,6 +191,28 @@ final class CullModel: ObservableObject {
         guard !v.isEmpty else { return }
         let i = selection.flatMap { id in v.firstIndex { $0.id == id } } ?? 0
         selection = v[max(0, min(v.count - 1, i + delta))].id
+    }
+
+    // MARK: Loupe
+
+    func toggleZoom(at point: CGPoint? = nil) {
+        if let point, !actualSize { zoomCenter = point }
+        actualSize.toggle()
+    }
+
+    func toggleRAW() {
+        guard let p = selected, p.raw != nil else { status = "No RAW for this photo."; return }
+        showRAW.toggle()
+        if showRAW { status = "Developing \(p.raw!.lastPathComponent) with macOS's RAW engine (Nextcloud downloads it first if needed)" }
+    }
+
+    /// Decodes the photos either side of the loupe, so moving through a burst at 100% doesn't wait.
+    func prefetchNeighbours() {
+        let v = visible
+        guard let i = selection.flatMap({ id in v.firstIndex { $0.id == id } }) else { return }
+        for j in [i + 1, i - 1] where v.indices.contains(j) {
+            if let url = v[j].jpeg { Task.detached(priority: .utility) { _ = await FullImages.shared.jpeg(url) } }
+        }
     }
 
     // MARK: Marks
@@ -349,11 +375,12 @@ struct Tile: View {
         VStack(spacing: 0) {
             ZStack {
                 Color.black.opacity(0.25)
-                PreviewImage(url: photo.previewURL, maxPixels: 480)
-                    .padding(6)
+                PreviewImage(url: photo.previewURL, maxPixels: 720)
                     .opacity(mark == .reject ? 0.35 : 1)
             }
-            .frame(height: 150)
+            .frame(maxWidth: .infinity)
+            .aspectRatio(3 / 2, contentMode: .fit)    // the X-T4's shape: landscape photos fill the tile exactly
+            .clipped()
             .overlay(alignment: .topLeading) {
                 if let mark { MarkLabel(mark: mark).padding(6) }
             }
@@ -417,19 +444,214 @@ struct GridPane: View {
     }
 }
 
+// MARK: - Full resolution (loupe)
+
+/// What the loupe shows: an image and the size of the full photo it stands for, so a quick preview and the full
+/// image sit at the same scale and zoom doesn't jump when the full one arrives.
+struct LoupeImage {
+    let image: CGImage
+    let fullSize: CGSize      // pixels, upright
+    let isFull: Bool
+    let isRAW: Bool
+}
+
+final class FullImages: @unchecked Sendable {
+    static let shared = FullImages()
+    private let cache = NSCache<NSString, CGImage>()
+    init() { cache.countLimit = 6 }     // ~100 MB each at 26 MP: the photo on screen and its neighbours
+
+    static func pixelSize(_ url: URL) -> CGSize? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let p = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+              let w = p[kCGImagePropertyPixelWidth] as? Int, let h = p[kCGImagePropertyPixelHeight] as? Int
+        else { return nil }
+        let o = p[kCGImagePropertyOrientation] as? Int ?? 1
+        return o >= 5 ? CGSize(width: h, height: w) : CGSize(width: w, height: h)
+    }
+
+    /// The whole JPEG, upright, at full resolution.
+    func jpeg(_ url: URL) async -> CGImage? {
+        let key = "jpeg:\(url.path)" as NSString
+        if let hit = cache.object(forKey: key) { return hit }
+        let img: CGImage? = await Task.detached(priority: .userInitiated) {
+            guard let src = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+                  let size = FullImages.pixelSize(url) else { return nil }
+            // The thumbnail call at the full size is the simplest way to get the image with its orientation applied.
+            let opts: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: Int(max(size.width, size.height)),
+                kCGImageSourceShouldCacheImmediately: true,
+            ]
+            return CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
+        }.value
+        if let img { cache.setObject(img, forKey: key) }
+        return img
+    }
+
+    /// The RAW developed by macOS (neutral settings, not Fujifilm's film simulation). Reading it makes Nextcloud
+    /// download the whole RAF, so it is only called when asked for.
+    func raw(_ url: URL) async -> CGImage? {
+        let key = "raw:\(url.path)" as NSString
+        if let hit = cache.object(forKey: key) { return hit }
+        let img: CGImage? = await Task.detached(priority: .userInitiated) {
+            guard let filter = CIRAWFilter(imageURL: url), let out = filter.outputImage else { return nil }
+            let ctx = CIContext(options: [.cacheIntermediates: false])
+            return ctx.createCGImage(out, from: out.extent, format: .RGBA8,
+                                     colorSpace: CGColorSpace(name: CGColorSpace.displayP3))
+        }.value
+        if let img { cache.setObject(img, forKey: key) }
+        return img
+    }
+}
+
+/// Draws a CGImage filling its bounds. Click toggles fit / 100% at the clicked point; drag pans.
+final class ImageCanvas: NSView {
+    var onClick: ((CGPoint) -> Void)?       // point normalised to 0...1 in the image
+    private var downAt: NSPoint?
+    private var dragged = false
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.contentsGravity = .resize
+        layer?.magnificationFilter = .nearest   // past 100%, show pixels, not a blur
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override var isFlipped: Bool { true }
+    override var acceptsFirstResponder: Bool { false }     // keys stay with the SwiftUI window
+
+    func show(_ image: CGImage) { layer?.contents = image }
+
+    override func mouseDown(with e: NSEvent) { downAt = e.locationInWindow; dragged = false }
+    override func mouseDragged(with e: NSEvent) {
+        guard let clip = enclosingScrollView?.contentView else { return }
+        dragged = true
+        var o = clip.bounds.origin
+        let m = enclosingScrollView?.magnification ?? 1
+        o.x -= e.deltaX / m
+        o.y -= e.deltaY / m
+        clip.scroll(to: clip.constrainBoundsRect(NSRect(origin: o, size: clip.bounds.size)).origin)
+        enclosingScrollView?.reflectScrolledClipView(clip)
+        NSCursor.closedHand.set()
+    }
+    override func mouseUp(with e: NSEvent) {
+        defer { NSCursor.arrow.set() }
+        guard !dragged, bounds.width > 0, bounds.height > 0 else { return }
+        let p = convert(e.locationInWindow, from: nil)
+        onClick?(CGPoint(x: p.x / bounds.width, y: p.y / bounds.height))
+    }
+}
+
+/// Keeps the image centred when it is smaller than the window.
+final class CenteringClipView: NSClipView {
+    override func constrainBoundsRect(_ proposed: NSRect) -> NSRect {
+        var r = super.constrainBoundsRect(proposed)
+        guard let doc = documentView else { return r }
+        if r.width > doc.frame.width { r.origin.x = (doc.frame.width - r.width) / 2 }
+        if r.height > doc.frame.height { r.origin.y = (doc.frame.height - r.height) / 2 }
+        return r
+    }
+}
+
+struct ZoomView: NSViewRepresentable {
+    let image: LoupeImage?
+    let actualSize: Bool
+    let center: CGPoint                         // where to look at 100%, normalised
+    let onClick: (CGPoint) -> Void
+    let onCenterChange: (CGPoint) -> Void
+
+    final class Coordinator: NSObject {
+        var parent: ZoomView
+        var shown: CGImage?
+        var size: CGSize = .zero
+        var actual: Bool?
+        var applying = false
+        init(_ p: ZoomView) { parent = p }
+
+        @objc func boundsChanged(_ n: Notification) {
+            guard !applying, let clip = n.object as? NSClipView, let doc = clip.documentView,
+                  doc.frame.width > 0, parent.actualSize else { return }
+            let c = CGPoint(x: clip.bounds.midX / doc.frame.width, y: clip.bounds.midY / doc.frame.height)
+            let cb = parent.onCenterChange
+            DispatchQueue.main.async { cb(c) }
+        }
+        @objc func frameChanged(_ n: Notification) {
+            guard let sv = n.object as? NSScrollView, actual == false, let doc = sv.documentView else { return }
+            sv.magnify(toFit: doc.frame)
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let sv = NSScrollView()
+        sv.contentView = CenteringClipView()
+        sv.drawsBackground = true
+        sv.backgroundColor = .black
+        sv.hasHorizontalScroller = false
+        sv.hasVerticalScroller = false
+        sv.allowsMagnification = true
+        sv.minMagnification = 0.02
+        sv.maxMagnification = 8
+        sv.documentView = ImageCanvas(frame: .zero)
+        sv.contentView.postsBoundsChangedNotifications = true
+        sv.postsFrameChangedNotifications = true
+        NotificationCenter.default.addObserver(context.coordinator, selector: #selector(Coordinator.boundsChanged(_:)),
+                                               name: NSView.boundsDidChangeNotification, object: sv.contentView)
+        NotificationCenter.default.addObserver(context.coordinator, selector: #selector(Coordinator.frameChanged(_:)),
+                                               name: NSView.frameDidChangeNotification, object: sv)
+        return sv
+    }
+
+    func updateNSView(_ sv: NSScrollView, context: Context) {
+        let c = context.coordinator
+        c.parent = self
+        guard let canvas = sv.documentView as? ImageCanvas else { return }
+        canvas.onClick = onClick
+        guard let image else { canvas.layer?.contents = nil; c.shown = nil; return }
+        c.applying = true
+        defer { c.applying = false }
+        // 100% means one image pixel per screen pixel, so the canvas is sized in points for this screen.
+        let scale = sv.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        let size = CGSize(width: image.fullSize.width / scale, height: image.fullSize.height / scale)
+        let newPhoto = size != c.size
+        if c.shown !== image.image {
+            canvas.show(image.image)
+            c.shown = image.image
+        }
+        if newPhoto { canvas.frame = NSRect(origin: .zero, size: size); c.size = size }
+        if newPhoto || c.actual != actualSize {
+            c.actual = actualSize
+            if actualSize {
+                sv.magnification = 1
+                let clip = sv.contentView
+                let target = NSPoint(x: center.x * size.width - clip.bounds.width / 2,
+                                     y: center.y * size.height - clip.bounds.height / 2)
+                clip.scroll(to: clip.constrainBoundsRect(NSRect(origin: target, size: clip.bounds.size)).origin)
+                sv.reflectScrolledClipView(clip)
+            } else {
+                sv.magnify(toFit: canvas.frame)
+            }
+        }
+    }
+}
+
 struct LoupePane: View {
     @EnvironmentObject var model: CullModel
+    @State private var shown: LoupeImage?
+    @State private var loading = false
 
     var body: some View {
         if let p = model.selected {
             VStack(spacing: 0) {
-                ZStack {
-                    Color.black
-                    PreviewImage(url: p.previewURL, maxPixels: 3000).padding(12)
-                }
+                ZoomView(image: shown, actualSize: model.actualSize, center: model.zoomCenter,
+                         onClick: { pt in model.toggleZoom(at: pt) },
+                         onCenterChange: { pt in model.zoomCenter = pt })
                 .overlay(alignment: .topLeading) {
                     if let m = model.marks[p.id] { MarkLabel(mark: m).scaleEffect(1.2, anchor: .topLeading).padding(14) }
                 }
+                .overlay(alignment: .topTrailing) { modeLabel(p).padding(12) }
                 HStack(spacing: 10) {
                     Text(p.stem).font(.system(size: 12, design: .monospaced))
                     HalvesBadges(photo: p, mark: model.marks[p.id])
@@ -445,9 +667,50 @@ struct LoupePane: View {
                 .foregroundStyle(.white.opacity(0.85))
                 .background(Color(white: 0.1))
             }
-            .onTapGesture(count: 2) { model.loupe = false }
+            .task(id: "\(p.id)#\(model.showRAW)") { await load(p) }
         } else {
             Color.black
+        }
+    }
+
+    private func modeLabel(_ p: Photo) -> some View {
+        let source = model.showRAW && p.raw != nil ? "RAW" : (p.jpeg != nil ? "JPEG" : "RAW")
+        let zoom = model.actualSize ? "100%" : "Fit"
+        return HStack(spacing: 6) {
+            if loading { ProgressView().controlSize(.mini) }
+            Text(loading && model.showRAW ? "Loading RAW…" : "\(source) · \(zoom)")
+        }
+        .font(.system(size: 11, weight: .medium, design: .rounded))
+        .padding(.horizontal, 8).padding(.vertical, 4)
+        .background(.black.opacity(0.55), in: Capsule())
+        .foregroundStyle(.white.opacity(0.9))
+    }
+
+    /// The quick preview at once, then the full image. The RAW only when asked for (Tab), or for a RAW-only photo
+    /// once you zoom in.
+    private func load(_ p: Photo) async {
+        loading = true
+        defer { loading = false }
+        let wantRAW = model.showRAW && p.raw != nil
+        if let j = p.jpeg {
+            let size = FullImages.pixelSize(j) ?? .zero
+            if !wantRAW, let quick = await Previews.shared.image(j, maxPixels: 2048), size != .zero {
+                shown = LoupeImage(image: quick, fullSize: size, isFull: false, isRAW: false)
+            }
+            if !wantRAW, let full = await FullImages.shared.jpeg(j) {
+                guard !Task.isCancelled else { return }
+                shown = LoupeImage(image: full, fullSize: CGSize(width: full.width, height: full.height), isFull: true, isRAW: false)
+                model.prefetchNeighbours()
+                return
+            }
+        }
+        if let r = p.raw, wantRAW || p.jpeg == nil {
+            if !wantRAW { shown = nil; return }      // RAW only and not asked for: no download
+            if let img = await FullImages.shared.raw(r), !Task.isCancelled {
+                shown = LoupeImage(image: img, fullSize: CGSize(width: img.width, height: img.height), isFull: true, isRAW: true)
+            } else if !Task.isCancelled {
+                model.status = "\(r.lastPathComponent) couldn't be developed by macOS."
+            }
         }
     }
 }
@@ -456,7 +719,7 @@ struct KeyHelp: View {
     var body: some View {
         HStack(spacing: 14) {
             ForEach([("P", "pick"), ("X", "delete both"), ("J", "keep JPEG"), ("R", "keep RAW"), ("U", "clear"),
-                     ("Space", "loupe"), ("A", "Affinity"), ("⌘⌫", "to Trash"), ("⌘Z", "undo")], id: \.0) { k, v in
+                     ("Space", "loupe"), ("Z", "100%"), ("Tab", "RAW"), ("A", "Affinity"), ("⌘⌫", "to Trash"), ("⌘Z", "undo")], id: \.0) { k, v in
                 HStack(spacing: 4) {
                     Text(k).font(.system(size: 10, weight: .semibold, design: .rounded))
                         .padding(.horizontal, 4).padding(.vertical, 1)
@@ -560,7 +823,8 @@ struct ContentView: View {
         case .upArrow: model.move(model.loupe ? -1 : -model.columns)
         case .downArrow: model.move(model.loupe ? 1 : model.columns)
         case .space, .return: model.loupe.toggle()
-        case .escape: model.loupe = false
+        case .escape: if model.actualSize { model.actualSize = false } else { model.loupe = false }
+        case .tab where model.loupe: model.toggleRAW()
         default:
             switch press.characters.lowercased() {
             case "p": model.mark(.pick)
@@ -569,6 +833,7 @@ struct ContentView: View {
             case "r": model.mark(.rawOnly)
             case "u", "0": model.mark(nil)
             case "a", "e": model.openInAffinity()
+            case "z": if model.loupe { model.toggleZoom() } else { model.loupe = true; model.actualSize = true }
             default: return .ignored
             }
         }
