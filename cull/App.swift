@@ -1404,4 +1404,72 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         UserDefaults.standard.register(defaults: ["NSTreatUnknownArgumentsAsOpen": "NO"])
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        if let path = ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT"] { SelfSnapshot.schedule(to: path) }
+    }
+}
+
+/// For development: `FUJI_CULL_SNAPSHOT=/tmp/shot` makes the app draw its own window, toolbar included, into
+/// /tmp/shot-<mode>.png for each toolbar display mode (what the toolbar's right-click menu offers), and describe the
+/// toolbar in /tmp/shot.txt. An app may always draw its own views, so this needs no Screen Recording or
+/// accessibility permission, and no one at the Mac. FUJI_CULL_SNAPSHOT_QUIT=1 quits afterwards.
+@MainActor
+enum SelfSnapshot {
+    static func schedule(to base: String) {
+        let env = ProcessInfo.processInfo.environment
+        let delay = Double(env["FUJI_CULL_SNAPSHOT_DELAY"] ?? "") ?? 4
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            guard let window = NSApp.windows.first(where: { $0.isVisible && $0.toolbar != nil })
+                ?? NSApp.windows.first(where: \.isVisible) else {
+                try? "no window\n".write(toFile: base + ".txt", atomically: true, encoding: .utf8)
+                return
+            }
+            var report = "window: \(Int(window.frame.width))x\(Int(window.frame.height)) title: \(window.title) subtitle: \(window.subtitle)\n"
+            let original = window.toolbar?.displayMode
+            if let tb = window.toolbar {
+                report += "toolbar display mode at launch: \(name(tb.displayMode)), customisable: \(tb.allowsUserCustomization)\n"
+                for item in tb.items {
+                    var badge = "n/a before macOS 26"
+                    if #available(macOS 26, *) { badge = item.badge.map { "\($0)" } ?? "none" }
+                    report += "item \(item.itemIdentifier.rawValue) label=\"\(item.label)\" palette=\"\(item.paletteLabel)\" badge=\(badge)\n"
+                }
+            }
+            let modes: [NSToolbar.DisplayMode] = [.iconAndLabel, .iconOnly, .labelOnly]
+            func shoot(_ i: Int) {
+                guard i < modes.count, let tb = window.toolbar else { finish(); return }
+                tb.displayMode = modes[i]
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    let file = "\(base)-\(name(modes[i])).png"
+                    report += write(window, to: file) ? "wrote \(file)\n" : "could not draw \(file)\n"
+                    shoot(i + 1)
+                }
+            }
+            func finish() {
+                if let original { window.toolbar?.displayMode = original }
+                if window.toolbar == nil { report += write(window, to: base + ".png") ? "wrote \(base).png\n" : "" }
+                try? report.write(toFile: base + ".txt", atomically: true, encoding: .utf8)
+                if env["FUJI_CULL_SNAPSHOT_QUIT"] == "1" { NSApp.terminate(nil) }
+            }
+            shoot(0)
+        }
+    }
+
+    private static func name(_ m: NSToolbar.DisplayMode) -> String {
+        switch m {
+        case .iconAndLabel: return "icon-and-text"
+        case .iconOnly: return "icon-only"
+        case .labelOnly: return "text-only"
+        default: return "default"
+        }
+    }
+
+    /// Draws the window's frame view (title bar and toolbar as well as the content) at the screen's resolution.
+    private static func write(_ window: NSWindow, to path: String) -> Bool {
+        guard let view = window.contentView?.superview ?? window.contentView,
+              let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return false }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        guard let png = rep.representation(using: .png, properties: [:]) else { return false }
+        return (try? png.write(to: URL(fileURLWithPath: path))) != nil
+    }
 }
