@@ -306,7 +306,7 @@ final class Session {
                 plan.blocked.append((p.id, why))
                 continue
             }
-            if let why = p.members.lazy.compactMap({ Session.cloudBlock(cloud($0)) }).first {
+            if let why = p.members.compactMap({ Session.cloudBlock(cloud($0)) }).first {
                 plan.blocked.append((p.id, why))
                 continue
             }
