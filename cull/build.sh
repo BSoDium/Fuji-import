@@ -1,0 +1,40 @@
+#!/bin/bash
+# Fuji Cull, built with the Command Line Tools (no Xcode). Nothing is installed: the app is left in cull/build.
+#   ./build.sh          build cull/build/Fuji Cull.app
+#   ./build.sh test     build and run the core tests (temporary folders only)
+#   ./build.sh fixtures DIR   fill DIR with generated JPEG+RAF pairs to try the app on (never your photos)
+set -euo pipefail
+cd "$(dirname "$0")"
+OUT="$PWD/build"
+TARGET="$(uname -m)-apple-macos14.0"
+mkdir -p "$OUT"
+
+case "${1:-}" in
+test)
+    swiftc -target "$TARGET" Core.swift Tests/main.swift -o "$OUT/cull-tests"
+    exec "$OUT/cull-tests" ;;
+fixtures)
+    exec swift make_fixtures.swift "${2:?folder}" ;;
+esac
+
+APP="$OUT/Fuji Cull.app"
+swiftc -O -target "$TARGET" -parse-as-library Core.swift App.swift -o "$OUT/Fuji Cull"
+rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS"
+mv "$OUT/Fuji Cull" "$APP/Contents/MacOS/"
+cat > "$APP/Contents/Info.plist" <<'INFO'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>local.fuji-cull</string>
+  <key>CFBundleName</key><string>Fuji Cull</string>
+  <key>CFBundleDisplayName</key><string>Fuji Cull</string>
+  <key>CFBundleExecutable</key><string>Fuji Cull</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>0.1</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>NSHighResolutionCapable</key><true/>
+</dict></plist>
+INFO
+codesign --force -s - "$APP" 2>/dev/null || true
+echo "Built $APP"

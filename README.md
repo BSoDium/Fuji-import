@@ -102,6 +102,7 @@ You are warned if a backup can't be written, or hasn't reached Nextcloud after a
 - `upload_status.swift`: reads upload state from the File Provider, compiled at install
 - `app/`: the Fuji Import app (button, permissions, notifications) and its icon, built at install
 - `install.sh`, `uninstall.sh`
+- `cull/`: Fuji Cull, a prototype app to cull JPEG+RAF pairs in the photo folder (not installed; see [cull/README.md](cull/README.md))
 - `tests/run.sh`: failure tests on virtual cards (crash, card removal, name clash, missing drive, two cards, eject, re-insertion, upload errors, settings backup and restore, other makes), then `tests/test_importer.py`. macOS only.
 - `tests/test_importer.py`: what happens after import (deleting, moving and editing in Nextcloud before and after upload, clock shifts, checksum failures, other makes' card layouts), on cards made of plain folders. Runs anywhere: `python3 tests/test_importer.py`
 - `tests/card-check.sh`: read-only check with a real card inserted

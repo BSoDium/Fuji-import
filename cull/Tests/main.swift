@@ -1,0 +1,304 @@
+// Tests for cull/Core.swift. No XCTest (not in the Command Line Tools): build.sh test compiles this with Core.swift.
+// Every test works in its own temporary folder; the real Trash and the real importer state are never used.
+import Foundation
+
+var failures = 0, passed = 0
+
+func check(_ ok: @autoclosure () -> Bool, _ what: String, file: String = #file, line: Int = #line) {
+    if ok() { passed += 1 } else { failures += 1; print("FAIL line \(line): \(what)") }
+}
+
+func test(_ name: String, _ body: () throws -> Void) {
+    let before = failures
+    do { try body() } catch { failures += 1; print("FAIL \(name): threw \(error)") }
+    print(failures == before ? "ok   \(name)" : "FAIL \(name)")
+}
+
+let fm = FileManager.default
+
+func tempDir(_ name: String = "f") -> URL {
+    let u = fm.temporaryDirectory.appendingPathComponent("fuji-cull-tests-\(UUID().uuidString)/\(name)")
+    try! fm.createDirectory(at: u, withIntermediateDirectories: true)
+    return u
+}
+
+@discardableResult
+func touch(_ dir: URL, _ name: String, _ content: String = "x", date: Date? = nil) -> URL {
+    let u = dir.appendingPathComponent(name)
+    try! content.data(using: .utf8)!.write(to: u)
+    if let d = date { try! fm.setAttributes([.modificationDate: d], ofItemAtPath: u.path) }
+    return u
+}
+
+func exists(_ u: URL) -> Bool { fm.fileExists(atPath: u.path) }
+
+/// Moves files into a private folder standing in for the Trash.
+final class FakeTrash: Trasher {
+    let dir = tempDir("Trash")
+    var failOn: Set<String> = []
+    var forgetful = false        // like a provider that deletes for good: nothing to put back
+    func trash(_ url: URL) throws -> URL? {
+        if failOn.contains(url.lastPathComponent) { throw CocoaError(.fileWriteNoPermission) }
+        let to = dir.appendingPathComponent(UUID().uuidString + "-" + url.lastPathComponent)
+        try fm.moveItem(at: url, to: to)
+        return forgetful ? nil : to
+    }
+    func restore(_ trashed: URL, to original: URL) throws { try fm.moveItem(at: trashed, to: original) }
+}
+
+/// An importer home with the given files waiting for upload.
+func importerHome(pending: [String]?, raw: String? = nil) -> URL {
+    let h = tempDir("FujiImport")
+    if let r = raw { touch(h, "pending.json", r) }
+    if let p = pending {
+        let batch: [String: Any] = ["id": "c@1", "card": "c", "files": p, "keys": [:], "sizes": [:]]
+        let data = try! JSONSerialization.data(withJSONObject: [batch])
+        try! data.write(to: h.appendingPathComponent("pending.json"))
+    }
+    return h
+}
+
+func session(_ dir: URL, home: URL? = nil) throws -> Session {
+    let s = Session(folder: dir)
+    try s.reload(importerHome: home ?? importerHome(pending: nil))
+    return s
+}
+
+// MARK: - Pairing
+
+test("pairs JPEG and RAF by name, any case") {
+    let d = tempDir()
+    touch(d, "DSCF0001.JPG"); touch(d, "DSCF0001.RAF")
+    touch(d, "dscf0002.jpg"); touch(d, "DSCF0002.raf")
+    let ps = try scanFolder(d)
+    check(ps.count == 2, "two photos, got \(ps.count)")
+    check(ps.allSatisfy(\.hasPair), "both paired")
+}
+
+test("lone halves, other files with the same name, non-photos, hidden files and folders") {
+    let d = tempDir()
+    touch(d, "DSCF0003.JPG"); touch(d, "DSCF0004.RAF")
+    touch(d, "DSCF0005.JPG"); touch(d, "DSCF0005.RAF"); touch(d, "DSCF0005.afphoto"); touch(d, "DSCF0005.xmp")
+    touch(d, "DSCF0006.MOV"); touch(d, "notes.txt"); touch(d, ".DS_Store"); touch(d, "._DSCF0005.JPG")
+    try fm.createDirectory(at: d.appendingPathComponent("DSCF0007.JPG"), withIntermediateDirectories: true)
+    let ps = try scanFolder(d)
+    check(ps.map(\.stem).sorted() == ["DSCF0003", "DSCF0004", "DSCF0005"], "photos: \(ps.map(\.stem))")
+    let p3 = ps.first { $0.stem == "DSCF0003" }!, p4 = ps.first { $0.stem == "DSCF0004" }!
+    let p5 = ps.first { $0.stem == "DSCF0005" }!
+    check(p3.jpeg != nil && p3.raw == nil, "JPEG only")
+    check(p4.raw != nil && p4.jpeg == nil, "RAW only")
+    check(Set(p5.others.map(\.lastPathComponent)) == ["DSCF0005.afphoto", "DSCF0005.xmp"], "others kept aside")
+    check(p5.members.count == 2, "members are just the pair")
+}
+
+test("the importer's name-clash suffix pairs when both halves got the same one") {
+    let d = tempDir()
+    touch(d, "DSCF0001_20261204-180800.JPG"); touch(d, "DSCF0001_20261204-180800.RAF"); touch(d, "DSCF0001.JPG")
+    let ps = try scanFolder(d)
+    check(ps.count == 2, "two photos")
+    check(ps.first { $0.stem == "DSCF0001_20261204-180800" }?.hasPair == true, "suffixed pair")
+}
+
+test("previews come from the JPEG, never the RAW") {
+    let d = tempDir()
+    touch(d, "A.JPG"); touch(d, "A.RAF"); touch(d, "B.RAF")
+    let ps = try scanFolder(d)
+    check(ps.first { $0.stem == "A" }?.previewURL?.pathExtension == "JPG", "pair previews the JPEG")
+    check(ps.first { $0.stem == "B" }?.previewURL == nil, "RAW-only has no preview")
+}
+
+test("listing never reads a file (RAF made unreadable)") {
+    let d = tempDir()
+    touch(d, "A.JPG"); let raf = touch(d, "A.RAF")
+    try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: raf.path)
+    defer { try? fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: raf.path) }
+    let s = try session(d)
+    check(s.photos.first?.hasPair == true, "still paired")
+    s.setMark(.reject, for: "a")
+    check(s.plan().fileCount == 2, "plan made without reading")
+}
+
+test("sorted by time, then name") {
+    let d = tempDir()
+    let t = Date(timeIntervalSince1970: 1_800_000_000)
+    touch(d, "B.JPG", date: t); touch(d, "A.JPG", date: t.addingTimeInterval(5)); touch(d, "C.JPG", date: t)
+    check(try scanFolder(d).map(\.stem) == ["B", "C", "A"], "order")
+}
+
+// MARK: - Marks
+
+test("keep-one-half needs both halves; pick and delete work on any photo") {
+    let d = tempDir()
+    touch(d, "A.JPG"); touch(d, "A.RAF"); touch(d, "B.JPG"); touch(d, "C.RAF")
+    let s = try session(d)
+    check(s.setMark(.jpegOnly, for: "a"), "pair: JPEG only")
+    check(!s.setMark(.jpegOnly, for: "b"), "lone JPEG: refused")
+    check(!s.setMark(.rawOnly, for: "c"), "lone RAW: refused")
+    check(s.marks["b"] == nil && s.marks["c"] == nil, "nothing set")
+    check(s.setMark(.reject, for: "b") && s.setMark(.pick, for: "c"), "delete / pick")
+    check(!s.setMark(.pick, for: "zzz"), "unknown photo")
+}
+
+test("undo a mark") {
+    let d = tempDir()
+    touch(d, "A.JPG"); touch(d, "A.RAF")
+    let s = try session(d)
+    s.setMark(.pick, for: "a"); s.setMark(.reject, for: "a")
+    s.undo(trasher: FakeTrash())
+    check(s.marks["a"] == .pick, "back to pick")
+    s.undo(trasher: FakeTrash())
+    check(s.marks["a"] == nil, "back to none")
+    check(!s.canUndo, "stack empty")
+}
+
+// MARK: - Plan and apply
+
+test("plan: delete both, keep JPEG, keep RAW, pick; other files never included") {
+    let d = tempDir()
+    for n in ["A", "B", "C", "D"] { touch(d, "\(n).JPG"); touch(d, "\(n).RAF") }
+    touch(d, "A.afphoto")
+    let s = try session(d)
+    s.setMark(.reject, for: "a"); s.setMark(.jpegOnly, for: "b"); s.setMark(.rawOnly, for: "c"); s.setMark(.pick, for: "d")
+    let files = Dictionary(uniqueKeysWithValues: s.plan().items.map { ($0.photoID, $0.files.map(\.lastPathComponent).sorted()) })
+    check(files["a"] == ["A.JPG", "A.RAF"], "delete both: \(files["a"] ?? [])")
+    check(files["b"] == ["B.RAF"], "keep JPEG: \(files["b"] ?? [])")
+    check(files["c"] == ["C.JPG"], "keep RAW: \(files["c"] ?? [])")
+    check(files["d"] == nil, "pick moves nothing")
+    check(!s.plan().items.flatMap(\.files).contains { $0.pathExtension == "afphoto" }, "afphoto never planned")
+}
+
+test("apply moves only planned files, clears their marks, and undo puts them back") {
+    let d = tempDir()
+    for n in ["A", "B", "C"] { touch(d, "\(n).JPG", n); touch(d, "\(n).RAF", n + "raw") }
+    let aff = touch(d, "A.afphoto")
+    let s = try session(d), trash = FakeTrash()
+    s.setMark(.reject, for: "a"); s.setMark(.jpegOnly, for: "b"); s.setMark(.pick, for: "c")
+    let r = s.apply(s.plan(), trasher: trash)
+    check(r.moved.count == 3 && r.failed.isEmpty, "moved 3")
+    check(!exists(d.appendingPathComponent("A.JPG")) && !exists(d.appendingPathComponent("A.RAF")), "A gone")
+    check(exists(aff), "afphoto stays")
+    check(exists(d.appendingPathComponent("B.JPG")) && !exists(d.appendingPathComponent("B.RAF")), "B: JPEG kept")
+    check(s.photo("a") == nil, "A no longer listed")
+    check(s.photo("b")?.raw == nil && s.photo("b")?.jpeg != nil, "B listed as JPEG only")
+    check(s.marks["a"] == nil && s.marks["b"] == nil && s.marks["c"] == .pick, "marks: \(s.marks)")
+    let msg = s.undo(trasher: trash)
+    check(msg?.hasPrefix("Put back 3 files") == true, "message: \(msg ?? "nil")")
+    for n in ["A.JPG", "A.RAF", "B.JPG", "B.RAF"] { check(exists(d.appendingPathComponent(n)), "\(n) back") }
+    check((try? String(contentsOf: d.appendingPathComponent("B.RAF"), encoding: .utf8)) == "Braw", "same content")
+    check(s.marks["a"] == .reject && s.marks["b"] == .jpegOnly, "marks back")
+    check(s.photo("b")?.hasPair == true, "pair back")
+}
+
+test("a failure leaves that file and its mark; the rest is moved") {
+    let d = tempDir()
+    touch(d, "A.JPG"); touch(d, "A.RAF"); touch(d, "B.JPG"); touch(d, "B.RAF")
+    let s = try session(d), trash = FakeTrash()
+    trash.failOn = ["A.RAF"]
+    s.setMark(.reject, for: "a"); s.setMark(.reject, for: "b")
+    let r = s.apply(s.plan(), trasher: trash)
+    check(r.failed.map(\.url.lastPathComponent) == ["A.RAF"], "A.RAF failed")
+    check(exists(d.appendingPathComponent("A.RAF")), "A.RAF still there")
+    check(s.marks["a"] == .reject, "A still marked")
+    check(s.photo("a")?.raw != nil && s.photo("a")?.jpeg == nil, "A listed as RAW only")
+    check(s.photo("b") == nil, "B gone")
+}
+
+test("restoring never overwrites a file that took the name") {
+    let d = tempDir()
+    touch(d, "A.JPG", "old"); touch(d, "A.RAF")
+    let s = try session(d), trash = FakeTrash()
+    s.setMark(.rawOnly, for: "a")
+    _ = s.apply(s.plan(), trasher: trash)
+    touch(d, "A.JPG", "new")
+    let msg = s.undo(trasher: trash) ?? ""
+    check(msg.contains("Not restored: A.JPG"), "reported: \(msg)")
+    check((try? String(contentsOf: d.appendingPathComponent("A.JPG"), encoding: .utf8)) == "new", "new file kept")
+}
+
+test("a provider that deletes for good: reported on undo, nothing invented") {
+    let d = tempDir()
+    touch(d, "A.JPG"); touch(d, "A.RAF")
+    let s = try session(d), trash = FakeTrash()
+    trash.forgetful = true
+    s.setMark(.jpegOnly, for: "a")
+    _ = s.apply(s.plan(), trasher: trash)
+    let msg = s.undo(trasher: trash) ?? ""
+    check(msg.contains("0 of 1"), "message: \(msg)")
+    check(s.photo("a")?.raw == nil, "listing matches the folder")
+}
+
+test("a file removed by someone else since listing is skipped, not an error elsewhere") {
+    let d = tempDir()
+    touch(d, "A.JPG"); let raf = touch(d, "A.RAF")
+    let s = try session(d)
+    s.setMark(.reject, for: "a")
+    try fm.removeItem(at: raf)
+    let r = s.apply(s.plan(), trasher: FakeTrash())
+    check(r.failed.count == 1 && r.moved.count == 1, "one moved, one missing")
+}
+
+// MARK: - The importer's waiting uploads
+
+test("a photo with any file still uploading is left whole") {
+    let d = tempDir()
+    touch(d, "A.JPG"); touch(d, "A.RAF"); touch(d, "B.JPG"); touch(d, "B.RAF")
+    let home = importerHome(pending: [d.appendingPathComponent("A.RAF").path])
+    let s = try session(d, home: home)
+    s.setMark(.reject, for: "a"); s.setMark(.rawOnly, for: "a")   // RAW only: would move the JPEG, which uploaded
+    s.setMark(.reject, for: "b")
+    let p = s.plan()
+    check(p.items.map(\.photoID) == ["b"], "only B planned")
+    check(p.blocked.map(\.photoID) == ["a"], "A blocked")
+    check(s.isUploading(s.photo("a")!), "A shown as uploading")
+}
+
+test("matched by name, so a different path to the same folder still blocks") {
+    let d = tempDir()
+    touch(d, "A.JPG"); touch(d, "A.RAF")
+    let s = try session(d, home: importerHome(pending: ["/Users/x/Library/CloudStorage/Elsewhere/a.jpg"]))
+    s.setMark(.reject, for: "a")
+    check(s.plan().items.isEmpty && s.plan().blocked.count == 1, "blocked")
+}
+
+test("unreadable or unexpected pending.json blocks everything") {
+    for raw in ["{not json", "{\"files\": []}", "[{\"nofiles\": 1}]"] {
+        let d = tempDir()
+        touch(d, "A.JPG"); touch(d, "A.RAF")
+        let s = try session(d, home: importerHome(pending: nil, raw: raw))
+        s.setMark(.reject, for: "a")
+        check(s.plan().items.isEmpty && s.plan().blocked.count == 1, "blocked for \(raw)")
+    }
+}
+
+test("no pending.json (nothing waiting, or importer not installed) blocks nothing") {
+    let d = tempDir()
+    touch(d, "A.JPG"); touch(d, "A.RAF")
+    let s = try session(d, home: importerHome(pending: nil))
+    s.setMark(.reject, for: "a")
+    check(s.plan().items.count == 1, "planned")
+}
+
+test("reads the importer's destination") {
+    let h = tempDir("FujiImport")
+    touch(h, "config.json", "{\"destination\": \"~/Pictures/X-T4\"}")
+    check(ImporterState.destination(home: h)?.path.hasSuffix("/Pictures/X-T4") == true, "destination expanded")
+    check(ImporterState.destination(home: tempDir()) == nil, "none without config")
+}
+
+// MARK: - Persistence
+
+test("marks are kept per folder, and dropped when their photo is gone or no longer a pair") {
+    let d = tempDir()
+    touch(d, "A.JPG"); touch(d, "A.RAF"); touch(d, "B.JPG"); touch(d, "B.RAF")
+    let store = MarkStore(url: tempDir("store").appendingPathComponent("marks.json"))
+    try store.save(["a": .pick, "b": .jpegOnly, "gone": .reject], for: d)
+    try store.save(["x": .reject], for: tempDir("other"))
+    check(store.load(for: d) == ["a": .pick, "b": .jpegOnly, "gone": .reject], "round trip")
+    try fm.removeItem(at: d.appendingPathComponent("B.RAF"))
+    let s = Session(folder: d, marks: store.load(for: d))
+    try s.reload(importerHome: importerHome(pending: nil))
+    check(s.marks == ["a": .pick], "only valid marks: \(s.marks)")
+}
+
+print("\n\(passed) checks passed, \(failures) failed")
+exit(failures == 0 ? 0 : 1)

@@ -1,0 +1,57 @@
+# Fuji Cull (prototype)
+
+A small Mac app to go through the photo folder Fuji Import fills, decide what to keep, and move the rest to the Trash. It shows each JPEG+RAF pair as one photo and lets you keep both halves, only the JPEG, only the RAW, or neither.
+
+Status: **prototype, not installed by `install.sh`.** Built and tested on generated photos only, never on a real library.
+
+## Try it
+
+```bash
+cd cull
+./build.sh test                          # core tests, in temporary folders
+./build.sh fixtures /tmp/cull-try        # made-up JPEG+RAF pairs, never your photos
+./build.sh                               # builds cull/build/Fuji Cull.app
+"build/Fuji Cull.app/Contents/MacOS/Fuji Cull" /tmp/cull-try   # opens that folder without remembering it
+```
+
+Opened normally (Finder, `open`), it starts on the folder Fuji Import imports into (from its `config.json`), or the last folder you chose. Requires macOS 14 and the Command Line Tools.
+
+## Keys
+
+| Key | Does |
+|---|---|
+| ← → ↑ ↓ | Move (↑ ↓ move a row in the grid) |
+| Space or Return | Grid ↔ large view |
+| P | Pick (moves nothing; a filter for later) |
+| X | Delete both JPEG and RAW |
+| J | Keep the JPEG only (removes the RAF) |
+| R | Keep the RAW only (removes the JPEG) |
+| U | Clear the mark (pressing the same key again also clears it) |
+| A | Open in Affinity (the RAF, or the JPEG if there's no RAF) |
+| ⌘⌫ | Move everything marked to the Trash, after a summary |
+| ⌘Z | Undo the last mark, or put back the files of the last ⌘⌫ |
+| ⌘R / ⇧⌘R | Reload the folder / Show in Finder |
+
+Marking moves to the next photo. Nothing leaves the folder until ⌘⌫, and marks are kept between launches (`~/Library/Application Support/FujiCull/marks.json`), so a cull can be spread over several sittings. The filter at the top shows All, Unmarked, Picks or To remove.
+
+## Design
+
+**A photo** is the camera's JPEG (or HEIF) and RAW with the same name, in one folder (the import folder is flat). Names match regardless of case. Any other file with that name, such as `DSCF1234.afphoto` or an edited TIFF, is shown with a paperclip and is **never moved**, whatever the mark. Videos and other files are not shown and never touched.
+
+**Previews come from the JPEG only.** Listing the folder reads names, sizes and dates, never contents (a test makes the RAF unreadable to prove it). With Nextcloud's "online only" files, opening a JPEG downloads it (about 10 MB on the X-T4); a RAF (25–50 MB) is downloaded only when you open it in Affinity. A RAW-only photo has a placeholder instead of a preview.
+
+**Keeping one half** (J, R) is offered only for a pair. Delete both (X) works on a lone half too.
+
+**Moving to the Trash.** ⌘⌫ shows how many photos lose both halves, how many lose their RAF, and how many their JPEG, then uses the macOS Trash (`FileManager.trashItem`). ⌘Z puts the files back where they were; it never overwrites a file that has taken the name since, and says which files it couldn't restore. The Finder's Put Back works too. If a file fails to move, its photo keeps its mark and the rest goes ahead.
+
+**Never at odds with "safe to format".** The importer only calls a card safe once every photo on it was seen uploaded. A file deleted before that makes it say "Please check before formatting", and the card copy may then be the only one. So Fuji Cull reads the importer's `pending.json` just before moving anything, and leaves whole any photo with a file still waiting for its upload (shown with a cloud icon). Files are matched by name, so a different path to the same folder can only block more, never less. If `pending.json` exists but can't be read, nothing is moved. Once a photo has uploaded, deleting it is fine: the importer remembers every imported file and never copies it again from the card, and putting it back from the Trash just uploads it again.
+
+Fuji Cull never writes to the photo folder except by moving files to and from the Trash: no sidecars, tags or ratings, so nothing new is uploaded.
+
+## Not tested, or guesses
+
+- **Trash inside Nextcloud's folder.** How Nextcloud's File Provider handles `trashItem` (Mac Trash, then server delete and server trash bin) and Put Back (upload again) is assumed, not tried. If the provider deletes for good, Undo says the files couldn't be restored; it doesn't pretend.
+- **Affinity.** Found as an app that opens the file and has "Affinity" in its name (the 2025 all-in-one app or Affinity Photo). The bundle ids used as a fallback are guesses. Not tried with real RAFs.
+- **Name-clash pairs.** When the importer renamed a file because the camera counter reset, the JPEG and RAF get a suffix from their own file times. Normally the same second, so they still pair; if they differ by a second they show as two lone halves.
+- **Large folders.** Previews are loaded lazily and cached; not measured on thousands of photos.
+- **Picks** stay in the app. They're not written as Finder tags or XMP, which would change the files on Nextcloud.

@@ -1,0 +1,331 @@
+// Fuji Cull core: pairing, marks, the Trash plan, undo. Foundation only (no AppKit), so it is tested on its own.
+//
+// Safety rules this file enforces (see cull/README.md):
+//   - A photo is the camera JPEG (or HEIF) and the RAW with the same name. Any other file with that name (an
+//     .afphoto, an edited TIFF, an .xmp) is shown as "also here" and is never moved.
+//   - Only the JPEG is ever read, for previews. RAW files are listed, never opened, so Nextcloud doesn't download
+//     them.
+//   - Files still waiting for their upload (in the importer's pending.json) are never moved: removing one would make
+//     the importer say "please check before formatting". If pending.json can't be read, nothing is moved.
+//   - Moving goes through a Trasher (the macOS Trash in the app) and can be undone. Restoring never overwrites.
+import Foundation
+
+enum FileKinds {
+    /// The half that previews are made from.
+    static let preview: Set<String> = ["jpg", "jpeg", "hif", "heif", "heic"]
+    /// Keep in step with DEFAULT_EXTENSIONS in fuji_import.py (its RAW formats).
+    static let raw: Set<String> = ["raf", "dng", "cr2", "cr3", "crw", "nef", "nrw", "arw", "srf", "sr2", "orf", "ori",
+                                   "rw2", "pef", "srw", "x3f", "3fr", "fff", "iiq", "rwl", "erf", "mrw", "kdc", "dcr",
+                                   "gpr"]
+}
+
+struct Photo: Identifiable, Equatable {
+    let id: String          // the name without extension, lowercased
+    let stem: String        // as on disk
+    var jpeg: URL?
+    var raw: URL?
+    var others: [URL] = []  // same name, other types: shown, never moved
+    var date: Date
+
+    var hasPair: Bool { jpeg != nil && raw != nil }
+    /// Previews come from the JPEG only. A RAW-only photo has no preview rather than a downloaded RAW.
+    var previewURL: URL? { jpeg }
+    var members: [URL] { [jpeg, raw].compactMap { $0 } }
+}
+
+enum Mark: String, Codable, CaseIterable {
+    case pick, reject, jpegOnly, rawOnly
+
+    var label: String {
+        switch self {
+        case .pick: return "Pick"
+        case .reject: return "Delete both"
+        case .jpegOnly: return "Keep JPEG only"
+        case .rawOnly: return "Keep RAW only"
+        }
+    }
+    var removes: Bool { self != .pick }
+}
+
+/// Lists a folder without reading any file's contents (names, sizes and dates only).
+func scanFolder(_ folder: URL, fileManager fm: FileManager = .default) throws -> [Photo] {
+    let keys: [URLResourceKey] = [.isRegularFileKey, .contentModificationDateKey]
+    let urls = try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys,
+                                          options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants])
+    var byID: [String: Photo] = [:]
+    for url in urls.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+        let name = url.lastPathComponent
+        if name.hasPrefix(".") { continue }      // ._ AppleDouble files, .DS_Store
+        let v = try? url.resourceValues(forKeys: Set(keys))
+        guard v?.isRegularFile == true else { continue }
+        let ext = url.pathExtension.lowercased()
+        let stem = url.deletingPathExtension().lastPathComponent
+        let id = stem.lowercased()
+        let date = v?.contentModificationDate ?? .distantPast
+        var p = byID[id] ?? Photo(id: id, stem: stem, jpeg: nil, raw: nil, date: date)
+        if FileKinds.preview.contains(ext) && p.jpeg == nil {
+            p.jpeg = url
+        } else if FileKinds.raw.contains(ext) && p.raw == nil {
+            p.raw = url
+        } else {
+            p.others.append(url)
+        }
+        p.date = min(p.date, date)
+        byID[id] = p
+    }
+    // Only photos: names with neither a JPEG nor a RAW (videos, documents) are left out entirely.
+    return byID.values.filter { $0.jpeg != nil || $0.raw != nil }
+        .sorted { ($0.date, $0.stem) < ($1.date, $1.stem) }
+}
+
+// MARK: - The importer's state
+
+enum Uploading {
+    case files(Set<String>)  // lowercased file names waiting for their upload
+    case unknown(String)     // pending.json unreadable: treat every file as waiting
+
+    func blocks(_ url: URL) -> Bool {
+        switch self {
+        case .files(let names): return names.contains(url.lastPathComponent.lowercased())
+        case .unknown: return true
+        }
+    }
+}
+
+enum ImporterState {
+    static var home: URL {
+        if let h = ProcessInfo.processInfo.environment["FUJI_IMPORT_HOME"] { return URL(fileURLWithPath: h) }
+        return FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/FujiImport")
+    }
+
+    /// Files the importer put in the destination and hasn't seen uploaded yet. Matched by name, not path, so a
+    /// symlink or renamed folder can only make more files count as waiting, never fewer.
+    static func uploading(home: URL = home) -> Uploading {
+        let url = home.appendingPathComponent("pending.json")
+        guard FileManager.default.fileExists(atPath: url.path) else { return .files([]) }
+        do {
+            let data = try Data(contentsOf: url)
+            guard let batches = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+                return .unknown("pending.json has an unexpected format")
+            }
+            var names = Set<String>()
+            for b in batches {
+                guard let files = b["files"] as? [String] else { return .unknown("pending.json has an unexpected format") }
+                for f in files { names.insert((f as NSString).lastPathComponent.lowercased()) }
+            }
+            return .files(names)
+        } catch {
+            return .unknown("pending.json can't be read: \(error.localizedDescription)")
+        }
+    }
+
+    /// The importer's destination folder, if it is installed.
+    static func destination(home: URL = home) -> URL? {
+        guard let data = try? Data(contentsOf: home.appendingPathComponent("config.json")),
+              let cfg = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let dest = cfg["destination"] as? String else { return nil }
+        return URL(fileURLWithPath: (dest as NSString).expandingTildeInPath)
+    }
+}
+
+// MARK: - Moving to the Trash
+
+protocol Trasher {
+    /// Moves the file away; returns where it went, if it can be put back.
+    func trash(_ url: URL) throws -> URL?
+    /// Puts it back. Must fail rather than overwrite a file at `original`.
+    func restore(_ trashed: URL, to original: URL) throws
+}
+
+struct PlanItem: Equatable {
+    let photoID: String
+    let mark: Mark
+    let files: [URL]
+}
+
+struct Plan: Equatable {
+    var items: [PlanItem] = []
+    var blocked: [(photoID: String, reason: String)] = []
+    var fileCount: Int { items.reduce(0) { $0 + $1.files.count } }
+
+    static func == (a: Plan, b: Plan) -> Bool {
+        a.items == b.items && a.blocked.map { "\($0.photoID)|\($0.reason)" } == b.blocked.map { "\($0.photoID)|\($0.reason)" }
+    }
+}
+
+struct Trashed: Equatable {
+    let original: URL
+    let inTrash: URL?
+}
+
+struct ApplyResult {
+    var moved: [Trashed] = []
+    var failed: [(url: URL, error: String)] = []
+}
+
+// MARK: - The culling session
+
+final class Session {
+    private(set) var folder: URL
+    private(set) var photos: [Photo] = []
+    private(set) var marks: [String: Mark] = [:]
+    private(set) var uploading: Uploading = .files([])
+    private var undoStack: [Step] = []
+    private var importerHome = ImporterState.home
+
+    private enum Step {
+        case mark(id: String, old: Mark?)
+        case trash(moved: [Trashed], photos: [Photo], marks: [String: Mark])
+    }
+
+    init(folder: URL, marks: [String: Mark] = [:]) {
+        self.folder = folder
+        self.marks = marks
+    }
+
+    var canUndo: Bool { !undoStack.isEmpty }
+
+    /// Re-lists the folder and the importer's waiting files. Marks of photos that are gone are dropped.
+    func reload(fileManager: FileManager = .default, importerHome home: URL? = nil) throws {
+        if let h = home { importerHome = h }
+        photos = try scanFolder(folder, fileManager: fileManager)
+        uploading = ImporterState.uploading(home: importerHome)
+        let byID = Dictionary(photos.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        marks = marks.filter { id, mark in byID[id].map { Session.valid(mark, for: $0) } ?? false }
+    }
+
+    func photo(_ id: String) -> Photo? { photos.first { $0.id == id } }
+
+    static func valid(_ mark: Mark, for p: Photo) -> Bool {
+        switch mark {
+        case .pick, .reject: return true
+        case .jpegOnly, .rawOnly: return p.hasPair     // keeping one half needs both halves
+        }
+    }
+
+    /// Sets or clears a mark. Returns false (and changes nothing) if the mark doesn't apply to this photo.
+    @discardableResult
+    func setMark(_ mark: Mark?, for id: String) -> Bool {
+        guard let p = photo(id) else { return false }
+        if let m = mark, !Session.valid(m, for: p) { return false }
+        let old = marks[id]
+        if old == mark { return true }
+        marks[id] = mark
+        undoStack.append(.mark(id: id, old: old))
+        return true
+    }
+
+    func isUploading(_ p: Photo) -> Bool { p.members.contains { uploading.blocks($0) } }
+
+    /// What applying the marks would move. A photo with any file still waiting for upload is left whole.
+    func plan() -> Plan {
+        var plan = Plan()
+        for p in photos {
+            guard let m = marks[p.id], m.removes else { continue }
+            let files: [URL]
+            switch m {
+            case .reject: files = p.members
+            case .jpegOnly: files = p.raw.map { [$0] } ?? []
+            case .rawOnly: files = p.jpeg.map { [$0] } ?? []
+            case .pick: files = []
+            }
+            if files.isEmpty { continue }
+            if p.members.contains(where: { uploading.blocks($0) }) {
+                let why: String
+                if case .unknown(let reason) = uploading { why = reason } else { why = "still uploading to Nextcloud" }
+                plan.blocked.append((p.id, why))
+                continue
+            }
+            plan.items.append(PlanItem(photoID: p.id, mark: m, files: files))
+        }
+        return plan
+    }
+
+    /// Moves the planned files. A file that fails stays, with its photo still marked. One undo step for the lot.
+    func apply(_ plan: Plan, trasher: Trasher, fileManager fm: FileManager = .default) -> ApplyResult {
+        var result = ApplyResult()
+        let photosBefore = photos, marksBefore = marks
+        for item in plan.items {
+            var allMoved = true
+            for url in item.files {
+                guard fm.fileExists(atPath: url.path) else {
+                    result.failed.append((url, "no longer in the folder")); allMoved = false; continue
+                }
+                do {
+                    let to = try trasher.trash(url)
+                    result.moved.append(Trashed(original: url, inTrash: to))
+                    remove(url, from: item.photoID)
+                } catch {
+                    result.failed.append((url, error.localizedDescription)); allMoved = false
+                }
+            }
+            if allMoved { marks[item.photoID] = nil }
+        }
+        photos.removeAll { $0.jpeg == nil && $0.raw == nil }
+        if !result.moved.isEmpty {
+            undoStack.append(.trash(moved: result.moved, photos: photosBefore, marks: marksBefore))
+        }
+        return result
+    }
+
+    private func remove(_ url: URL, from id: String) {
+        guard let i = photos.firstIndex(where: { $0.id == id }) else { return }
+        if photos[i].jpeg == url { photos[i].jpeg = nil }
+        if photos[i].raw == url { photos[i].raw = nil }
+    }
+
+    /// Undoes the last mark, or puts back the files of the last apply. Returns what happened, for the status line.
+    /// Files that can't be put back (a file now has that name, or the Trash was emptied) are reported, not forced.
+    @discardableResult
+    func undo(trasher: Trasher) -> String? {
+        guard let step = undoStack.popLast() else { return nil }
+        switch step {
+        case let .mark(id, old):
+            marks[id] = old
+            return "Undid mark on \(photo(id)?.stem ?? id)"
+        case let .trash(moved, photosBefore, marksBefore):
+            var failed: [String] = []
+            for t in moved {
+                guard let from = t.inTrash else { failed.append(t.original.lastPathComponent); continue }
+                do { try trasher.restore(from, to: t.original) } catch { failed.append(t.original.lastPathComponent) }
+            }
+            photos = photosBefore
+            marks = marksBefore
+            if failed.isEmpty { return "Put back \(moved.count) file\(moved.count == 1 ? "" : "s") from the Trash" }
+            // What really is in the folder now wins over the snapshot.
+            try? reload()
+            return "Put back \(moved.count - failed.count) of \(moved.count) files. Not restored: "
+                + failed.prefix(5).joined(separator: ", ") + (failed.count > 5 ? "…" : "")
+        }
+    }
+}
+
+// MARK: - Marks kept between launches
+
+struct MarkStore {
+    let url: URL
+
+    static var standard: MarkStore {
+        let env = ProcessInfo.processInfo.environment["FUJI_CULL_HOME"].map { URL(fileURLWithPath: $0) }
+        let dir = env ?? FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/FujiCull")
+        return MarkStore(url: dir.appendingPathComponent("marks.json"))
+    }
+
+    private func all() -> [String: [String: Mark]] {
+        guard let data = try? Data(contentsOf: url) else { return [:] }
+        return (try? JSONDecoder().decode([String: [String: Mark]].self, from: data)) ?? [:]
+    }
+
+    func load(for folder: URL) -> [String: Mark] { all()[folder.standardizedFileURL.path] ?? [:] }
+
+    func save(_ marks: [String: Mark], for folder: URL) throws {
+        var a = all()
+        a[folder.standardizedFileURL.path] = marks.isEmpty ? nil : marks
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try enc.encode(a).write(to: url, options: .atomic)
+    }
+}
