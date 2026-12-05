@@ -19,20 +19,19 @@ jobs:
   importer-linux:
     name: Importer unit tests (Linux, Python 3.9)
     runs-on: ubuntu-latest
+    # Python 3.9 is macOS's /usr/bin/python3, which the LaunchAgent runs. setup-python has no 3.9 for current Ubuntu.
+    container: python:3.9-slim
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.9"   # macOS's /usr/bin/python3, which the LaunchAgent runs
-      - run: python3 tests/test_importer.py -v
+      - uses: actions/checkout@v5
+      - run: python3 --version && python3 tests/test_importer.py -v
 
   importer-macos:
     name: Importer scenarios on virtual FAT cards (macOS)
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Tool versions
         run: sw_vers; /usr/bin/python3 --version; swiftc --version
       - name: Build the Swift helpers as install.sh does (nothing is installed)
@@ -48,7 +47,7 @@ jobs:
     runs-on: macos-26   # the app uses macOS 26 APIs (Liquid Glass), so it needs the macOS 26 SDK
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Is Fuji Cull in this commit?
         id: cull
         run: '[ -f cull/build.sh ] && echo present=true >> "$GITHUB_OUTPUT" || echo "No cull/ here: skipped."'
@@ -61,3 +60,20 @@ jobs:
       - name: Build the app (left in cull/build, not installed)
         if: steps.cull.outputs.present == 'true'
         run: cull/build.sh
+
+  diag-detach:   # TEMPORARY: why scenario 2 can't pull the virtual card on hosted runners
+    runs-on: macos-latest
+    steps:
+      - run: |
+          set -x
+          T=$RUNNER_TEMP/d; mkdir -p $T/m
+          hdiutil create -quiet -size 400m -fs MS-DOS -layout MBRSPUD -volname CARD -ov $T/c.dmg
+          hdiutil attach -nobrowse -mountpoint $T/m $T/c.dmg
+          head -c 200000000 /dev/urandom > $T/m/big
+          python3 -c 'import time,sys; f=open(sys.argv[1],"rb"); [ (f.read(1<<20), time.sleep(0.05)) for _ in range(190)]; print("reader done")' $T/m/big & P=$!
+          sleep 2
+          time hdiutil detach -force "$T/m"; echo "detach rc=$?"
+          mount | grep "$T" || echo "unmounted"
+          wait $P; echo "reader rc=$?"
+          time diskutil unmount force "$T/m"; echo "diskutil rc=$?"
+          hdiutil info
