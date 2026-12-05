@@ -452,3 +452,72 @@ enum FocusPoint {
         }
     }
 }
+
+// MARK: - Cloud sync state
+
+enum CloudState: Equatable {
+    case uploaded, uploading, waiting, local, missing
+    case error(String)
+
+    var isPending: Bool { self == .uploading || self == .waiting }
+    var isError: Bool { if case .error = self { return true } else { return false } }
+}
+
+/// What the folder's files add up to, for the line under the window title.
+struct SyncSummary: Equatable {
+    var total = 0, uploaded = 0, pending = 0, errors = 0, local = 0
+    var firstError: String?
+
+    init(_ states: [CloudState] = []) {
+        for s in states {
+            switch s {
+            case .uploaded: uploaded += 1
+            case .uploading, .waiting: pending += 1
+            case .local: local += 1
+            case .missing: continue
+            case .error(let m): errors += 1; if firstError == nil { firstError = m }
+            }
+            total += 1
+        }
+    }
+
+    var text: String {
+        if total == 0 { return "No photos" }
+        if local == total { return "Not in a Nextcloud folder" }
+        if errors > 0 { return "Nextcloud: \(errors) upload error\(errors == 1 ? "" : "s")" }
+        if pending > 0 { return "Nextcloud: uploading \(pending) of \(total) files" }
+        return "Nextcloud: all \(total) files uploaded"
+    }
+
+    /// The photo's worst state: an error, then a pending upload, else its files' common state.
+    static func worst(_ states: [CloudState]) -> CloudState? {
+        if let e = states.first(where: \.isError) { return e }
+        if let p = states.first(where: \.isPending) { return p }
+        return states.first
+    }
+}
+
+// MARK: - Shooting details
+
+enum ExifFormat {
+    static func shutter(_ seconds: Double) -> String {
+        guard seconds > 0 else { return "—" }
+        if seconds >= 1 { return seconds == seconds.rounded() ? "\(Int(seconds)) s" : String(format: "%.1f s", seconds) }
+        return "1/\(Int((1 / seconds).rounded())) s"
+    }
+    static func aperture(_ f: Double) -> String {
+        f == f.rounded() ? "ƒ/\(Int(f))" : String(format: "ƒ/%.1f", f)
+    }
+    static func focal(_ mm: Double, equivalent: Double?) -> String {
+        let base = mm == mm.rounded() ? "\(Int(mm)) mm" : String(format: "%.1f mm", mm)
+        guard let e = equivalent, e > 0, abs(e - mm) >= 1 else { return base }
+        return "\(base) (\(Int(e.rounded())) mm equiv.)"
+    }
+    static func bias(_ ev: Double) -> String {
+        if abs(ev) < 0.01 { return "0 EV" }
+        return String(format: "%@%.1f EV", ev > 0 ? "+" : "−", abs(ev)).replacingOccurrences(of: ".0 EV", with: " EV")
+    }
+    static func bytes(_ n: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: n, countStyle: .file)
+    }
+}

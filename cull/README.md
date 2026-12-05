@@ -33,6 +33,7 @@ Opened normally (Finder, `open`), it starts on the folder Fuji Import imports in
 | A | Open in Affinity (the RAF, or the JPEG if there's no RAF) |
 | ⌘⌫ | Move everything marked to the Trash, after a summary |
 | ⌘Z | Undo the last mark, or put back the files of the last ⌘⌫ |
+| I or ⌘I | Details panel: exposure, lens, focal length, ISO, date, focus point, and each file's size and Nextcloud state |
 | ⌘R / ⇧⌘R | Reload the folder / Show in Finder |
 
 Marking moves to the next photo. Nothing leaves the folder until ⌘⌫, and marks are kept between launches (`~/Library/Application Support/FujiCull/marks.json`), so a cull can be spread over several sittings. The filter at the top shows All, Unmarked, Picks or To remove.
@@ -50,6 +51,8 @@ Marking moves to the next photo. Nothing leaves the folder until ⌘⌫, and mar
 **Never at odds with "safe to format".** The importer only calls a card safe once every photo on it was seen uploaded. A file deleted before that makes it say "Please check before formatting", and the card copy may then be the only one. So Fuji Cull reads the importer's `pending.json` just before moving anything, and leaves whole any photo with a file still waiting for its upload (shown with a cloud icon). Files are matched by name, so a different path to the same folder can only block more, never less. If `pending.json` exists but can't be read, nothing is moved. Once a photo has uploaded, deleting it is fine: the importer remembers every imported file and never copies it again from the card, and putting it back from the Trash just uploads it again.
 
 Fuji Cull never writes to the photo folder except by moving files to and from the Trash: no sidecars, tags or ratings, so nothing new is uploaded.
+
+**Nextcloud state.** The window's title is the folder; the line under it sums up the files' upload state as the File Provider reports it (the same as Finder's cloud icons): all uploaded, uploading N, or upload errors. It refreshes every 15 seconds and when you come back to the app. A tile shows a cloud arrow while a file uploads and a red cloud on an upload error. Only metadata is read: nothing is downloaded.
 
 **Sharpness hint.** Photos taken within 2 seconds of each other form a burst. Each JPEG is measured (fine detail, at 1600 pixels) and, within a burst, the sharpest frame gets a green "Sharpest" and frames with under 55% of its detail an orange "Soft?". The large view shows the percentage. Scores only compare frames of one burst; a single photo gets no hint.
 

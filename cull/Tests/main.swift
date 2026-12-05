@@ -387,6 +387,31 @@ test("focus area from ImageIO's {ExifAux} AFInfo, as read from a real X-T4 RAF")
     check(portrait.map { near($0.center, 0.3949519, 1 - 0.7097757) } == true, "camera JPEG, portrait: \(String(describing: portrait))")
 }
 
+// MARK: - Sync summary and formatting
+
+test("sync summary: text and worst state") {
+    check(SyncSummary([]).text == "No photos", "empty")
+    check(SyncSummary([.local, .local]).text == "Not in a Nextcloud folder", "local")
+    check(SyncSummary([.uploaded, .uploaded]).text == "Nextcloud: all 2 files uploaded", "all up")
+    check(SyncSummary([.uploaded, .uploading, .waiting]).text == "Nextcloud: uploading 2 of 3 files", "pending")
+    let e = SyncSummary([.uploaded, .uploading, .error("quota")])
+    check(e.text == "Nextcloud: 1 upload error" && e.firstError == "quota", "error wins")
+    check(SyncSummary([.uploaded, .missing]).total == 1, "missing not counted")
+    check(SyncSummary.worst([.uploaded, .waiting]) == .waiting, "pending over uploaded")
+    check(SyncSummary.worst([.uploading, .error("x")]) == .error("x"), "error over pending")
+    check(SyncSummary.worst([]) == nil, "none")
+}
+
+test("shooting details are written as photographers read them") {
+    check(ExifFormat.shutter(1.0 / 250) == "1/250 s", ExifFormat.shutter(1.0 / 250))
+    check(ExifFormat.shutter(2) == "2 s" && ExifFormat.shutter(1.5) == "1.5 s", "long")
+    check(ExifFormat.aperture(2.8) == "ƒ/2.8" && ExifFormat.aperture(8) == "ƒ/8", "aperture")
+    check(ExifFormat.focal(23, equivalent: 35) == "23 mm (35 mm equiv.)", ExifFormat.focal(23, equivalent: 35))
+    check(ExifFormat.focal(50, equivalent: nil) == "50 mm", "no equiv")
+    check(ExifFormat.bias(0) == "0 EV" && ExifFormat.bias(-0.7) == "−0.7 EV" && ExifFormat.bias(1) == "+1 EV",
+          "\(ExifFormat.bias(-0.7)) \(ExifFormat.bias(1))")
+}
+
 try? fm.removeItem(at: runRoot)
 print("\n\(passed) checks passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

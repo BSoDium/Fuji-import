@@ -95,6 +95,12 @@ final class CullModel: ObservableObject {
     @Published var recenter = 0             // bumped to move the 100% view to zoomCenter
     @Published var focusPoint: FocusArea?   // of the photo in the loupe, if the camera recorded it
     @Published var showFocus = true
+    @Published var showInfo = false
+    @Published private(set) var cloud: [String: CloudState] = [:]    // per photo: its files' worst state
+    @Published private(set) var syncSummary = SyncSummary()
+    @Published private(set) var cloudRevision = 0
+    private(set) var fileCloud: [URL: CloudState] = [:]
+    private var cloudBusy = false
     @Published private(set) var sharpness: [String: Double] = [:]
     @Published private(set) var hints: [String: Sharpness.Hint] = [:]
     private var measuring = Set<String>()
@@ -180,6 +186,42 @@ final class CullModel: ObservableObject {
         }
         sync()
         keepSelectionVisible()
+        refreshCloud()
+    }
+
+    /// Asks the File Provider (Nextcloud) for each file's upload state: metadata only, nothing is downloaded. The
+    /// same state Finder's cloud icons and the importer use.
+    func refreshCloud() {
+        guard !cloudBusy, !photos.isEmpty else { return }
+        cloudBusy = true
+        let items = photos.map { ($0.id, $0.members) }
+        Task.detached(priority: .utility) {
+            var files: [URL: CloudState] = [:], perPhoto: [String: CloudState] = [:]
+            for (id, urls) in items {
+                let states = urls.map { CullModel.cloudState($0) }
+                for (u, st) in zip(urls, states) { files[u] = st }
+                perPhoto[id] = SyncSummary.worst(states)
+            }
+            let summary = SyncSummary(Array(files.values))
+            await MainActor.run {
+                self.cloudBusy = false
+                self.fileCloud = files
+                if self.cloud != perPhoto { self.cloud = perPhoto }
+                if self.syncSummary != summary { self.syncSummary = summary }
+                self.cloudRevision += 1
+            }
+        }
+    }
+
+    nonisolated static func cloudState(_ url: URL) -> CloudState {
+        let keys: Set<URLResourceKey> = [.isUbiquitousItemKey, .ubiquitousItemIsUploadedKey,
+                                         .ubiquitousItemIsUploadingKey, .ubiquitousItemUploadingErrorKey]
+        guard FileManager.default.fileExists(atPath: url.path) else { return .missing }
+        guard let v = try? url.resourceValues(forKeys: keys) else { return .error("can't read its state") }
+        if v.isUbiquitousItem != true { return .local }
+        if let e = v.ubiquitousItemUploadingError { return .error(e.localizedDescription) }
+        if v.ubiquitousItemIsUploaded == true { return .uploaded }
+        return v.ubiquitousItemIsUploading == true ? .uploading : .waiting
     }
 
     private func sync() {
@@ -434,6 +476,7 @@ struct Tile: View {
     let selected: Bool
     let uploading: Bool
     var hint: Sharpness.Hint? = nil
+    var cloud: CloudState? = nil
 
     var body: some View {
         VStack(spacing: 0) {
@@ -452,7 +495,14 @@ struct Tile: View {
                 if let hint { SharpnessBadge(hint: hint).padding(6) }
             }
             .overlay(alignment: .topTrailing) {
-                if uploading {
+                if case .error(let m)? = cloud {
+                    Image(systemName: "exclamationmark.icloud.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .padding(5).background(.red.opacity(0.85), in: Circle())
+                        .foregroundStyle(.white)
+                        .help("Nextcloud couldn't upload it: \(m)")
+                        .padding(6)
+                } else if uploading || cloud?.isPending == true {
                     Image(systemName: "icloud.and.arrow.up")
                         .font(.system(size: 11, weight: .semibold))
                         .padding(5).background(.black.opacity(0.6), in: Circle())
@@ -493,7 +543,8 @@ struct GridPane: View {
                               spacing: gap) {
                         ForEach(model.visible) { p in
                             Tile(photo: p, mark: model.marks[p.id], selected: model.selection == p.id,
-                                 uploading: model.isUploading(p), hint: model.hints[p.id])
+                                 uploading: model.isUploading(p), hint: model.hints[p.id],
+                                 cloud: model.cloud[p.id])
                                 .id(p.id)
                                 .task { model.requestSharpness(p) }
                                 .onTapGesture(count: 2) { model.selection = p.id; model.loupe = true }
@@ -878,12 +929,149 @@ struct LoupePane: View {
     }
 }
 
+// MARK: - Details panel
+
+struct DetailRow: Identifiable {
+    let label: String
+    let value: String
+    var id: String { label }
+}
+
+struct DetailSection: Identifiable {
+    let title: String
+    let rows: [DetailRow]
+    var id: String { title }
+}
+
+enum Details {
+    /// Shooting details from the JPEG (or a RAF already on this Mac, for a RAW-only photo), and the files' sizes
+    /// and cloud state. File sizes come from the file system: nothing is downloaded for them.
+    static func load(_ p: Photo, cloud: [URL: CloudState]) -> [DetailSection] {
+        var out: [DetailSection] = []
+        let source = p.jpeg ?? p.raw.flatMap { FullImages.isLocal($0) ? $0 : nil }
+        if let url = source, let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+           let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] {
+            let exif = props[kCGImagePropertyExifDictionary] as? [CFString: Any] ?? [:]
+            let tiff = props[kCGImagePropertyTIFFDictionary] as? [CFString: Any] ?? [:]
+            let aux = props[kCGImagePropertyExifAuxDictionary] as? [String: Any] ?? [:]
+            func num(_ v: Any?) -> Double? { (v as? NSNumber)?.doubleValue ?? (v as? String).flatMap(Double.init) }
+            var shot: [DetailRow] = []
+            if let f = num(exif[kCGImagePropertyExifFNumber]) { shot.append(.init(label: "Aperture", value: ExifFormat.aperture(f))) }
+            if let t = num(exif[kCGImagePropertyExifExposureTime]) { shot.append(.init(label: "Shutter", value: ExifFormat.shutter(t))) }
+            if let iso = (exif[kCGImagePropertyExifISOSpeedRatings] as? [NSNumber])?.first {
+                shot.append(.init(label: "ISO", value: "\(iso.intValue)"))
+            }
+            if let b = num(exif[kCGImagePropertyExifExposureBiasValue]) { shot.append(.init(label: "Exposure", value: ExifFormat.bias(b))) }
+            if let mm = num(exif[kCGImagePropertyExifFocalLength]) {
+                shot.append(.init(label: "Focal length", value: ExifFormat.focal(mm, equivalent: num(exif[kCGImagePropertyExifFocalLenIn35mmFilm]))))
+            }
+            if let fl = num(exif[kCGImagePropertyExifFlash]) { shot.append(.init(label: "Flash", value: Int(fl) & 1 == 1 ? "Fired" : "Off")) }
+            if !shot.isEmpty { out.append(.init(title: "Exposure", rows: shot)) }
+
+            var gear: [DetailRow] = []
+            let make = (tiff[kCGImagePropertyTIFFMake] as? String ?? "").trimmingCharacters(in: .whitespaces)
+            let model = (tiff[kCGImagePropertyTIFFModel] as? String ?? "").trimmingCharacters(in: .whitespaces)
+            let camera = model.lowercased().hasPrefix(make.lowercased().prefix(4)) ? model : "\(make) \(model)"
+            if !camera.trimmingCharacters(in: .whitespaces).isEmpty { gear.append(.init(label: "Camera", value: camera.capitalizedFujifilm)) }
+            if let lens = exif[kCGImagePropertyExifLensModel] as? String ?? aux["LensModel"] as? String {
+                gear.append(.init(label: "Lens", value: lens))
+            }
+            if !gear.isEmpty { out.append(.init(title: "Camera", rows: gear)) }
+
+            var pic: [DetailRow] = []
+            if let d = exif[kCGImagePropertyExifDateTimeOriginal] as? String { pic.append(.init(label: "Taken", value: prettyDate(d))) }
+            if let w = props[kCGImagePropertyPixelWidth] as? Int, let h = props[kCGImagePropertyPixelHeight] as? Int {
+                let o = props[kCGImagePropertyOrientation] as? Int ?? 1
+                let (W, H) = o >= 5 ? (h, w) : (w, h)
+                pic.append(.init(label: "Size", value: "\(W) × \(H) (\(String(format: "%.1f", Double(W * H) / 1e6)) MP)"))
+            }
+            let o = props[kCGImagePropertyOrientation] as? Int ?? 1
+            if let a = FocusPoint.area(exifAux: aux, orientation: o) {
+                pic.append(.init(label: "Focus point", value: String(format: "%.0f%% across, %.0f%% down", a.center.x * 100, a.center.y * 100)))
+            }
+            if !pic.isEmpty { out.append(.init(title: "Photo", rows: pic)) }
+        } else if p.jpeg == nil {
+            out.append(.init(title: "Photo", rows: [.init(label: "Details", value: "In the RAW, which isn't on this Mac (not downloaded for this)")]))
+        }
+
+        var files: [DetailRow] = []
+        for url in p.members + p.others {
+            var st = stat()
+            let size = stat(url.path, &st) == 0 ? ExifFormat.bytes(Int64(st.st_size)) : "?"
+            let where_: String = {
+                switch cloud[url] {
+                case .uploaded?: return FullImages.isLocal(url) ? "on Nextcloud and this Mac" : "on Nextcloud, online only"
+                case .uploading?: return "uploading"
+                case .waiting?: return "waiting to upload"
+                case .error(let m)?: return "upload error: \(m)"
+                case .local?: return "on this Mac only"
+                default: return ""
+                }
+            }()
+            files.append(.init(label: url.lastPathComponent, value: where_.isEmpty ? size : "\(size), \(where_)"))
+        }
+        out.append(.init(title: "Files", rows: files))
+        return out
+    }
+
+    private static func prettyDate(_ exif: String) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy:MM:dd HH:mm:ss"
+        f.locale = Locale(identifier: "en_US_POSIX")
+        guard let d = f.date(from: exif) else { return exif }
+        return d.formatted(date: .abbreviated, time: .standard)
+    }
+}
+
+private extension String {
+    /// "FUJIFILM X-T4" reads better as "Fujifilm X-T4"; other makes are left as written.
+    var capitalizedFujifilm: String { replacingOccurrences(of: "FUJIFILM", with: "Fujifilm") }
+}
+
+struct InfoPanel: View {
+    @EnvironmentObject var model: CullModel
+    @State private var sections: [DetailSection] = []
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                if let p = model.selected {
+                    Text(p.stem).font(.system(size: 15, weight: .semibold, design: .monospaced))
+                    ForEach(sections) { s in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(s.title.uppercased()).font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+                            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 10, verticalSpacing: 5) {
+                                ForEach(s.rows) { r in
+                                    GridRow {
+                                        Text(r.label).foregroundStyle(.secondary).gridColumnAlignment(.trailing)
+                                        Text(r.value).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    .font(.system(size: 11.5))
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Text("No photo selected").foregroundStyle(.secondary)
+                }
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .task(id: "\(model.selection ?? "")#\(model.cloudRevision)") {
+            guard let p = model.selected else { sections = []; return }
+            let cloud = model.fileCloud
+            sections = await Task.detached { Details.load(p, cloud: cloud) }.value
+        }
+    }
+}
+
 struct KeyHelp: View {
     var loupe = false
     private var keys: [(String, String)] {
         let marks = [("P", "pick"), ("X", "delete both"), ("J", "keep JPEG"), ("R", "keep RAW"), ("U", "clear")]
         return loupe ? marks + [("Z", "100%"), ("F", "focus point"), ("Tab", "RAW"), ("Esc", "grid")]
-                     : marks + [("Space", "look closer"), ("A", "Affinity"), ("⌘⌫", "to Trash"), ("⌘Z", "undo")]
+                     : marks + [("Space", "look closer"), ("I", "details"), ("A", "Affinity"), ("⌘⌫", "to Trash"), ("⌘Z", "undo")]
     }
     var body: some View {
         HStack(spacing: 14) {
@@ -927,12 +1115,16 @@ struct ContentView: View {
         }
         .background(Color(white: 0.1))
         .preferredColorScheme(.dark)
+        .navigationTitle(model.folder?.lastPathComponent ?? "Fuji Cull")
+        .navigationSubtitle(model.folder == nil ? "" : model.syncSummary.text)
+        .inspector(isPresented: $model.showInfo) {
+            InfoPanel().inspectorColumnWidth(min: 240, ideal: 290, max: 380)
+        }
+        .onReceive(Timer.publish(every: 15, on: .main, in: .common).autoconnect()) { _ in model.refreshCloud() }
         .toolbar {
             ToolbarItem(placement: .navigation) {
-                Button { model.chooseFolder() } label: {
-                    Label(model.folder?.lastPathComponent ?? "Choose Folder", systemImage: "folder")
-                        .labelStyle(.titleAndIcon)
-                }
+                Button { model.chooseFolder() } label: { Label("Choose Folder", systemImage: "folder") }
+                    .help("Choose the folder to cull (⌘O)")
             }
             ToolbarItem(placement: .principal) {
                 Picker("Show", selection: $model.filter) {
@@ -946,6 +1138,10 @@ struct ContentView: View {
                 }
                 .disabled(model.count(.removing) == 0)
                 .help("Moves the files marked for removal to the Trash (⌘⌫)")
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Button { model.showInfo.toggle() } label: { Label("Details", systemImage: "info.circle") }
+                    .help("Shooting details and file state (I)")
             }
         }
         .focusable()
@@ -1003,6 +1199,7 @@ struct ContentView: View {
             case "a", "e": model.openInAffinity()
             case "f": if model.loupe { model.zoomToFocus() } else { model.loupe = true; model.zoomToFocus() }
             case "g": model.showFocus.toggle()
+            case "i": model.showInfo.toggle()
             case "z": if model.loupe { model.toggleZoom() } else { model.loupe = true; model.actualSize = true }
             default: return .ignored
             }
@@ -1038,6 +1235,7 @@ struct FujiCullApp: App {
                 Button("Clear Mark") { model.mark(nil) }
                 Divider()
                 Button("Open in Affinity") { model.openInAffinity() }
+                Button("Show Details") { model.showInfo.toggle() }.keyboardShortcut("i")
                 Button("Show in Finder") { model.showInFinder() }.keyboardShortcut("r", modifiers: [.command, .shift])
                 Divider()
                 Button("Move Marked to Trash…") { model.prepareTrash() }.keyboardShortcut(.delete, modifiers: .command)
