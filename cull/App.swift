@@ -666,14 +666,14 @@ final class FullImages: @unchecked Sendable {
 
     /// Where the JPEG holds the most fine detail (normalised): F's fallback when no focus point was recorded.
     static func sharpestSpot(_ url: URL) -> CGPoint? {
-        guard let (gray, w, h) = gray1600(url) else { return nil }
-        return Sharpness.sharpestSpot(gray: gray, width: w, height: h, tile: 48)
+        guard let g = gray1600(url) else { return nil }
+        return Sharpness.sharpestSpot(gray: g.0, width: g.1, height: g.2, tile: 48)
     }
 
     /// The sharpness score of a JPEG, measured on a 1600-pixel version (fine enough to tell a missed focus).
     static func sharpness(_ url: URL) -> Double? {
-        guard let (gray, w, h) = gray1600(url) else { return nil }
-        return Sharpness.score(gray: gray, width: w, height: h, tile: 48)
+        guard let g = gray1600(url) else { return nil }
+        return Sharpness.score(gray: g.0, width: g.1, height: g.2, tile: 48)
     }
 
     /// The JPEG, upright, at most 1600 pixels, as 8-bit luminance.
