@@ -274,7 +274,8 @@ test("only what was confirmed is moved") {
     try s.reload()
     let p = s.plan().limited(to: confirmed)
     check(p.items.map(\.photoID) == ["b"], "only B, unchanged, is moved: \(p.items.map(\.photoID))")
-    check(p.blocked.map(\.photoID) == ["a"], "A changed, left marked")
+    // A's files changed (a RAF arrived), so its mark, set on the JPEG alone, is cleared and reported.
+    check(p.blocked.isEmpty && s.marks["a"] == nil && s.clearedAsChanged == ["A"], "A changed, mark cleared: \(s.marks)")
     _ = s.apply(p, trasher: FakeTrash())
     check(exists(d.appendingPathComponent("A.JPG")) && exists(d.appendingPathComponent("A.RAF")), "A untouched")
     check(exists(d.appendingPathComponent("C.JPG")) && s.marks["c"] == .reject, "C untouched, still marked")

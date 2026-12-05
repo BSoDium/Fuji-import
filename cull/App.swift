@@ -1661,19 +1661,23 @@ enum SelfSnapshot {
                 guard env["FUJI_CULL_SNAPSHOT_TRASH"] == "1" else { done(); return }
                 NotificationCenter.default.post(name: trashDialog, object: nil)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                    // The alert is its own window over this one: ask the window server for this window and the app's
+                    // windows above it, over the window's own area.
                     let file = "\(base)-trash-dialog.png"
-                    // The alert is a sheet on the window; draw the window with it, then the sheet on its own.
-                    report += write(window, to: file) ? "wrote \(file) (\(lastMethod))\n" : "could not draw \(file)\n"
-                    if let sheet = window.attachedSheet ?? NSApp.windows.first(where: { $0 !== window && $0.isVisible }) {
-                        let f2 = "\(base)-trash-dialog-sheet.png"
-                        report += write(sheet, to: f2) ? "wrote \(f2) (\(lastMethod))\n" : "could not draw \(f2)\n"
-                    } else { report += "no dialog window found\n" }
+                    report += writeWithSheets(window, to: file) ? "wrote \(file)\n" : "could not draw \(file)\n"
+                    let others = NSApp.windows.filter { $0 !== window && $0.isVisible }
+                    report += "other windows: " + others.map { "\(type(of: $0)) \(Int($0.frame.width))x\(Int($0.frame.height))" }
+                        .joined(separator: ", ") + "\n"
                     done()
                 }
             }
             @MainActor func done() {
                 try? report.write(toFile: base + ".txt", atomically: true, encoding: .utf8)
-                if env["FUJI_CULL_SNAPSHOT_QUIT"] == "1" { NSApp.terminate(nil) }
+                guard env["FUJI_CULL_SNAPSHOT_QUIT"] == "1" else { return }
+                // A modal alert holds back terminate(_:); with the dialog still open, leave without it (nothing
+                // was moved, and marks are already saved).
+                if env["FUJI_CULL_SNAPSHOT_TRASH"] == "1" { UserDefaults.standard.synchronize(); exit(0) }
+                NSApp.terminate(nil)
             }
             shoot(0)
         }
@@ -1695,6 +1699,21 @@ enum SelfSnapshot {
     /// capture its own windows without Screen Recording permission. CGWindowListCreateImage is hidden from Swift in
     /// recent SDKs, so it is looked up at run time; when it's gone, the window draws itself instead (`cacheDisplay`),
     /// which can miss what the window server composites, such as the label of a selected segment.
+    /// The window and the app's windows above it (an alert), over the window's area. Other apps' windows are left
+    /// out by the window server, since the app has no Screen Recording permission.
+    private static func writeWithSheets(_ window: NSWindow, to path: String) -> Bool {
+        typealias Capture = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
+        guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage"),
+              let screenHeight = NSScreen.screens.first?.frame.height else { return false }
+        let capture = unsafeBitCast(sym, to: Capture.self)
+        let f = window.frame
+        let rect = CGRect(x: f.minX, y: screenHeight - f.maxY, width: f.width, height: f.height)   // top-left origin
+        // options 2 | 8 = windows above this one, and this one; image options 1 | 8 = no shadow, full resolution
+        guard let image = capture(rect, 2 | 8, UInt32(window.windowNumber), 1 | 8)?.takeRetainedValue(),
+              let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else { return false }
+        return (try? png.write(to: URL(fileURLWithPath: path))) != nil
+    }
+
     private static func write(_ window: NSWindow, to path: String) -> Bool {
         typealias Capture = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
         if let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage") {   // RTLD_DEFAULT
