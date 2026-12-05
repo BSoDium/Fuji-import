@@ -895,7 +895,7 @@ struct ContentView: View {
                 Text(model.status).lineLimit(1).truncationMode(.tail).font(.system(size: 11))
                     .foregroundStyle(.white.opacity(0.8))
                 Spacer(minLength: 12)
-                KeyHelp(loupe: model.loupe)
+                KeyHelp(loupe: model.loupe).fixedSize()   // never squeezed: a long status truncates instead
             }
             .padding(.horizontal, 12).padding(.vertical, 7)
             .background(Color(white: 0.08))

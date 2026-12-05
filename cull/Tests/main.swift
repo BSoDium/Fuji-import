@@ -1,5 +1,6 @@
 // Tests for cull/Core.swift. No XCTest (not in the Command Line Tools): build.sh test compiles this with Core.swift.
 // Every test works in its own temporary folder; the real Trash and the real importer state are never used.
+import CoreGraphics
 import Foundation
 
 var failures = 0, passed = 0
