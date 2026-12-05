@@ -21,9 +21,17 @@
       },
       "layers": [
         {
-          "name": "Snowcap",
+          "name": "snow",
           "image-name": "snow.svg",
-          "glass": false
+          "glass": false,
+          "fill-specializations": [
+            {
+              "appearance": "dark",
+              "value": {
+                "solid": "display-p3:0.949,0.949,0.969,1.0"
+              }
+            }
+          ]
         }
       ]
     },
@@ -34,20 +42,52 @@
         "kind": "neutral",
         "opacity": 0.5
       },
-      "translucency": {
-        "enabled": true,
-        "value": 0.3
-      },
       "layers": [
         {
-          "name": "Mountain",
-          "image-name": "mountain.svg",
+          "name": "mountain-lit",
+          "image-name": "mountain-lit.svg",
           "glass": false,
           "fill-specializations": [
             {
               "appearance": "dark",
               "value": {
-                "solid": "display-p3:0.29,0.31,0.52,1.0"
+                "solid": "display-p3:0.353,0.388,0.659,1.0"
+              }
+            }
+          ]
+        },
+        {
+          "name": "mountain-shade",
+          "image-name": "mountain-shade.svg",
+          "glass": false,
+          "fill-specializations": [
+            {
+              "appearance": "dark",
+              "value": {
+                "solid": "display-p3:0.247,0.275,0.502,1.0"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Sun",
+      "specular": false,
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
+      },
+      "layers": [
+        {
+          "name": "sun",
+          "image-name": "sun.svg",
+          "glass": false,
+          "fill-specializations": [
+            {
+              "appearance": "dark",
+              "value": {
+                "solid": "display-p3:0.788,0.663,0.851,1.0"
               }
             }
           ]
