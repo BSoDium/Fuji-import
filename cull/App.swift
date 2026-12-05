@@ -506,7 +506,7 @@ extension View {
 extension Color {
     /// A system colour lifted toward white, for a label on glass stained with that same colour.
     var softened: Color {
-        if #available(macOS 15, *) { return mix(with: .white, by: 0.45) }
+        if #available(macOS 15, *) { return mix(with: .white, by: 0.65) }
         return opacity(0.85)
     }
 }
@@ -517,7 +517,7 @@ struct GlassChip: View {
     /// How strongly the colour stains the glass: enough to name the status, little enough that the photo shows.
     static let glassTint = 0.6
     /// The colour laid on the glass itself, translucent so the photo still shows through.
-    static let fillTint = 0.38
+    static let fillTint = 0.28
     let text: String
     let symbol: String
     let tint: Color
@@ -537,6 +537,8 @@ struct GlassChip: View {
         .imageScale(.small)
         .padding(.horizontal, 8).padding(.vertical, 4)
         .glassChip(in: Capsule(), tint: tint)
+        // The lit edge glass has on screen, which the stain alone flattens.
+        .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
         .environment(\.colorScheme, .dark)
     }
 }
