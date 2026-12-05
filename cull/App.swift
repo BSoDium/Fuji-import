@@ -1177,8 +1177,9 @@ struct KeyHelp: View {
 }
 
 /// Where each filter's count is shown. The footer is the default; "segments" puts the number in the segment's name.
-/// Kept switchable (defaults write local.fuji-cull filterCountStyle segments) while the design is being decided.
-enum CountStyle: String { case footer, segments }
+/// "sidebar" lists the filters in a source list with grey counts, as Mail and Notes count a mailbox's or folder's items.
+/// Kept switchable (defaults write local.fuji-cull filterCountStyle segments|sidebar) while the design is being decided.
+enum CountStyle: String { case footer, segments, sidebar }
 
 /// The counts, as the Finder's status bar gives "6 items": plain text in the window's footer, the filter being shown
 /// in the primary colour and the others secondary. Numbers use tabular digits so they don't jiggle as they change.
@@ -1204,8 +1205,34 @@ struct ContentView: View {
     private var countStyle: CountStyle { CountStyle(rawValue: countStyleRaw) ?? .footer }
 
     var body: some View {
-        detail
-            .onChange(of: model.filter) { _, _ in focused = true }    // keys go back to the photos after a filter click
+        Group {
+            if countStyle == .sidebar {
+                NavigationSplitView {
+                    sidebar.navigationSplitViewColumnWidth(min: 170, ideal: 190, max: 260)
+                } detail: {
+                    detail
+                }
+            } else {
+                detail
+            }
+        }
+        .onChange(of: model.filter) { _, _ in focused = true }    // keys go back to the photos after a filter click
+    }
+
+    /// The filters as a source list, each with its count as the list's own grey count (`.badge` in a sidebar List
+    /// draws plain secondary text at the trailing edge, as Mail's unread counts or Notes' note counts).
+    private var sidebar: some View {
+        List(selection: Binding<Filter?>(get: { model.filter }, set: { if let f = $0 { model.filter = f } })) {
+            Section("Photos") {
+                ForEach(Filter.allCases) { f in
+                    Label(f.rawValue, systemImage: f.symbol)
+                        .badge(model.count(f))
+                        .help("\(f.rawValue): \(f.phrase(model.count(f))) (⌘\((Filter.allCases.firstIndex(of: f) ?? 0) + 1))")
+                        .tag(f)
+                }
+            }
+        }
+        .listStyle(.sidebar)
     }
 
     private var detail: some View {
@@ -1252,7 +1279,9 @@ struct ContentView: View {
                 Button { model.chooseFolder() } label: { Label("Folder", systemImage: "folder") }
                     .help("Choose the folder to cull (⌘O)")
             }
-            ToolbarItem(id: "filter", placement: .principal) { filterControl }
+            ToolbarItem(id: "filter", placement: .principal) {
+                if countStyle != .sidebar { filterControl }   // the sidebar is the filter control in that style
+            }
             ToolbarItem(id: "trash", placement: .primaryAction) {
                 Button { model.prepareTrash() } label: { Label("Move to Trash", systemImage: "trash") }
                     .disabled(model.count(.removing) == 0)
@@ -1301,7 +1330,7 @@ struct ContentView: View {
     /// Under the folder's name: the Nextcloud state (the counts are in the footer), as Mail puts a mailbox's state
     /// under its name. Kept short: the title area shares the toolbar with the filters.
     private var subtitle: String {
-        if countStyle == .footer { return model.syncSummary.text }
+        if countStyle != .segments { return model.syncSummary.text }   // counts are in the footer or the sidebar
         let n = model.visible.count
         let shown = model.filter == .all ? "\(n) photo\(n == 1 ? "" : "s")" : "\(n) of \(model.count(.all)) photos"
         return "\(shown) · \(model.syncSummary.text)"
@@ -1474,7 +1503,7 @@ enum SelfSnapshot {
             }
             let originalStyle = UserDefaults.standard.string(forKey: "filterCountStyle")
             let shots: [(NSToolbar.DisplayMode, CountStyle)] = [(.iconOnly, .footer), (.iconOnly, .segments),
-                                                                (.iconAndLabel, .footer)]
+                                                                (.iconOnly, .sidebar), (.iconAndLabel, .footer)]
             @MainActor func shoot(_ i: Int) {
                 guard i < shots.count, let tb = window.toolbar else { finish(); return }
                 tb.displayMode = shots[i].0
