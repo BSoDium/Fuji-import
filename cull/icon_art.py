@@ -96,11 +96,12 @@ def write_svgs(out):
     s = shapes()
     for name, (light, _) in LAYERS.items():
         with open(os.path.join(out, 'Assets', name + '.svg'), 'w') as f:
-            f.write(HEAD + f'  <path fill="{light}" fill-rule="evenodd" d="{path(s[name])}"/>\n</svg>\n')
+            f.write(HEAD + f'  <path id="{name.title()}" fill="{light}" fill-rule="evenodd" d="{path(s[name])}"/>\n</svg>\n')
     for dark in (False, True):
-        body = f'  <rect width="1024" height="1024" fill="{SKY_DARK if dark else SKY}"/>\n'
+        # Named groups, one per layer, so the file opens in Affinity or Illustrator with labelled layers.
+        body = f'  <g id="Background">\n    <rect width="1024" height="1024" fill="{SKY_DARK if dark else SKY}"/>\n  </g>\n'
         for name, cols in LAYERS.items():
-            body += f'  <path fill="{cols[dark]}" fill-rule="evenodd" d="{path(s[name])}"/>\n'
+            body += f'  <g id="{name.title()}">\n    <path fill="{cols[dark]}" fill-rule="evenodd" d="{path(s[name])}"/>\n  </g>\n'
         with open(os.path.join(out, 'fuji-cull-icon' + ('-dark' if dark else '') + '.svg'), 'w') as f:
             f.write(HEAD + body + '</svg>\n')
     return s
