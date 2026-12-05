@@ -1068,8 +1068,10 @@ struct InfoPanel: View {
 
 struct KeyHelp: View {
     var loupe = false
+    var compact = false   // marks only, for when the details panel leaves too little width
     private var keys: [(String, String)] {
         let marks = [("P", "pick"), ("X", "delete both"), ("J", "keep JPEG"), ("R", "keep RAW"), ("U", "clear")]
+        if compact { return marks + [("I", "details")] }
         return loupe ? marks + [("Z", "100%"), ("F", "focus point"), ("Tab", "RAW"), ("Esc", "grid")]
                      : marks + [("Space", "look closer"), ("I", "details"), ("A", "Affinity"), ("⌘⌫", "to Trash"), ("⌘Z", "undo")]
     }
@@ -1108,12 +1110,16 @@ struct ContentView: View {
                 Text(model.status).lineLimit(1).truncationMode(.tail).font(.system(size: 11))
                     .foregroundStyle(.white.opacity(0.8))
                 Spacer(minLength: 12)
-                KeyHelp(loupe: model.loupe).fixedSize()   // never squeezed: a long status truncates instead
+                ViewThatFits(in: .horizontal) {   // never squeezed: a long status truncates, then the help shortens
+                    KeyHelp(loupe: model.loupe).fixedSize()
+                    KeyHelp(loupe: model.loupe, compact: true).fixedSize()
+                }
             }
             .padding(.horizontal, 12).padding(.vertical, 7)
             .background(Color(white: 0.08))
         }
         .background(Color(white: 0.1))
+        .frame(minWidth: 580)   // the grid column's own minimum: on the window, it held this column at 820 with the details panel open, pushing it off screen
         .preferredColorScheme(.dark)
         .navigationTitle(model.folder?.lastPathComponent ?? "Fuji Cull")
         .navigationSubtitle(model.folder == nil ? "" : model.syncSummary.text)
@@ -1217,7 +1223,7 @@ struct FujiCullApp: App {
         Window("Fuji Cull", id: "main") {
             ContentView()
                 .environmentObject(model)
-                .frame(minWidth: 820, minHeight: 520)
+                .frame(minHeight: 520)
         }
         .commands {
             CommandGroup(replacing: .undoRedo) {
