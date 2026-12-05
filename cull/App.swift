@@ -486,17 +486,17 @@ extension View {
     /// Controls over a photo sit on Liquid Glass, as the Photos and Camera apps' overlays do: the photo shows
     /// through. A status chip may stain the glass with its colour (the HIG's "colored or stained glass", kept for
     /// status), never an opaque fill. Before macOS 26, the thin material that glass replaced, washed with the colour.
-    @ViewBuilder func glassChip<S: Shape>(in shape: S, tint: Color? = nil) -> some View {
+    @ViewBuilder func glassChip<S: Shape>(in shape: S, tint: Color? = nil, stain: GlassChip.Stain = .standard) -> some View {
         if #available(macOS 26, *) {
             // Glass's own tint is absorbed by a busy photo underneath (even at 60% the chips stayed the photo's
             // colour), so the stain is also a translucent fill of the colour on the glass, under the label.
-            self.background { if let tint { shape.fill(tint.opacity(GlassChip.fillTint)) } }
-                .glassEffect(.regular.tint(tint?.opacity(GlassChip.glassTint)), in: shape)
+            self.background { if let tint { shape.fill(tint.opacity(stain.fill)) } }
+                .glassEffect(.regular.tint(tint?.opacity(stain.glass)), in: shape)
         } else {
             self.background {
                 ZStack {
                     shape.fill(.ultraThinMaterial)
-                    if let tint { shape.fill(tint.opacity(GlassChip.fillTint)) }
+                    if let tint { shape.fill(tint.opacity(stain.fill)) }
                 }
             }
         }
@@ -514,13 +514,20 @@ extension Color {
 /// A small status label over a photo: stained glass with the symbol and text in a softened shade of the same
 /// colour, so the whole chip reads as one tinted piece instead of a bright icon on grey.
 struct GlassChip: View {
-    /// How strongly the colour stains the glass: enough to name the status, little enough that the photo shows.
-    static let glassTint = 0.5
-    /// The colour laid on the glass itself, translucent so the photo still shows through.
-    static let fillTint = 0.22
+    /// How strongly a colour stains the chip: `glass` tints the glass itself, `fill` is the translucent colour laid
+    /// on it under the label. Enough to name the status, little enough that the photo shows through.
+    struct Stain {
+        let glass: Double
+        let fill: Double
+        static let standard = Stain(glass: 0.5, fill: 0.22)
+        /// Yellow and orange are light, low-contrast hues: over foliage the standard stain turns them olive and
+        /// khaki, so they get a little more colour to stay recognisably yellow and orange.
+        static let warm = Stain(glass: 0.58, fill: 0.28)
+    }
     let text: String
     let symbol: String
     let tint: Color
+    var stain: Stain = .standard
 
     /// The label colour: the system colour lifted toward white, so it stays legible on its own stained glass and
     /// reads softer than the raw system colour. Dark appearance is forced on the chip so the glass stays dark
@@ -536,7 +543,7 @@ struct GlassChip: View {
         .font(.system(size: 11, weight: .semibold))
         .imageScale(.small)
         .padding(.horizontal, 8).padding(.vertical, 4)
-        .glassChip(in: Capsule(), tint: tint)
+        .glassChip(in: Capsule(), tint: tint, stain: stain)
         // The lit edge glass has on screen, which the stain alone flattens.
         .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
         .environment(\.colorScheme, .dark)
@@ -547,7 +554,7 @@ struct SharpnessBadge: View {
     let hint: Sharpness.Hint
     var body: some View {
         GlassChip(text: hint == .sharpest ? "Sharpest" : "Soft?", symbol: hint == .sharpest ? "scope" : "questionmark.circle.fill",
-                  tint: hint == .sharpest ? .green : .orange)
+                  tint: hint == .sharpest ? .green : .orange, stain: hint == .sharpest ? .standard : .warm)
             .help(hint == .sharpest ? "The sharpest frame of this burst (a guess from fine detail in the JPEG)"
                   : "Much less fine detail than the sharpest frame of this burst: maybe out of focus or shaken")
     }
@@ -564,7 +571,7 @@ struct MarkLabel: View {
             case .rawOnly: return ("camera.aperture", .orange)
             }
         }()
-        GlassChip(text: mark.label, symbol: icon, tint: color)
+        GlassChip(text: mark.label, symbol: icon, tint: color, stain: mark == .pick ? .warm : .standard)
     }
 }
 
