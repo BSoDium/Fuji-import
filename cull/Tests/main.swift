@@ -302,6 +302,63 @@ test("marks are kept per folder, and dropped when their photo is gone or no long
     check(s.marks == ["a": .pick], "only valid marks: \(s.marks)")
 }
 
+// MARK: - Sharpness and focus point
+
+func pattern(_ w: Int, _ h: Int, blur: Int) -> [UInt8] {
+    var g = [UInt8](repeating: 0, count: w * h)
+    for y in 0..<h { for x in 0..<w { g[y * w + x] = ((x / 2 + y / 2) % 2 == 0) ? 230 : 25 } }
+    guard blur > 0 else { return g }
+    var out = g
+    for y in 0..<h { for x in 0..<w {
+        var s = 0, n = 0
+        for dy in -blur...blur { for dx in -blur...blur {
+            let yy = y + dy, xx = x + dx
+            if yy >= 0, yy < h, xx >= 0, xx < w { s += Int(g[yy * w + xx]); n += 1 }
+        } }
+        out[y * w + x] = UInt8(s / n)
+    } }
+    return out
+}
+
+test("sharpness: detail scores higher than its blurred copy, flat scores zero") {
+    let sharp = Sharpness.score(gray: pattern(128, 96, blur: 0), width: 128, height: 96)
+    let soft = Sharpness.score(gray: pattern(128, 96, blur: 2), width: 128, height: 96)
+    let flat = Sharpness.score(gray: [UInt8](repeating: 128, count: 128 * 96), width: 128, height: 96)
+    check(sharp > soft * 3, "sharp \(sharp) vs soft \(soft)")
+    check(flat == 0, "flat \(flat)")
+    check(Sharpness.score(gray: [], width: 0, height: 0) == 0, "empty")
+}
+
+test("sharpness: a small sharp subject on a soft background still scores high") {
+    var g = pattern(128, 128, blur: 3)
+    let detail = pattern(128, 128, blur: 0)
+    for y in 40..<88 { for x in 40..<88 { g[y * 128 + x] = detail[y * 128 + x] } }
+    let mixed = Sharpness.score(gray: g, width: 128, height: 128)
+    let allSoft = Sharpness.score(gray: pattern(128, 128, blur: 3), width: 128, height: 128)
+    check(mixed > allSoft * 3, "mixed \(mixed) vs soft \(allSoft)")
+}
+
+test("bursts and hints: sharpest and soft frames, only within a burst whose scores are all known") {
+    let t = Date(timeIntervalSince1970: 1_800_000_000)
+    func p(_ s: String, _ dt: Double) -> Photo { Photo(id: s.lowercased(), stem: s, jpeg: URL(fileURLWithPath: "/x/\(s).JPG"), raw: nil, date: t.addingTimeInterval(dt)) }
+    let ps = [p("A", 0), p("B", 0), p("C", 1), p("D", 10), p("E", 30), p("F", 31)]
+    check(Sharpness.bursts(ps) == [["a", "b", "c"], ["d"], ["e", "f"]], "bursts \(Sharpness.bursts(ps))")
+    let h = Sharpness.hints(photos: ps, scores: ["a": 100, "b": 40, "c": 80, "d": 5, "e": 50])
+    check(h["a"] == .sharpest && h["b"] == .soft && h["c"] == nil, "burst 1: \(h)")
+    check(h["d"] == nil, "a lone photo gets no hint")
+    check(h["e"] == nil && h["f"] == nil, "incomplete burst gets no hint")
+}
+
+test("focus point: normalised, rotated with the photo, ignored when missing or out of the image") {
+    let d: [String: Any] = ["FocusPixel": [NSNumber(value: 1560), NSNumber(value: 1040)]]
+    check(FocusPoint.normalised(makerFuji: d, width: 6240, height: 4160, orientation: 1) == CGPoint(x: 0.25, y: 0.25), "upright")
+    check(FocusPoint.normalised(makerFuji: d, width: 6240, height: 4160, orientation: 6) == CGPoint(x: 0.75, y: 0.25), "rotated cw")
+    check(FocusPoint.normalised(makerFuji: ["4145": "3120 2080"], width: 6240, height: 4160, orientation: 1) == CGPoint(x: 0.5, y: 0.5), "by number, as text")
+    check(FocusPoint.normalised(makerFuji: ["FocusPixel": [9000, 10]], width: 6240, height: 4160, orientation: 1) == nil, "outside")
+    check(FocusPoint.normalised(makerFuji: [:], width: 6240, height: 4160, orientation: 1) == nil, "missing")
+    check(FocusPoint.normalised(makerFuji: nil, width: 6240, height: 4160, orientation: 1) == nil, "no maker note")
+}
+
 try? fm.removeItem(at: runRoot)
 print("\n\(passed) checks passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

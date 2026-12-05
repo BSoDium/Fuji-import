@@ -329,3 +329,91 @@ struct MarkStore {
         try enc.encode(a).write(to: url, options: .atomic)
     }
 }
+
+// MARK: - Sharpness hint
+
+enum Sharpness {
+    /// How much fine detail the sharpest parts of a picture hold: the variance of the Laplacian (edge strength) in
+    /// tiles, taking a high percentile so a sharp subject on a soft background still scores high. `gray` is 8-bit
+    /// luminance, row by row. Only comparable between similar pictures, such as the frames of one burst.
+    static func score(gray: [UInt8], width w: Int, height h: Int, tile: Int = 32, percentile: Double = 0.9) -> Double {
+        guard w >= 3, h >= 3, gray.count >= w * h else { return 0 }
+        var tiles: [Double] = []
+        var ty = 1
+        while ty < h - 1 {
+            var tx = 1
+            while tx < w - 1 {
+                var sum = 0.0, sumSq = 0.0, n = 0.0
+                for y in ty..<min(ty + tile, h - 1) {
+                    let row = y * w
+                    for x in tx..<min(tx + tile, w - 1) {
+                        let i = row + x
+                        let l = 4 * Double(gray[i]) - Double(gray[i - 1]) - Double(gray[i + 1])
+                            - Double(gray[i - w]) - Double(gray[i + w])
+                        sum += l; sumSq += l * l; n += 1
+                    }
+                }
+                if n > 0 { tiles.append(sumSq / n - (sum / n) * (sum / n)) }
+                tx += tile
+            }
+            ty += tile
+        }
+        guard !tiles.isEmpty else { return 0 }
+        tiles.sort()
+        return tiles[min(tiles.count - 1, Int(Double(tiles.count - 1) * percentile))]
+    }
+
+    /// Photos taken within `gap` seconds of the one before form a burst (file times are whole seconds).
+    static func bursts(_ photos: [Photo], gap: TimeInterval = 2) -> [[String]] {
+        var out: [[String]] = []
+        var last: Date?
+        for p in photos.sorted(by: { ($0.date, $0.stem) < ($1.date, $1.stem) }) {
+            if let l = last, p.date.timeIntervalSince(l) <= gap { out[out.count - 1].append(p.id) } else { out.append([p.id]) }
+            last = p.date
+        }
+        return out
+    }
+
+    enum Hint: Equatable { case sharpest, soft }
+
+    /// Within each burst of two or more whose scores are all known: the sharpest frame, and frames well below it.
+    static func hints(photos: [Photo], scores: [String: Double], softBelow: Double = 0.55) -> [String: Hint] {
+        var out: [String: Hint] = [:]
+        for burst in bursts(photos) where burst.count >= 2 {
+            let s = burst.compactMap { scores[$0] }
+            guard s.count == burst.count, let best = s.max(), best > 0 else { continue }
+            for id in burst {
+                let v = scores[id]!
+                if v == best { out[id] = .sharpest } else if v < best * softBelow { out[id] = .soft }
+            }
+        }
+        return out
+    }
+}
+
+// MARK: - Focus point
+
+enum FocusPoint {
+    /// Fujifilm's maker note "FocusPixel" (tag 0x1031): x, y in the unrotated image. Returns it normalised to 0...1
+    /// in the upright image, or nil if it is missing or doesn't fit the image. How ImageIO exposes the tag (name or
+    /// number) is a guess, so both are tried.
+    static func normalised(makerFuji: [String: Any]?, width: Int, height: Int, orientation: Int) -> CGPoint? {
+        guard let d = makerFuji, width > 0, height > 0 else { return nil }
+        let raw = d["FocusPixel"] ?? d["4145"] ?? d["0x1031"]
+        let nums: [Double]
+        if let a = raw as? [NSNumber] { nums = a.map(\.doubleValue) }
+        else if let a = raw as? [Double] { nums = a }
+        else if let a = raw as? [Int] { nums = a.map(Double.init) }
+        else if let s = raw as? String { nums = s.split(whereSeparator: { " ,".contains($0) }).compactMap { Double($0) } }
+        else { return nil }
+        guard nums.count >= 2 else { return nil }
+        let x = nums[0] / Double(width), y = nums[1] / Double(height)
+        guard (0...1).contains(x), (0...1).contains(y) else { return nil }
+        switch orientation {
+        case 3: return CGPoint(x: 1 - x, y: 1 - y)
+        case 6: return CGPoint(x: 1 - y, y: x)       // rotated 90° clockwise to stand upright
+        case 8: return CGPoint(x: y, y: 1 - x)
+        default: return CGPoint(x: x, y: y)
+        }
+    }
+}

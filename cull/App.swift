@@ -92,6 +92,18 @@ final class CullModel: ObservableObject {
     @Published var actualSize = false       // loupe at 100%
     @Published var showRAW = false          // loupe shows the developed RAW (downloads it); reset on every move
     var zoomCenter = CGPoint(x: 0.5, y: 0.5) // kept from photo to photo, to compare the same spot in a burst
+    @Published var recenter = 0             // bumped to move the 100% view to zoomCenter
+    @Published var focusPoint: CGPoint?     // of the photo in the loupe, if the camera recorded it
+    @Published var showFocus = true
+    @Published private(set) var sharpness: [String: Double] = [:]
+    @Published private(set) var hints: [String: Sharpness.Hint] = [:]
+    private var measuring = Set<String>()
+    private let measureQueue: OperationQueue = {
+        let q = OperationQueue()
+        q.maxConcurrentOperationCount = 2
+        q.qualityOfService = .utility
+        return q
+    }()
     @Published var filter: Filter = .all { didSet { keepSelectionVisible() } }
     @Published var status = ""
     @Published var pendingPlan: Plan?
@@ -174,6 +186,7 @@ final class CullModel: ObservableObject {
         guard let s = session else { return }
         photos = s.photos
         marks = s.marks
+        updateHints()
         canUndo = s.canUndo
         if let f = folder { try? store.save(s.marks, for: f) }
     }
@@ -204,6 +217,40 @@ final class CullModel: ObservableObject {
         guard let p = selected, p.raw != nil else { status = "No RAW for this photo."; return }
         showRAW.toggle()
         if showRAW { status = "Developing \(p.raw!.lastPathComponent) with macOS's RAW engine (Nextcloud downloads it first if needed)" }
+    }
+
+    func zoomToFocus() {
+        guard let f = focusPoint else { status = "The camera's focus point isn't recorded in this JPEG."; return }
+        zoomCenter = f
+        actualSize = true
+        recenter += 1
+    }
+
+    /// Measures sharpness for this photo and the rest of its burst (hints compare frames within a burst). Reads
+    /// the JPEGs only, which the grid reads anyway.
+    func requestSharpness(_ p: Photo) {
+        let burst = Sharpness.bursts(photos).first { $0.contains(p.id) } ?? [p.id]
+        for id in burst where sharpness[id] == nil && !measuring.contains(id) {
+            guard let url = photos.first(where: { $0.id == id })?.jpeg else { continue }
+            measuring.insert(id)
+            measureQueue.addOperation { [weak self] in
+                let v = FullImages.sharpness(url)
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.measuring.remove(id)
+                    if let v { self.sharpness[id] = v; self.updateHints() }
+                }
+            }
+        }
+    }
+
+    private func updateHints() { hints = Sharpness.hints(photos: photos, scores: sharpness) }
+
+    /// The score as a share of the best in its burst, for the loupe.
+    func relativeSharpness(_ p: Photo) -> Int? {
+        guard let v = sharpness[p.id], let burst = Sharpness.bursts(photos).first(where: { $0.contains(p.id) }),
+              burst.count >= 2, let best = burst.compactMap({ sharpness[$0] }).max(), best > 0 else { return nil }
+        return Int((v / best * 100).rounded())
     }
 
     /// Decodes the photos either side of the loupe, so moving through a burst at 100% doesn't wait.
@@ -345,6 +392,19 @@ struct HalvesBadges: View {
     }
 }
 
+struct SharpnessBadge: View {
+    let hint: Sharpness.Hint
+    var body: some View {
+        Label(hint == .sharpest ? "Sharpest" : "Soft?", systemImage: hint == .sharpest ? "scope" : "aqi.low")
+            .font(.system(size: 10, weight: .semibold))
+            .padding(.horizontal, 6).padding(.vertical, 3)
+            .background((hint == .sharpest ? Color.green : Color.orange).opacity(0.85), in: Capsule())
+            .foregroundStyle(.white)
+            .help(hint == .sharpest ? "The sharpest frame of this burst (a guess from fine detail in the JPEG)"
+                  : "Much less fine detail than the sharpest frame of this burst: maybe out of focus or shaken")
+    }
+}
+
 struct MarkLabel: View {
     let mark: Mark
     var body: some View {
@@ -370,6 +430,7 @@ struct Tile: View {
     let mark: Mark?
     let selected: Bool
     let uploading: Bool
+    var hint: Sharpness.Hint? = nil
 
     var body: some View {
         VStack(spacing: 0) {
@@ -383,6 +444,9 @@ struct Tile: View {
             .clipped()
             .overlay(alignment: .topLeading) {
                 if let mark { MarkLabel(mark: mark).padding(6) }
+            }
+            .overlay(alignment: .bottomLeading) {
+                if let hint { SharpnessBadge(hint: hint).padding(6) }
             }
             .overlay(alignment: .topTrailing) {
                 if uploading {
@@ -426,8 +490,9 @@ struct GridPane: View {
                               spacing: gap) {
                         ForEach(model.visible) { p in
                             Tile(photo: p, mark: model.marks[p.id], selected: model.selection == p.id,
-                                 uploading: model.isUploading(p))
+                                 uploading: model.isUploading(p), hint: model.hints[p.id])
                                 .id(p.id)
+                                .task { model.requestSharpness(p) }
                                 .onTapGesture(count: 2) { model.selection = p.id; model.loupe = true }
                                 .onTapGesture { model.selection = p.id }
                         }
@@ -489,6 +554,36 @@ final class FullImages: @unchecked Sendable {
         return img
     }
 
+    /// Where the camera focused, from the JPEG's Fujifilm maker note (no RAW is read). nil if not recorded.
+    static func focusPoint(_ url: URL) -> CGPoint? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let p = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] else { return nil }
+        let fuji = p[kCGImagePropertyMakerFujiDictionary] as? [String: Any]
+        return FocusPoint.normalised(makerFuji: fuji, width: p[kCGImagePropertyPixelWidth] as? Int ?? 0,
+                                     height: p[kCGImagePropertyPixelHeight] as? Int ?? 0,
+                                     orientation: p[kCGImagePropertyOrientation] as? Int ?? 1)
+    }
+
+    /// The sharpness score of a JPEG, measured on a 1600-pixel version (fine enough to tell a missed focus).
+    static func sharpness(_ url: URL) -> Double? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let img = CGImageSourceCreateThumbnailAtIndex(src, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 1600,
+              ] as CFDictionary) else { return nil }
+        let w = img.width, h = img.height
+        var gray = [UInt8](repeating: 0, count: w * h)
+        let ok: Bool = gray.withUnsafeMutableBytes { buf in
+            guard let ctx = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
+                                      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)
+            else { return false }
+            ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        return ok ? Sharpness.score(gray: gray, width: w, height: h, tile: 48) : nil
+    }
+
     /// The RAW developed by macOS (neutral settings, not Fujifilm's film simulation). Reading it makes Nextcloud
     /// download the whole RAF, so it is only called when asked for.
     func raw(_ url: URL) async -> CGImage? {
@@ -522,6 +617,33 @@ final class ImageCanvas: NSView {
     override var acceptsFirstResponder: Bool { false }     // keys stay with the SwiftUI window
 
     func show(_ image: CGImage) { layer?.contents = image }
+
+    /// The camera's focus point, drawn as a small frame on the photo.
+    var focus: CGPoint? { didSet { needsLayout = true } }
+    private lazy var marker: CALayer = {
+        let m = CALayer()
+        m.borderColor = NSColor.white.cgColor
+        m.borderWidth = 2
+        m.shadowColor = NSColor.black.cgColor
+        m.shadowOpacity = 0.8
+        m.shadowRadius = 2
+        m.shadowOffset = .zero
+        layer?.addSublayer(m)
+        return m
+    }()
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        if let f = focus, bounds.width > 0 {
+            let side = max(bounds.width, bounds.height) * 0.035
+            marker.frame = CGRect(x: f.x * bounds.width - side / 2, y: f.y * bounds.height - side / 2, width: side, height: side)
+            marker.isHidden = false
+        } else {
+            marker.isHidden = true
+        }
+        CATransaction.commit()
+    }
 
     override func mouseDown(with e: NSEvent) { downAt = e.locationInWindow; dragged = false }
     override func mouseDragged(with e: NSEvent) {
@@ -558,6 +680,8 @@ struct ZoomView: NSViewRepresentable {
     let image: LoupeImage?
     let actualSize: Bool
     let center: CGPoint                         // where to look at 100%, normalised
+    var recenter = 0
+    var focus: CGPoint? = nil
     let onClick: (CGPoint) -> Void
     let onCenterChange: (CGPoint) -> Void
 
@@ -566,6 +690,7 @@ struct ZoomView: NSViewRepresentable {
         var shown: CGImage?
         var size: CGSize = .zero
         var actual: Bool?
+        var recenter = 0
         var applying = false
         init(_ p: ZoomView) { parent = p }
 
@@ -609,6 +734,7 @@ struct ZoomView: NSViewRepresentable {
         c.parent = self
         guard let canvas = sv.documentView as? ImageCanvas else { return }
         canvas.onClick = onClick
+        canvas.focus = focus
         guard let image else { canvas.layer?.contents = nil; c.shown = nil; return }
         c.applying = true
         defer { c.applying = false }
@@ -621,8 +747,9 @@ struct ZoomView: NSViewRepresentable {
             c.shown = image.image
         }
         if newPhoto { canvas.frame = NSRect(origin: .zero, size: size); c.size = size }
-        if newPhoto || c.actual != actualSize {
+        if newPhoto || c.actual != actualSize || c.recenter != recenter {
             c.actual = actualSize
+            c.recenter = recenter
             if actualSize {
                 sv.magnification = 1
                 let clip = sv.contentView
@@ -646,6 +773,7 @@ struct LoupePane: View {
         if let p = model.selected {
             VStack(spacing: 0) {
                 ZoomView(image: shown, actualSize: model.actualSize, center: model.zoomCenter,
+                         recenter: model.recenter, focus: model.showFocus ? model.focusPoint : nil,
                          onClick: { pt in model.toggleZoom(at: pt) },
                          onCenterChange: { pt in model.zoomCenter = pt })
                 .overlay(alignment: .topLeading) {
@@ -656,6 +784,10 @@ struct LoupePane: View {
                     Text(p.stem).font(.system(size: 12, design: .monospaced))
                     HalvesBadges(photo: p, mark: model.marks[p.id])
                     if model.isUploading(p) { Label("Uploading", systemImage: "icloud.and.arrow.up").font(.caption) }
+                    if let r = model.relativeSharpness(p) {
+                        Label("\(r)% of the burst's sharpest", systemImage: "scope").font(.caption)
+                            .foregroundStyle(r < 55 ? Color.orange : Color.secondary)
+                    }
                     if !p.others.isEmpty {
                         Text("Also here: " + p.others.map(\.lastPathComponent).joined(separator: ", "))
                             .font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -668,6 +800,12 @@ struct LoupePane: View {
                 .background(Color(white: 0.1))
             }
             .task(id: "\(p.id)#\(model.showRAW)") { await load(p) }
+            .task(id: p.id) {
+                model.requestSharpness(p)
+                let url = p.jpeg
+                model.focusPoint = nil
+                model.focusPoint = await Task.detached { url.flatMap(FullImages.focusPoint) }.value
+            }
         } else {
             Color.black
         }
@@ -716,10 +854,15 @@ struct LoupePane: View {
 }
 
 struct KeyHelp: View {
+    var loupe = false
+    private var keys: [(String, String)] {
+        let marks = [("P", "pick"), ("X", "delete both"), ("J", "keep JPEG"), ("R", "keep RAW"), ("U", "clear")]
+        return loupe ? marks + [("Z", "100%"), ("F", "focus point"), ("Tab", "RAW"), ("Esc", "grid")]
+                     : marks + [("Space", "look closer"), ("A", "Affinity"), ("⌘⌫", "to Trash"), ("⌘Z", "undo")]
+    }
     var body: some View {
         HStack(spacing: 14) {
-            ForEach([("P", "pick"), ("X", "delete both"), ("J", "keep JPEG"), ("R", "keep RAW"), ("U", "clear"),
-                     ("Space", "loupe"), ("Z", "100%"), ("Tab", "RAW"), ("A", "Affinity"), ("⌘⌫", "to Trash"), ("⌘Z", "undo")], id: \.0) { k, v in
+            ForEach(keys, id: \.0) { k, v in
                 HStack(spacing: 4) {
                     Text(k).font(.system(size: 10, weight: .semibold, design: .rounded))
                         .padding(.horizontal, 4).padding(.vertical, 1)
@@ -752,7 +895,7 @@ struct ContentView: View {
                 Text(model.status).lineLimit(1).truncationMode(.tail).font(.system(size: 11))
                     .foregroundStyle(.white.opacity(0.8))
                 Spacer(minLength: 12)
-                KeyHelp()
+                KeyHelp(loupe: model.loupe)
             }
             .padding(.horizontal, 12).padding(.vertical, 7)
             .background(Color(white: 0.08))
@@ -833,6 +976,8 @@ struct ContentView: View {
             case "r": model.mark(.rawOnly)
             case "u", "0": model.mark(nil)
             case "a", "e": model.openInAffinity()
+            case "f": if model.loupe { model.zoomToFocus() } else { model.loupe = true; model.zoomToFocus() }
+            case "g": model.showFocus.toggle()
             case "z": if model.loupe { model.toggleZoom() } else { model.loupe = true; model.actualSize = true }
             default: return .ignored
             }

@@ -22,6 +22,9 @@ Opened normally (Finder, `open`), it starts on the folder Fuji Import imports in
 |---|---|
 | ← → ↑ ↓ | Move (↑ ↓ move a row in the grid) |
 | Space or Return | Grid ↔ large view |
+| Z or click | Large view: fit ↔ 100% (one photo pixel per screen pixel). Drag or scroll to pan, pinch to zoom. The spot is kept when you move to the next photo, to compare a burst |
+| F / G | Large view: 100% at the camera's focus point / hide or show the focus point frame |
+| Tab | Large view: the RAW, developed by macOS (downloads the RAF; neutral colours, no film simulation) ↔ the JPEG |
 | P | Pick (moves nothing; a filter for later) |
 | X | Delete both JPEG and RAW |
 | J | Keep the JPEG only (removes the RAF) |
@@ -48,10 +51,14 @@ Marking moves to the next photo. Nothing leaves the folder until ⌘⌫, and mar
 
 Fuji Cull never writes to the photo folder except by moving files to and from the Trash: no sidecars, tags or ratings, so nothing new is uploaded.
 
+**Sharpness hint.** Photos taken within 2 seconds of each other form a burst. Each JPEG is measured (fine detail, at 1600 pixels) and, within a burst, the sharpest frame gets a green "Sharpest" and frames with under 55% of its detail an orange "Soft?". The large view shows the percentage. Scores only compare frames of one burst; a single photo gets no hint.
+
 ## Not tested, or guesses
 
 - **Trash inside Nextcloud's folder.** How Nextcloud's File Provider handles `trashItem` (Mac Trash, then server delete and server trash bin) and Put Back (upload again) is assumed, not tried. If the provider deletes for good, Undo says the files couldn't be restored; it doesn't pretend.
 - **Affinity.** Found as an app that opens the file and has "Affinity" in its name. On Elliot's Mac that is Affinity 3.3.3 (`com.canva.affinity`), which lists `raf` among the files it opens and which macOS offers for a RAF. Opening a real RAF in it hasn't been tried.
 - **Name-clash pairs.** When the importer renamed a file because the camera counter reset, the JPEG and RAF get a suffix from their own file times. Normally the same second, so they still pair; if they differ by a second they show as two lone halves.
 - **Large folders.** Previews are loaded lazily and cached; not measured on thousands of photos.
+- **Focus point.** Read from the JPEG's Fujifilm maker note (FocusPixel). Whether ImageIO exposes it, and in which coordinates, is a guess until checked on real X-T4 JPEGs; without it, F says so.
+- **Sharpness thresholds** (burst gap 2 s, "soft" under 55%) are first guesses, to tune on real bursts.
 - **Picks** stay in the app. They're not written as Finder tags or XMP, which would change the files on Nextcloud.
