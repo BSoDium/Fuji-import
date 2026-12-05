@@ -87,7 +87,14 @@ final class CullModel: ObservableObject {
     @Published private(set) var folder: URL?
     @Published private(set) var photos: [Photo] = []
     @Published private(set) var marks: [String: Mark] = [:]
-    @Published var selection: String? { didSet { if selection != oldValue { showRAW = false } } }
+    @Published var selection: String? {
+        didSet {
+            guard selection != oldValue else { return }
+            showRAW = false
+            if !focusStatus.isEmpty, status == focusStatus { status = "" }   // what F said was about the previous photo
+        }
+    }
+    private var focusStatus = ""
     @Published var loupe = false { didSet { if !loupe { actualSize = false; showRAW = false } } }
     @Published var actualSize = false       // loupe at 100%
     @Published var showRAW = false          // loupe shows the developed RAW (downloads it); reset on every move
@@ -263,7 +270,7 @@ final class CullModel: ObservableObject {
 
     func zoomToFocus() {
         guard let f = focusPoint else { zoomToSharpest(); return }
-        status = "Focus point recorded by the camera"
+        status = "Focus point recorded by the camera"; focusStatus = status
         zoomCenter = f.center
         actualSize = true
         recenter += 1
@@ -273,7 +280,7 @@ final class CullModel: ObservableObject {
     /// is sharpest instead, and say so.
     private func zoomToSharpest() {
         guard let p = selected, let jpeg = p.jpeg else {
-            status = "No focus point recorded, and no JPEG to look for the sharpest area in."
+            status = "No focus point recorded, and no JPEG to look for the sharpest area in."; focusStatus = status
             NSSound.beep()
             return
         }
@@ -281,11 +288,11 @@ final class CullModel: ObservableObject {
         Task {
             let spot = await Task.detached(priority: .userInitiated) { FullImages.sharpestSpot(jpeg) }.value
             guard selection == id else { return }
-            guard let spot else { status = "No focus point recorded, and no sharp area found."; return }
+            guard let spot else { status = "No focus point recorded, and no sharp area found."; focusStatus = status; return }
             zoomCenter = spot
             actualSize = true
             recenter += 1
-            status = "This photo has no recorded focus point (not every camera saves one): showing its sharpest area instead."
+            status = "This photo has no recorded focus point (not every camera saves one): showing its sharpest area instead."; focusStatus = status
         }
     }
 
@@ -1092,9 +1099,11 @@ struct InfoPanel: View {
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                 } else {
                                     HStack(alignment: .firstTextBaseline, spacing: 12) {
-                                        Text(r.label).foregroundStyle(.secondary)
+                                        Text(r.label).foregroundStyle(.secondary).fixedSize()
                                         Spacer(minLength: 0)
+                                        // The value takes all the width the label leaves, and wraps rather than truncates.
                                         Text(r.value).multilineTextAlignment(.trailing).textSelection(.enabled)
+                                            .fixedSize(horizontal: false, vertical: true).layoutPriority(1)
                                     }
                                     .font(.system(size: 11.5))
                                 }
