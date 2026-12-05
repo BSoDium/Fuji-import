@@ -488,12 +488,15 @@ extension View {
     /// status), never an opaque fill. Before macOS 26, the thin material that glass replaced, washed with the colour.
     @ViewBuilder func glassChip<S: Shape>(in shape: S, tint: Color? = nil) -> some View {
         if #available(macOS 26, *) {
-            self.glassEffect(.regular.tint(tint?.opacity(GlassChip.glassTint)), in: shape)
+            // Glass's own tint is absorbed by a busy photo underneath (even at 60% the chips stayed the photo's
+            // colour), so the stain is also a translucent fill of the colour on the glass, under the label.
+            self.background { if let tint { shape.fill(tint.opacity(GlassChip.fillTint)) } }
+                .glassEffect(.regular.tint(tint?.opacity(GlassChip.glassTint)), in: shape)
         } else {
             self.background {
                 ZStack {
                     shape.fill(.ultraThinMaterial)
-                    if let tint { shape.fill(tint.opacity(GlassChip.glassTint)) }
+                    if let tint { shape.fill(tint.opacity(GlassChip.fillTint)) }
                 }
             }
         }
@@ -513,6 +516,8 @@ extension Color {
 struct GlassChip: View {
     /// How strongly the colour stains the glass: enough to name the status, little enough that the photo shows.
     static let glassTint = 0.6
+    /// The colour laid on the glass itself, translucent so the photo still shows through.
+    static let fillTint = 0.38
     let text: String
     let symbol: String
     let tint: Color
