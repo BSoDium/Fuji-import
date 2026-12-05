@@ -2,7 +2,7 @@
 
 A small Mac app to go through the photo folder Fuji Import fills, decide what to keep, and move the rest to the Trash. It shows each JPEG+RAF pair as one photo and lets you keep both halves, only the JPEG, only the RAW, or neither.
 
-Status: **prototype, not installed by `install.sh`.** Built and tested on generated photos only, never on a real library.
+Status: **prototype, not installed by `install.sh`.** Built and tested on generated photos only, never on a real library. Core tests pass on macOS 27.2 (Swift 6.4); the window itself hasn't been looked at yet.
 
 ## Try it
 
@@ -51,7 +51,7 @@ Fuji Cull never writes to the photo folder except by moving files to and from th
 ## Not tested, or guesses
 
 - **Trash inside Nextcloud's folder.** How Nextcloud's File Provider handles `trashItem` (Mac Trash, then server delete and server trash bin) and Put Back (upload again) is assumed, not tried. If the provider deletes for good, Undo says the files couldn't be restored; it doesn't pretend.
-- **Affinity.** Found as an app that opens the file and has "Affinity" in its name (the 2025 all-in-one app or Affinity Photo). The bundle ids used as a fallback are guesses. Not tried with real RAFs.
+- **Affinity.** Found as an app that opens the file and has "Affinity" in its name. On Elliot's Mac that is Affinity 3.3.3 (`com.canva.affinity`), which lists `raf` among the files it opens and which macOS offers for a RAF. Opening a real RAF in it hasn't been tried.
 - **Name-clash pairs.** When the importer renamed a file because the camera counter reset, the JPEG and RAF get a suffix from their own file times. Normally the same second, so they still pair; if they differ by a second they show as two lone halves.
 - **Large folders.** Previews are loaded lazily and cached; not measured on thousands of photos.
 - **Picks** stay in the app. They're not written as Finder tags or XMP, which would change the files on Nextcloud.

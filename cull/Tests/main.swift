@@ -15,9 +15,10 @@ func test(_ name: String, _ body: () throws -> Void) {
 }
 
 let fm = FileManager.default
+let runRoot = fm.temporaryDirectory.appendingPathComponent("fuji-cull-tests-\(UUID().uuidString)")
 
 func tempDir(_ name: String = "f") -> URL {
-    let u = fm.temporaryDirectory.appendingPathComponent("fuji-cull-tests-\(UUID().uuidString)/\(name)")
+    let u = runRoot.appendingPathComponent("\(UUID().uuidString)/\(name)")
     try! fm.createDirectory(at: u, withIntermediateDirectories: true)
     return u
 }
@@ -122,7 +123,8 @@ test("sorted by time, then name") {
     let d = tempDir()
     let t = Date(timeIntervalSince1970: 1_800_000_000)
     touch(d, "B.JPG", date: t); touch(d, "A.JPG", date: t.addingTimeInterval(5)); touch(d, "C.JPG", date: t)
-    check(try scanFolder(d).map(\.stem) == ["B", "C", "A"], "order")
+    let order = try scanFolder(d).map(\.stem)
+    check(order == ["B", "C", "A"], "order")
 }
 
 // MARK: - Marks
@@ -300,5 +302,6 @@ test("marks are kept per folder, and dropped when their photo is gone or no long
     check(s.marks == ["a": .pick], "only valid marks: \(s.marks)")
 }
 
+try? fm.removeItem(at: runRoot)
 print("\n\(passed) checks passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)
