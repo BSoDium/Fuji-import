@@ -595,7 +595,8 @@ struct GridPane: View {
             let width = model.showInfo ? max(geo.size.width, settledWidth) : geo.size.width
             let cols = max(1, Int((width - 2 * gap + gap) / (tile + gap)))
             ScrollViewReader { proxy in
-                ScrollView(width > geo.size.width + 0.5 ? [.vertical, .horizontal] : .vertical) {
+                let sideways = width > geo.size.width + 0.5
+                ScrollView(sideways ? [.vertical, .horizontal] : .vertical) {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 150), spacing: gap), count: cols),
                               spacing: gap) {
                         ForEach(model.visible) { p in
@@ -611,7 +612,10 @@ struct GridPane: View {
                     .padding(gap)
                     .frame(width: width)
                 }
-                .onAppear { settledWidth = geo.size.width }
+                // A new scroll view when sideways scrolling comes or goes: changing the axes of the same one kept its
+                // sideways offset, so after Fit Photos to Window the grid sat shifted right, half under the panel.
+                .id(sideways)
+                .onAppear { if settledWidth == 0 { settledWidth = geo.size.width } }   // not again on each new scroll view
                 .onChange(of: geo.size.width) { _, w in if !model.showInfo { settledWidth = w } }
                 .onChange(of: model.refit) { _, _ in settledWidth = geo.size.width }   // like the Finder's Clean Up
                 .onChange(of: model.selection) { _, id in
@@ -1202,6 +1206,9 @@ struct ContentView: View {
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if model.loupe {
                 LoupePane()
+            } else if model.visible.isEmpty {
+                ContentUnavailableView(emptyTitle, systemImage: model.filter.symbol, description: Text(emptyHint))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 GridPane()
             }
@@ -1255,6 +1262,24 @@ struct ContentView: View {
             Button("Cancel", role: .cancel) { model.pendingPlan = nil }
         } message: {
             Text(trashSummary(model.pendingPlan))
+        }
+    }
+
+    private var emptyTitle: String {
+        switch model.filter {
+        case .all: return "No Photos"
+        case .unmarked: return "Everything Is Marked"
+        case .picks: return "No Picks Yet"
+        case .removing: return "Nothing to Remove"
+        }
+    }
+
+    private var emptyHint: String {
+        switch model.filter {
+        case .all: return "This folder has no JPEG or RAW files."
+        case .unmarked: return "Every photo has a mark."
+        case .picks: return "Press P on a photo to pick it."
+        case .removing: return "Press X, J or R on a photo to mark what to remove."
         }
     }
 

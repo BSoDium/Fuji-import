@@ -2,8 +2,8 @@
 //
 // One idea, few shapes (Apple's app icon guidance): a star, the pick, inside autofocus brackets, the check for
 // sharpness. Large, solid shapes on a warm gradient, so it still reads at 16 px and takes the system's highlights
-// well. The tile is the macOS icon shape (a superellipse on the 824/1024 grid) so macOS shows it as is, without
-// putting it on a grey plate.
+// well. The tile is a rounded rectangle on the 824/1024 grid (radius 185): macOS 27 shows that as is, while a
+// superellipse got shrunk onto a grey plate ("icon jail"). A layered Icon Composer icon would be the next step.
 import AppKit
 
 let out = URL(fileURLWithPath: CommandLine.arguments[1])
@@ -11,21 +11,6 @@ try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: t
 
 func rgb(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, _ a: CGFloat = 1) -> CGColor {
     CGColor(srgbRed: r, green: g, blue: b, alpha: a)
-}
-
-/// The macOS icon outline: a superellipse ("squircle"), not a rounded rectangle.
-func squircle(_ r: CGRect, exponent n: CGFloat = 4.6) -> CGPath {
-    let p = CGMutablePath()
-    let a = r.width / 2, b = r.height / 2, cx = r.midX, cy = r.midY
-    for i in 0...720 {
-        let t = CGFloat(i) / 720 * 2 * .pi
-        let c = cos(t), s = sin(t)
-        let x = cx + a * (c < 0 ? -1 : 1) * pow(abs(c), 2 / n)
-        let y = cy + b * (s < 0 ? -1 : 1) * pow(abs(s), 2 / n)
-        i == 0 ? p.move(to: CGPoint(x: x, y: y)) : p.addLine(to: CGPoint(x: x, y: y))
-    }
-    p.closeSubpath()
-    return p
 }
 
 func star(center c: CGPoint, outer R: CGFloat, inner r: CGFloat) -> CGPath {
@@ -46,7 +31,7 @@ func draw(_ px: Int) -> Data {
                         space: CGColorSpace(name: CGColorSpace.sRGB)!,
                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
     let tile = CGRect(x: s * 100 / 1024, y: s * 100 / 1024, width: s * 824 / 1024, height: s * 824 / 1024)
-    let shape = squircle(tile)
+    let shape = CGPath(roundedRect: tile, cornerWidth: s * 185 / 1024, cornerHeight: s * 185 / 1024, transform: nil)
 
     // Background: a warm gradient, lighter at the top, as if lit from above.
     ctx.saveGState()
