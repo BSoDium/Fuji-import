@@ -79,7 +79,100 @@ enum Filter: String, CaseIterable, Identifiable {
     }
 }
 
-// MARK: Folder
+struct SystemTrash: Trasher {
+    func trash(_ url: URL) throws -> URL? {
+        var out: NSURL?
+        try FileManager.default.trashItem(at: url, resultingItemURL: &out)
+        return out as URL?
+    }
+    func restore(_ trashed: URL, to original: URL) throws {
+        try FileManager.default.moveItem(at: trashed, to: original)    // fails if original exists: never overwrites
+    }
+}
+
+@MainActor
+final class CullModel: ObservableObject {
+    @Published private(set) var folder: URL?
+    @Published private(set) var photos: [Photo] = []
+    @Published private(set) var marks: [String: Mark] = [:]
+    @Published var selection: String? {
+        didSet {
+            guard selection != oldValue else { return }
+            showRAW = false
+            if !focusStatus.isEmpty, status == focusStatus { status = "" }   // what F said was about the previous photo
+        }
+    }
+    private var focusStatus = ""
+    @Published var loupe = false { didSet { if !loupe { actualSize = false; showRAW = false } } }
+    @Published var actualSize = false       // loupe at 100%
+    @Published var showRAW = false          // loupe shows the developed RAW (downloads it); reset on every move
+    var zoomCenter = CGPoint(x: 0.5, y: 0.5) // kept from photo to photo, to compare the same spot in a burst
+    @Published var recenter = 0             // bumped to move the 100% view to zoomCenter
+    @Published var focusPoint: FocusArea?   // of the photo in the loupe, if the camera recorded it
+    @Published var showFocus = true
+    @Published var showInfo = false
+    @Published var refit = 0                // bumped to lay the grid out again for the window as it is now
+    @Published private(set) var cloud: [String: CloudState] = [:]    // per photo: its files' worst state
+    @Published private(set) var syncSummary = SyncSummary()
+    @Published private(set) var cloudRevision = 0
+    private(set) var fileCloud: [URL: CloudState] = [:]
+    private var cloudBusy = false
+    @Published private(set) var sharpness: [String: Double] = [:]
+    @Published private(set) var hints: [String: Sharpness.Hint] = [:]
+    private var measuring = Set<String>()
+    private let measureQueue: OperationQueue = {
+        let q = OperationQueue()
+        q.maxConcurrentOperationCount = 2
+        q.qualityOfService = .utility
+        return q
+    }()
+    @Published var filter: Filter = .all { didSet { keepSelectionVisible() } }
+    @Published var status = ""
+    @Published var pendingPlan: Plan?
+    @Published private(set) var canUndo = false
+    var columns = 4
+
+    private var session: Session?
+    private let store = MarkStore.standard
+    private let trasher = SystemTrash()
+    private static let lastFolderKey = "lastFolder"
+
+    init() {
+        // `Fuji Cull.app/Contents/MacOS/Fuji Cull FOLDER` opens FOLDER without remembering it (for trying it out).
+        if CommandLine.arguments.count > 1, !CommandLine.arguments[1].hasPrefix("-") {
+            open(URL(fileURLWithPath: CommandLine.arguments[1]), remember: false)
+            return
+        }
+        let last = UserDefaults.standard.string(forKey: Self.lastFolderKey).map { URL(fileURLWithPath: $0) }
+        if let f = [last, ImporterState.destination()].compactMap({ $0 })
+            .first(where: { FileManager.default.fileExists(atPath: $0.path) }) {
+            open(f)
+        }
+    }
+
+    var visible: [Photo] {
+        switch filter {
+        case .all: return photos
+        case .unmarked: return photos.filter { marks[$0.id] == nil }
+        case .picks: return photos.filter { marks[$0.id] == .pick }
+        case .removing: return photos.filter { marks[$0.id]?.removes == true }
+        }
+    }
+
+    var selected: Photo? { selection.flatMap { id in photos.first { $0.id == id } } }
+
+    func isUploading(_ p: Photo) -> Bool { session?.isUploading(p) ?? false }
+
+    func count(_ f: Filter) -> Int {
+        switch f {
+        case .all: return photos.count
+        case .unmarked: return photos.filter { marks[$0.id] == nil }.count
+        case .picks: return marks.values.filter { $0 == .pick }.count
+        case .removing: return marks.values.filter(\.removes).count
+        }
+    }
+
+    // MARK: Folder
 
     func chooseFolder() {
         let panel = NSOpenPanel()
