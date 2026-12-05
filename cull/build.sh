@@ -40,5 +40,18 @@ cat > "$APP/Contents/Info.plist" <<'INFO'
   <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 INFO
+# The layered icon (AppIcon.icon, from Icon Composer) needs actool, which comes with Xcode 26 or later. With it,
+# macOS draws the icon with Liquid Glass and its dark and tinted looks; without it, the flat AppIcon.icns above is used.
+if xcrun --find actool >/dev/null 2>&1; then
+    if xcrun actool AppIcon.icon --compile "$APP/Contents/Resources" --app-icon AppIcon --include-all-app-icons \
+        --platform macosx --target-device mac --minimum-deployment-target 14.0 \
+        --output-partial-info-plist "$OUT/icon-partial.plist" --errors --warnings >"$OUT/actool.log" 2>&1 \
+        && [ -f "$APP/Contents/Resources/Assets.car" ]; then
+        /usr/libexec/PlistBuddy -c "Add :CFBundleIconName string AppIcon" "$APP/Contents/Info.plist"
+        echo "layered icon compiled (Assets.car)"
+    else
+        echo "(layered icon not compiled, see build/actool.log; using the flat icon)"
+    fi
+fi
 codesign --force -s - "$APP" 2>/dev/null || true
 echo "Built $APP"

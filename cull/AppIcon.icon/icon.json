@@ -1,0 +1,65 @@
+{
+  "color-space-for-untagged-svg-colors": "display-p3",
+  "fill": {
+    "automatic-gradient": "display-p3:0.98,0.56,0.33,1.0"
+  },
+  "fill-specializations": [
+    {
+      "appearance": "dark",
+      "value": {
+        "automatic-gradient": "display-p3:0.17,0.16,0.25,1.0"
+      }
+    }
+  ],
+  "groups": [
+    {
+      "name": "Snowcap",
+      "specular": true,
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
+      },
+      "layers": [
+        {
+          "name": "Snowcap",
+          "image-name": "snow.svg",
+          "glass": false
+        }
+      ]
+    },
+    {
+      "name": "Mountain",
+      "specular": true,
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.3
+      },
+      "layers": [
+        {
+          "name": "Mountain",
+          "image-name": "mountain.svg",
+          "glass": false,
+          "fill-specializations": [
+            {
+              "appearance": "dark",
+              "value": {
+                "solid": "display-p3:0.29,0.31,0.52,1.0"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "supported-platforms": {
+    "squares": {
+      "platforms": [
+        "macOS"
+      ]
+    }
+  }
+}
