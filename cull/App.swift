@@ -69,6 +69,17 @@ struct PreviewImage: View {
 enum Filter: String, CaseIterable, Identifiable {
     case all = "All Photos", unmarked = "Unmarked", picks = "Picks", removing = "To Remove"
     var id: String { rawValue }
+    /// The name on the toolbar's segmented control: short, so the four segments stay narrow and equal.
+    var short: String { self == .all ? "All" : rawValue }
+    /// How a count of this filter reads in a sentence ("1 pick", "4 unmarked").
+    func phrase(_ n: Int) -> String {
+        switch self {
+        case .all: return "\(n) photo\(n == 1 ? "" : "s")"
+        case .unmarked: return "\(n) unmarked"
+        case .picks: return "\(n) pick\(n == 1 ? "" : "s")"
+        case .removing: return "\(n) to remove"
+        }
+    }
     var symbol: String {
         switch self {
         case .all: return "photo.on.rectangle"
@@ -1165,9 +1176,32 @@ struct KeyHelp: View {
     }
 }
 
+/// Where each filter's count is shown. The footer is the default; "segments" puts the number in the segment's name.
+/// Kept switchable (defaults write local.fuji-cull filterCountStyle segments) while the design is being decided.
+enum CountStyle: String { case footer, segments }
+
+/// The counts, as the Finder's status bar gives "6 items": plain text in the window's footer, the filter being shown
+/// in the primary colour and the others secondary. Numbers use tabular digits so they don't jiggle as they change.
+struct FilterCounts: View {
+    @EnvironmentObject var model: CullModel
+    var body: some View {
+        Filter.allCases.enumerated().reduce(Text("")) { text, e in
+            let (i, f) = e
+            let part = Text(f.phrase(model.count(f)))
+                .foregroundStyle(model.filter == f ? Color.white.opacity(0.92) : Color.white.opacity(0.5))
+            return i == 0 ? part : text + Text("  ·  ").foregroundStyle(Color.white.opacity(0.3)) + part
+        }
+        .font(.system(size: 11).monospacedDigit())
+        .lineLimit(1)
+        .accessibilityLabel(Filter.allCases.map { f in f.phrase(model.count(f)) }.joined(separator: ", "))
+    }
+}
+
 struct ContentView: View {
     @EnvironmentObject var model: CullModel
     @FocusState private var focused: Bool
+    @AppStorage("filterCountStyle") private var countStyleRaw = CountStyle.footer.rawValue
+    private var countStyle: CountStyle { CountStyle(rawValue: countStyleRaw) ?? .footer }
 
     var body: some View {
         detail
@@ -1190,6 +1224,7 @@ struct ContentView: View {
                 GridPane()
             }
             HStack(spacing: 12) {
+                if countStyle == .footer { FilterCounts().fixedSize() }
                 Text(model.status).lineLimit(1).truncationMode(.tail).font(.system(size: 11))
                     .foregroundStyle(.white.opacity(0.8))
                 Spacer(minLength: 12)
@@ -1211,16 +1246,13 @@ struct ContentView: View {
         }
         .onReceive(Timer.publish(every: 15, on: .main, in: .common).autoconnect()) { _ in model.refreshCloud() }
         // A customisable toolbar: right-click it for Icon and Text / Icon Only / Text Only, as in the Finder or Mail.
-        // Icon and Text (labels under the symbols) is set once as the default, then the person's choice is kept.
+        // Icon Only is the default, as in Apple's own apps on macOS 26; the person's choice is kept after that.
         .toolbar(id: "cull") {
             ToolbarItem(id: "folder", placement: .navigation) {
                 Button { model.chooseFolder() } label: { Label("Folder", systemImage: "folder") }
                     .help("Choose the folder to cull (⌘O)")
             }
-            filterItem(.all)
-            filterItem(.unmarked)
-            filterItem(.picks)
-            filterItem(.removing)
+            ToolbarItem(id: "filter", placement: .principal) { filterControl }
             ToolbarItem(id: "trash", placement: .primaryAction) {
                 Button { model.prepareTrash() } label: { Label("Move to Trash", systemImage: "trash") }
                     .disabled(model.count(.removing) == 0)
@@ -1249,18 +1281,21 @@ struct ContentView: View {
         }
     }
 
-    /// One filter: its symbol and name, its count as the item's badge (toolbar badges, macOS 26); the one shown is
-    /// filled and tinted.
-    private func filterItem(_ f: Filter) -> some CustomizableToolbarContent {
-        ToolbarItem(id: "filter-\(f.id)", placement: .principal) {
-            Button { model.filter = f } label: {
-                Label(f.rawValue, systemImage: f.symbol).symbolVariant(model.filter == f ? .fill : .none)
+    /// The filters as one segmented control, as Photos switches Years / Months / Days / All Photos: one choice
+    /// out of four, so one control with a selected segment rather than four separate buttons. Text segments
+    /// (the HIG asks for text or symbols, not both); the whole segment is the click target.
+    private var filterControl: some View {
+        Picker("Show", selection: $model.filter) {
+            ForEach(Filter.allCases) { f in
+                Text(countStyle == .segments ? "\(f.short)  \(model.count(f))" : f.short)
+                    .monospacedDigit()
+                    .help("\(f.rawValue): \(f.phrase(model.count(f))) (⌘\((Filter.allCases.firstIndex(of: f) ?? 0) + 1))")
+                    .tag(f)
             }
-            .foregroundStyle(model.filter == f ? Color.accentColor : Color.primary)
-            .help("\(f.rawValue) (⌘\((Filter.allCases.firstIndex(of: f) ?? 0) + 1))")
-            .badge(model.count(f))
-            .accessibilityAddTraits(model.filter == f ? .isSelected : [])
         }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .fixedSize()
     }
 
     /// As Mail does under a mailbox's name: what the window shows, then the Nextcloud state.
@@ -1381,15 +1416,15 @@ struct FujiCullApp: App {
     }
 }
 
-/// Sets the toolbar to show labels under its symbols the first time the app runs; after that, whatever the person
-/// picks in the toolbar's menu is kept (AppKit saves it with the toolbar's configuration).
+/// Sets the toolbar to Icon Only the first time the app runs (labels under every symbol is what made the toolbar
+/// look like an iPad's); after that, whatever the person picks in the toolbar's menu is kept.
 struct ToolbarDefaults: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
         let v = NSView()
         DispatchQueue.main.async {
-            let key = "toolbarDisplayModeSet"
+            let key = "toolbarDisplayModeSetIconOnly"
             guard !UserDefaults.standard.bool(forKey: key), let toolbar = v.window?.toolbar else { return }
-            toolbar.displayMode = .iconAndLabel
+            toolbar.displayMode = .iconOnly
             UserDefaults.standard.set(true, forKey: key)
         }
         return v
@@ -1435,18 +1470,22 @@ enum SelfSnapshot {
                     report += "item \(item.itemIdentifier.rawValue) label=\"\(item.label)\" palette=\"\(item.paletteLabel)\" badge=\(badge)\n"
                 }
             }
-            let modes: [NSToolbar.DisplayMode] = [.iconAndLabel, .iconOnly, .labelOnly]
+            let originalStyle = UserDefaults.standard.string(forKey: "filterCountStyle")
+            let shots: [(NSToolbar.DisplayMode, CountStyle)] = [(.iconOnly, .footer), (.iconOnly, .segments),
+                                                                (.iconAndLabel, .footer), (.labelOnly, .footer)]
             @MainActor func shoot(_ i: Int) {
-                guard i < modes.count, let tb = window.toolbar else { finish(); return }
-                tb.displayMode = modes[i]
+                guard i < shots.count, let tb = window.toolbar else { finish(); return }
+                tb.displayMode = shots[i].0
+                UserDefaults.standard.set(shots[i].1.rawValue, forKey: "filterCountStyle")
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
-                    let file = "\(base)-\(name(modes[i])).png"
+                    let file = "\(base)-counts-in-\(shots[i].1.rawValue)-\(name(shots[i].0)).png"
                     report += write(window, to: file) ? "wrote \(file)\n" : "could not draw \(file)\n"
                     shoot(i + 1)
                 }
             }
             @MainActor func finish() {
                 if let original { window.toolbar?.displayMode = original }
+                UserDefaults.standard.set(originalStyle, forKey: "filterCountStyle")
                 if window.toolbar == nil { report += write(window, to: base + ".png") ? "wrote \(base).png\n" : "" }
                 try? report.write(toFile: base + ".txt", atomically: true, encoding: .utf8)
                 if env["FUJI_CULL_SNAPSHOT_QUIT"] == "1" { NSApp.terminate(nil) }

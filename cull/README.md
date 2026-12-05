@@ -16,7 +16,7 @@ cd cull
 
 Opened normally (Finder, `open`), it starts on the folder Fuji Import imports into (from its `config.json`), or the last folder you chose. Requires macOS 14 and the Command Line Tools.
 
-To check the window without anyone at the Mac, let the app draw itself: `FUJI_CULL_SNAPSHOT=/tmp/shot FUJI_CULL_SNAPSHOT_QUIT=1 "build/Fuji Cull.app/Contents/MacOS/Fuji Cull" /tmp/cull-try` writes `/tmp/shot-icon-and-text.png`, `-icon-only.png` and `-text-only.png` (one per toolbar display mode) and describes the toolbar in `/tmp/shot.txt`. An app can always draw its own window, so this needs no Screen Recording or accessibility permission.
+To check the window without anyone at the Mac, let the app draw itself: `FUJI_CULL_SNAPSHOT=/tmp/shot FUJI_CULL_SNAPSHOT_QUIT=1 "build/Fuji Cull.app/Contents/MacOS/Fuji Cull" /tmp/cull-try` writes `/tmp/shot-counts-in-<footer|segments>-<toolbar mode>.png` (both places for the filter counts, and the toolbar display modes) and describes the toolbar in `/tmp/shot.txt`. An app can always draw its own window, so this needs no Screen Recording or accessibility permission.
 
 ## Keys
 
