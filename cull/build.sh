@@ -19,8 +19,11 @@ esac
 
 APP="$OUT/Fuji Cull.app"
 swiftc -O -target "$TARGET" -parse-as-library Core.swift App.swift -o "$OUT/Fuji Cull"
-rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS"
+rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 mv "$OUT/Fuji Cull" "$APP/Contents/MacOS/"
+rm -rf "$OUT/AppIcon.iconset"
+swift make_icon.swift "$OUT/AppIcon.iconset" && iconutil -c icns "$OUT/AppIcon.iconset" -o "$APP/Contents/Resources/AppIcon.icns" \
+    || echo "(icon not made; the app works without it)"
 cat > "$APP/Contents/Info.plist" <<'INFO'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -29,6 +32,7 @@ cat > "$APP/Contents/Info.plist" <<'INFO'
   <key>CFBundleName</key><string>Fuji Cull</string>
   <key>CFBundleDisplayName</key><string>Fuji Cull</string>
   <key>CFBundleExecutable</key><string>Fuji Cull</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>0.1</string>
   <key>CFBundleVersion</key><string>1</string>

@@ -533,12 +533,16 @@ struct Tile: View {
 struct GridPane: View {
     @EnvironmentObject var model: CullModel
     private let tile: CGFloat = 210, gap: CGFloat = 10
+    /// The grid's width while the details panel is closed. As in the Finder, opening the panel doesn't reflow the
+    /// grid: it keeps this width and the area scrolls sideways instead.
+    @State private var settledWidth: CGFloat = 0
 
     var body: some View {
         GeometryReader { geo in
-            let cols = max(1, Int((geo.size.width - 2 * gap + gap) / (tile + gap)))
+            let width = model.showInfo ? max(geo.size.width, settledWidth) : geo.size.width
+            let cols = max(1, Int((width - 2 * gap + gap) / (tile + gap)))
             ScrollViewReader { proxy in
-                ScrollView {
+                ScrollView(width > geo.size.width + 0.5 ? [.vertical, .horizontal] : .vertical) {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 150), spacing: gap), count: cols),
                               spacing: gap) {
                         ForEach(model.visible) { p in
@@ -552,7 +556,10 @@ struct GridPane: View {
                         }
                     }
                     .padding(gap)
+                    .frame(width: width)
                 }
+                .onAppear { settledWidth = geo.size.width }
+                .onChange(of: geo.size.width) { _, w in if !model.showInfo { settledWidth = w } }
                 .onChange(of: model.selection) { _, id in
                     if let id { withAnimation(.easeOut(duration: 0.12)) { proxy.scrollTo(id) } }
                 }
@@ -1037,19 +1044,32 @@ struct InfoPanel: View {
             VStack(alignment: .leading, spacing: 18) {
                 if let p = model.selected {
                     Text(p.stem).font(.system(size: 15, weight: .semibold, design: .monospaced))
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     ForEach(sections) { s in
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(s.title.uppercased()).font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
-                            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 10, verticalSpacing: 5) {
-                                ForEach(s.rows) { r in
-                                    GridRow {
-                                        Text(r.label).foregroundStyle(.secondary).gridColumnAlignment(.trailing)
-                                        Text(r.value).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                        VStack(alignment: .leading, spacing: 7) {
+                            Text(s.title.uppercased())
+                                .font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            ForEach(s.rows) { r in
+                                if s.title == "Files" {
+                                    // A file name is too long to share a line with its state: one under the other.
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(r.label).font(.system(size: 11.5, design: .monospaced))
+                                        Text(r.value).font(.system(size: 11)).foregroundStyle(.secondary)
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                } else {
+                                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                                        Text(r.label).foregroundStyle(.secondary)
+                                        Spacer(minLength: 0)
+                                        Text(r.value).multilineTextAlignment(.trailing).textSelection(.enabled)
                                     }
                                     .font(.system(size: 11.5))
                                 }
                             }
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        if s.id != sections.last?.id { Divider().opacity(0.5) }
                     }
                 } else {
                     Text("No photo selected").foregroundStyle(.secondary)
@@ -1119,7 +1139,7 @@ struct ContentView: View {
             .background(Color(white: 0.08))
         }
         .background(Color(white: 0.1))
-        .frame(minWidth: 580)   // the grid column's own minimum: on the window, it held this column at 820 with the details panel open, pushing it off screen
+        .frame(minWidth: 360)   // the grid column's own minimum; with the details panel open it scrolls rather than reflows
         .preferredColorScheme(.dark)
         .navigationTitle(model.folder?.lastPathComponent ?? "Fuji Cull")
         .navigationSubtitle(model.folder == nil ? "" : model.syncSummary.text)
