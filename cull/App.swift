@@ -79,119 +79,7 @@ enum Filter: String, CaseIterable, Identifiable {
     }
 }
 
-/// The filters, with their counts, as a sidebar: on macOS a count belongs in a sidebar row's badge (as in Mail or
-/// Photos), not inside a segmented control's label.
-struct Sidebar: View {
-    @EnvironmentObject var model: CullModel
-
-    var body: some View {
-        List(selection: Binding<Filter?>(get: { model.filter }, set: { if let f = $0 { model.filter = f } })) {
-            Section("Cull") {
-                ForEach(Filter.allCases) { f in
-                    Label(f.rawValue, systemImage: f.symbol)
-                        .badge(model.count(f))
-                        .tag(f)
-                }
-            }
-        }
-        .navigationSplitViewColumnWidth(min: 170, ideal: 190, max: 260)
-    }
-}
-
-struct SystemTrash: Trasher {
-    func trash(_ url: URL) throws -> URL? {
-        var out: NSURL?
-        try FileManager.default.trashItem(at: url, resultingItemURL: &out)
-        return out as URL?
-    }
-    func restore(_ trashed: URL, to original: URL) throws {
-        try FileManager.default.moveItem(at: trashed, to: original)    // fails if original exists: never overwrites
-    }
-}
-
-@MainActor
-final class CullModel: ObservableObject {
-    @Published private(set) var folder: URL?
-    @Published private(set) var photos: [Photo] = []
-    @Published private(set) var marks: [String: Mark] = [:]
-    @Published var selection: String? {
-        didSet {
-            guard selection != oldValue else { return }
-            showRAW = false
-            if !focusStatus.isEmpty, status == focusStatus { status = "" }   // what F said was about the previous photo
-        }
-    }
-    private var focusStatus = ""
-    @Published var loupe = false { didSet { if !loupe { actualSize = false; showRAW = false } } }
-    @Published var actualSize = false       // loupe at 100%
-    @Published var showRAW = false          // loupe shows the developed RAW (downloads it); reset on every move
-    var zoomCenter = CGPoint(x: 0.5, y: 0.5) // kept from photo to photo, to compare the same spot in a burst
-    @Published var recenter = 0             // bumped to move the 100% view to zoomCenter
-    @Published var focusPoint: FocusArea?   // of the photo in the loupe, if the camera recorded it
-    @Published var showFocus = true
-    @Published var showInfo = false
-    @Published var refit = 0                // bumped to lay the grid out again for the window as it is now
-    @Published private(set) var cloud: [String: CloudState] = [:]    // per photo: its files' worst state
-    @Published private(set) var syncSummary = SyncSummary()
-    @Published private(set) var cloudRevision = 0
-    private(set) var fileCloud: [URL: CloudState] = [:]
-    private var cloudBusy = false
-    @Published private(set) var sharpness: [String: Double] = [:]
-    @Published private(set) var hints: [String: Sharpness.Hint] = [:]
-    private var measuring = Set<String>()
-    private let measureQueue: OperationQueue = {
-        let q = OperationQueue()
-        q.maxConcurrentOperationCount = 2
-        q.qualityOfService = .utility
-        return q
-    }()
-    @Published var filter: Filter = .all { didSet { keepSelectionVisible() } }
-    @Published var status = ""
-    @Published var pendingPlan: Plan?
-    @Published private(set) var canUndo = false
-    var columns = 4
-
-    private var session: Session?
-    private let store = MarkStore.standard
-    private let trasher = SystemTrash()
-    private static let lastFolderKey = "lastFolder"
-
-    init() {
-        // `Fuji Cull.app/Contents/MacOS/Fuji Cull FOLDER` opens FOLDER without remembering it (for trying it out).
-        if CommandLine.arguments.count > 1, !CommandLine.arguments[1].hasPrefix("-") {
-            open(URL(fileURLWithPath: CommandLine.arguments[1]), remember: false)
-            return
-        }
-        let last = UserDefaults.standard.string(forKey: Self.lastFolderKey).map { URL(fileURLWithPath: $0) }
-        if let f = [last, ImporterState.destination()].compactMap({ $0 })
-            .first(where: { FileManager.default.fileExists(atPath: $0.path) }) {
-            open(f)
-        }
-    }
-
-    var visible: [Photo] {
-        switch filter {
-        case .all: return photos
-        case .unmarked: return photos.filter { marks[$0.id] == nil }
-        case .picks: return photos.filter { marks[$0.id] == .pick }
-        case .removing: return photos.filter { marks[$0.id]?.removes == true }
-        }
-    }
-
-    var selected: Photo? { selection.flatMap { id in photos.first { $0.id == id } } }
-
-    func isUploading(_ p: Photo) -> Bool { session?.isUploading(p) ?? false }
-
-    func count(_ f: Filter) -> Int {
-        switch f {
-        case .all: return photos.count
-        case .unmarked: return photos.filter { marks[$0.id] == nil }.count
-        case .picks: return marks.values.filter { $0 == .pick }.count
-        case .removing: return marks.values.filter(\.removes).count
-        }
-    }
-
-    // MARK: Folder
+// MARK: Folder
 
     func chooseFolder() {
         let panel = NSOpenPanel()
@@ -1189,12 +1077,8 @@ struct ContentView: View {
     @FocusState private var focused: Bool
 
     var body: some View {
-        NavigationSplitView {
-            Sidebar()
-        } detail: {
-            detail
-        }
-        .onChange(of: model.filter) { _, _ in focused = true }    // keys go back to the photos after a click on a filter
+        detail
+            .onChange(of: model.filter) { _, _ in focused = true }    // keys go back to the photos after a filter click
     }
 
     private var detail: some View {
@@ -1228,7 +1112,7 @@ struct ContentView: View {
         .frame(minWidth: 360)   // the grid column's own minimum; with the details panel open it scrolls rather than reflows
         .preferredColorScheme(.dark)
         .navigationTitle(model.folder?.lastPathComponent ?? "Fuji Cull")
-        .navigationSubtitle(model.folder == nil ? "" : model.syncSummary.text)
+        .navigationSubtitle(model.folder == nil ? "" : subtitle)
         .inspector(isPresented: $model.showInfo) {
             InfoPanel().inspectorColumnWidth(min: 240, ideal: 290, max: 380)
         }
@@ -1237,6 +1121,20 @@ struct ContentView: View {
             ToolbarItem(placement: .navigation) {
                 Button { model.chooseFolder() } label: { Label("Choose Folder", systemImage: "folder") }
                     .help("Choose the folder to cull (⌘O)")
+            }
+            // The filters: one toolbar group, a symbol per filter with its count as the item's badge (macOS 26 toolbar
+            // badges, as Apple documents for toolbar items). The selected one is filled and tinted.
+            ToolbarItemGroup(placement: .principal) {
+                ForEach(Filter.allCases) { f in
+                    Button { model.filter = f } label: {
+                        Label(f.rawValue, systemImage: f.symbol)
+                            .symbolVariant(model.filter == f ? .fill : .none)
+                    }
+                    .foregroundStyle(model.filter == f ? Color.accentColor : Color.primary)
+                    .help("\(f.rawValue): \(model.count(f))")
+                    .badge(model.count(f))
+                    .accessibilityAddTraits(model.filter == f ? .isSelected : [])
+                }
             }
             ToolbarItem(placement: .primaryAction) {
                 Button { model.prepareTrash() } label: { Label("Move to Trash", systemImage: "trash") }
@@ -1263,6 +1161,13 @@ struct ContentView: View {
         } message: {
             Text(trashSummary(model.pendingPlan))
         }
+    }
+
+    /// As Mail does under a mailbox's name: what the window shows, then the Nextcloud state.
+    private var subtitle: String {
+        let n = model.visible.count
+        let shown = model.filter == .all ? "\(n) photo\(n == 1 ? "" : "s")" : "\(n) of \(model.count(.all)) photos"
+        return "\(shown) · \(model.syncSummary.text)"
     }
 
     private var emptyTitle: String {
@@ -1349,9 +1254,13 @@ struct FujiCullApp: App {
                 Button("Open Folder…") { model.chooseFolder() }.keyboardShortcut("o")
                 Button("Reload") { model.reload() }.keyboardShortcut("r")
             }
-            SidebarCommands()
             InspectorCommands()
             CommandGroup(after: .toolbar) {
+                ForEach(Array(Filter.allCases.enumerated()), id: \.element) { i, f in
+                    Button("Show \(f.rawValue)") { model.filter = f }
+                        .keyboardShortcut(KeyEquivalent(Character("\(i + 1)")), modifiers: .command)
+                }
+                Divider()
                 Button("Fit Photos to Window") { model.refit += 1 }.keyboardShortcut("k", modifiers: [.command, .option])
                 Divider()
             }
