@@ -484,30 +484,55 @@ struct HalvesBadges: View {
 
 extension View {
     /// Controls over a photo sit on Liquid Glass, as the Photos and Camera apps' overlays do: the photo shows
-    /// through, colour is kept to the symbol. Before macOS 26, the thin material that glass replaced.
-    @ViewBuilder func glassChip<S: Shape>(in shape: S) -> some View {
+    /// through. A status chip may stain the glass with its colour (the HIG's "colored or stained glass", kept for
+    /// status), never an opaque fill. Before macOS 26, the thin material that glass replaced, washed with the colour.
+    @ViewBuilder func glassChip<S: Shape>(in shape: S, tint: Color? = nil) -> some View {
         if #available(macOS 26, *) {
-            self.glassEffect(.regular, in: shape)
+            self.glassEffect(.regular.tint(tint?.opacity(GlassChip.glassTint)), in: shape)
         } else {
-            self.background(.ultraThinMaterial, in: shape)
+            self.background {
+                ZStack {
+                    shape.fill(.ultraThinMaterial)
+                    if let tint { shape.fill(tint.opacity(GlassChip.glassTint)) }
+                }
+            }
         }
     }
 }
 
-/// A small label over a photo: a tinted symbol and plain text on glass, never a saturated fill.
+extension Color {
+    /// A system colour lifted toward white, for a label on glass stained with that same colour.
+    var softened: Color {
+        if #available(macOS 15, *) { return mix(with: .white, by: 0.45) }
+        return opacity(0.85)
+    }
+}
+
+/// A small status label over a photo: stained glass with the symbol and text in a softened shade of the same
+/// colour, so the whole chip reads as one tinted piece instead of a bright icon on grey.
 struct GlassChip: View {
+    /// How strongly the colour stains the glass: enough to name the status, little enough that the photo shows.
+    static let glassTint = 0.32
     let text: String
     let symbol: String
     let tint: Color
+
+    /// The label colour: the system colour lifted toward white, so it stays legible on its own stained glass and
+    /// reads softer than the raw system colour. Dark appearance is forced on the chip so the glass stays dark
+    /// enough for it over bright skies.
+    private var labelColor: Color { tint.softened }
+
     var body: some View {
         HStack(spacing: 4) {
-            Image(systemName: symbol).foregroundStyle(tint)
-            Text(text).foregroundStyle(.primary)
+            Image(systemName: symbol)
+            Text(text)
         }
-        .font(.system(size: 11, weight: .medium))
+        .foregroundStyle(labelColor)
+        .font(.system(size: 11, weight: .semibold))
         .imageScale(.small)
         .padding(.horizontal, 8).padding(.vertical, 4)
-        .glassChip(in: Capsule())
+        .glassChip(in: Capsule(), tint: tint)
+        .environment(\.colorScheme, .dark)
     }
 }
 
@@ -564,8 +589,9 @@ struct Tile: View {
                 if case .error(let m)? = cloud {
                     Image(systemName: "exclamationmark.icloud.fill")
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.red)
-                        .frame(width: 24, height: 24).glassChip(in: Circle())
+                        .foregroundStyle(Color.red.softened)
+                        .frame(width: 24, height: 24).glassChip(in: Circle(), tint: .red)
+                        .environment(\.colorScheme, .dark)
                         .help("Nextcloud couldn't upload it: \(m)")
                         .padding(6)
                 } else if uploading || cloud?.isPending == true {
