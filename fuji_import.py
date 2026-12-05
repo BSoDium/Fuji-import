@@ -24,6 +24,7 @@ STAGING = HOME_DIR / "staging"          # partial copies never appear in the des
 AUTO_MARK = HOME_DIR / "auto-run"       # touched by the LaunchAgent, absent for a manual click
 STATUS_TOOL = HOME_DIR / "upload-status"
 BACKUP_PENDING = HOME_DIR / "backup-pending.json"   # newest settings backup not yet seen on the server
+CONFIRMED_BACKUP = HOME_DIR / "confirmed-backed-up"  # touched when confirmations were last backed up
 NOTIFIER = Path.home() / "Applications/Fuji Import.app/Contents/MacOS/Fuji Import"
 VOLUMES = Path(os.environ.get("FUJI_IMPORT_VOLUMES", "/Volumes"))
 QUIET = bool(os.environ.get("FUJI_IMPORT_QUIET"))
@@ -281,6 +282,14 @@ def read_confirmed(cfg):
             keys |= set(data.get("confirmed", []))
     keys.discard("")
     return keys
+
+
+def stamp_age(path):
+    """Time of the last change to path, or 0 if it doesn't exist."""
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0
 
 
 def confirm(keys):
@@ -542,7 +551,8 @@ def recognise(card, cfg):
         for b in batches:
             b["keys"] = {p: renamed.get(k, k) for p, k in b.get("keys", {}).items()}
         save_pending(batches)
-        confirm(renamed[k] for k in renamed if k in read_confirmed(cfg))
+        confirmed = read_confirmed(cfg)
+        confirm(renamed[k] for k in renamed if k in confirmed)
         checks = load_checks()
         if any(k in checks for k in renamed):
             checks.update({renamed[k]: checks[k] for k in renamed if k in checks})
@@ -1055,8 +1065,11 @@ def check_uploads(cfg):
     if checks != load_checks():
         save_checks(checks)
     save_pending(keep)
-    if confirmed:
-        backup_state(cfg)           # so another Mac knows these reached the server
+    # So another Mac knows these reached the server. Not on every check while a card uploads: each backup is a new
+    # file holding the whole history. Until it is written, another Mac only says "please check", never "safe".
+    if not keep or confirmed and time.time() - stamp_age(CONFIRMED_BACKUP) >= 3600:
+        backup_state(cfg)
+        CONFIRMED_BACKUP.touch()
     if waiting and not QUIET and not nextcloud_running():   # e.g. not set to launch at login
         if subprocess.run(["open", "-g", "-a", "Nextcloud"], capture_output=True).returncode == 0:
             log("Nextcloud was not running; started it so the uploads can finish")
@@ -1171,10 +1184,13 @@ def main():
                     data["cards"][info["id"]].pop("importing", None)
             if result and result[0]:
                 imported = True
+            before = read_cards().get(info["id"], {}).get("state")
             verify_card(rec, folder, cfg)
             rec = refresh_cards(cfg, quiet=True)["cards"][info["id"]]
             if result is None and (seen[card] or manual):    # nothing new on it: say where it stands
                 announce(rec, cfg, earlier=True)
+            elif rec["state"] == "safe" and before in ("check", "unconfirmed"):
+                announce(rec, cfg, earlier=True)    # cleared while it stayed in: the last word must not be a warning
     waiting = check_uploads(cfg)
     if manual and not done:     # button clicked with no card in: say whether uploads are done
         if waiting:

@@ -963,5 +963,41 @@ class SafeMeansConfirmed(Importer):
         self.run_app("--check")
         self.assertEqual(self.state(), "check")
 
+    def test_backups_are_not_written_on_every_check_while_uploading(self):
+        """Each backup is a new file in Nextcloud holding the whole history: one per 15-second check would pile up."""
+        folder = self.card()
+        for i in range(1, 21):
+            self.photo(folder, f"DSCF{i:04d}.RAF")
+        self.uploads("uploading")
+        self.run_app()
+        backups = lambda: len(list((self.cloud / "FujiImport").glob("backup-*.json")))
+        after_import = backups()
+        for i in range(2, 21, 2):                       # a few more files reach the server before each check
+            self.uploads("uploading", **{str(self.dest / f"DSCF{j:04d}.RAF"): "uploaded" for j in range(1, i)})
+            self.run_app("--check")
+        self.assertLessEqual(backups(), after_import + 1)
+        self.uploads("uploaded")
+        self.run_app("--check")                         # all done: the confirmations are backed up
+        self.assertEqual(self.state(), "safe")
+        latest = self.f.latest_backup(self.cloud / "FujiImport")[1]
+        self.assertEqual(len(latest["confirmed"]), 20)
+
+    def test_card_cleared_while_inserted_is_announced_safe(self):
+        """A "please check" that clears while the card stays in must be followed by "safe", not left as the last word."""
+        folder = self.card()
+        for i in (1, 2, 3):
+            self.photo(folder, f"DSCF{i:04d}.RAF")
+        self.uploads("uploading")
+        self.run_app()
+        hidden = self.t / "hidden"
+        shutil.move(self.dest / "DSCF0002.RAF", hidden)    # Nextcloud briefly shows the folder without it
+        self.uploads("uploaded")
+        self.run_app("--check")
+        self.assertEqual(self.state(), "check")
+        shutil.move(hidden, self.dest / "DSCF0002.RAF")
+        self.run_app()                                  # the 5-minute run, card still inserted
+        self.assertEqual(self.state(), "safe")
+        self.assertIn("is safe to format", self.log())
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
