@@ -379,6 +379,12 @@ test("focus area from ImageIO's {ExifAux} AFInfo, as read from a real X-T4 RAF")
     check(FocusPoint.area(exifAux: ["AFInfo": [n(0.5), n(0.5)]], orientation: 1) == nil, "too short")
     check(FocusPoint.area(exifAux: ["LensModel": "x"], orientation: 1) == nil, "missing")
     check(FocusPoint.area(exifAux: nil, orientation: 1) == nil, "no ExifAux")
+    // As the X-T4 writes it in its own JPEGs: strings, a fixed 0.05 size. The centre AF point (corner 0.475 + half
+    // of 0.05) lands on 0.5, which is what makes the corner + size reading right.
+    let centre = FocusPoint.area(exifAux: ["AFInfo": ["0.4751603", "0.4747596", "0.05", "0.05", "f"]], orientation: 1)
+    check(centre.map { near($0.center, 0.5001603, 0.4997596) } == true, "camera JPEG, centre point: \(String(describing: centre))")
+    let portrait = FocusPoint.area(exifAux: ["AFInfo": ["0.6847757", "0.3699519", "0.05", "0.05", "f"]], orientation: 8)
+    check(portrait.map { near($0.center, 0.3949519, 1 - 0.7097757) } == true, "camera JPEG, portrait: \(String(describing: portrait))")
 }
 
 try? fm.removeItem(at: runRoot)
