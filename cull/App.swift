@@ -74,7 +74,7 @@ enum Filter: String, CaseIterable, Identifiable {
         case .all: return "photo.on.rectangle"
         case .unmarked: return "circle.dashed"
         case .picks: return "star"
-        case .removing: return "trash"
+        case .removing: return "xmark.bin"
         }
     }
 }
@@ -1436,7 +1436,7 @@ enum SelfSnapshot {
                 }
             }
             let modes: [NSToolbar.DisplayMode] = [.iconAndLabel, .iconOnly, .labelOnly]
-            func shoot(_ i: Int) {
+            @MainActor func shoot(_ i: Int) {
                 guard i < modes.count, let tb = window.toolbar else { finish(); return }
                 tb.displayMode = modes[i]
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
@@ -1445,7 +1445,7 @@ enum SelfSnapshot {
                     shoot(i + 1)
                 }
             }
-            func finish() {
+            @MainActor func finish() {
                 if let original { window.toolbar?.displayMode = original }
                 if window.toolbar == nil { report += write(window, to: base + ".png") ? "wrote \(base).png\n" : "" }
                 try? report.write(toFile: base + ".txt", atomically: true, encoding: .utf8)
