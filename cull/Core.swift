@@ -337,8 +337,24 @@ enum Sharpness {
     /// tiles, taking a high percentile so a sharp subject on a soft background still scores high. `gray` is 8-bit
     /// luminance, row by row. Only comparable between similar pictures, such as the frames of one burst.
     static func score(gray: [UInt8], width w: Int, height h: Int, tile: Int = 32, percentile: Double = 0.9) -> Double {
-        guard w >= 3, h >= 3, gray.count >= w * h else { return 0 }
-        var tiles: [Double] = []
+        var tiles = tileDetail(gray: gray, width: w, height: h, tile: tile).map(\.detail)
+        guard !tiles.isEmpty else { return 0 }
+        tiles.sort()
+        return tiles[min(tiles.count - 1, Int(Double(tiles.count - 1) * percentile))]
+    }
+
+    /// Where the picture holds the most fine detail: the centre of the best tile, normalised to 0...1 (top-left
+    /// origin). The fallback for F when the camera didn't record its focus point. nil for a flat picture.
+    static func sharpestSpot(gray: [UInt8], width w: Int, height h: Int, tile: Int = 48) -> CGPoint? {
+        guard let best = tileDetail(gray: gray, width: w, height: h, tile: tile).max(by: { $0.detail < $1.detail }),
+              best.detail > 0 else { return nil }
+        return CGPoint(x: best.center.x / Double(w), y: best.center.y / Double(h))
+    }
+
+    /// Variance of the Laplacian per tile, with each tile's centre in pixels.
+    static func tileDetail(gray: [UInt8], width w: Int, height h: Int, tile: Int) -> [(center: CGPoint, detail: Double)] {
+        guard w >= 3, h >= 3, tile > 0, gray.count >= w * h else { return [] }
+        var tiles: [(center: CGPoint, detail: Double)] = []
         var ty = 1
         while ty < h - 1 {
             var tx = 1
@@ -353,14 +369,16 @@ enum Sharpness {
                         sum += l; sumSq += l * l; n += 1
                     }
                 }
-                if n > 0 { tiles.append(sumSq / n - (sum / n) * (sum / n)) }
+                if n > 0 {
+                    let cx = Double(tx) + Double(min(tile, w - 1 - tx)) / 2
+                    let cy = Double(ty) + Double(min(tile, h - 1 - ty)) / 2
+                    tiles.append((CGPoint(x: cx, y: cy), sumSq / n - (sum / n) * (sum / n)))
+                }
                 tx += tile
             }
             ty += tile
         }
-        guard !tiles.isEmpty else { return 0 }
-        tiles.sort()
-        return tiles[min(tiles.count - 1, Int(Double(tiles.count - 1) * percentile))]
+        return tiles
     }
 
     /// Photos taken within `gap` seconds of the one before form a burst (file times are whole seconds).

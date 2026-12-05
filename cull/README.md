@@ -23,7 +23,7 @@ Opened normally (Finder, `open`), it starts on the folder Fuji Import imports in
 | ← → ↑ ↓ | Move (↑ ↓ move a row in the grid) |
 | Space or Return | Grid ↔ large view |
 | Z or click | Large view: fit ↔ 100% (one photo pixel per screen pixel). Drag or scroll to pan, pinch to zoom. The spot is kept when you move to the next photo, to compare a burst |
-| F / G | Large view: 100% at the camera's focus point / hide or show the focus point frame |
+| F / G | Large view: 100% at the camera's focus point, or at the sharpest area if the photo has none recorded (other makes, converted JPEGs), saying so / hide or show the focus point frame |
 | Tab | Large view: the RAW, developed by macOS (downloads the RAF; neutral colours, no film simulation) ↔ the JPEG |
 | P | Pick (moves nothing; a filter for later) |
 | X | Delete both JPEG and RAW |

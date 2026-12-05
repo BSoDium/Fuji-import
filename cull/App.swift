@@ -262,13 +262,31 @@ final class CullModel: ObservableObject {
     }
 
     func zoomToFocus() {
-        guard let f = focusPoint else {
-            status = "The camera's focus point isn't recorded in this JPEG (the RAW is only read if it's already on this Mac)."
-            return
-        }
+        guard let f = focusPoint else { zoomToSharpest(); return }
+        status = "Focus point recorded by the camera"
         zoomCenter = f.center
         actualSize = true
         recenter += 1
+    }
+
+    /// For photos without a recorded focus point (other makes, edited or converted JPEGs): zoom to where the picture
+    /// is sharpest instead, and say so.
+    private func zoomToSharpest() {
+        guard let p = selected, let jpeg = p.jpeg else {
+            status = "No focus point recorded, and no JPEG to look for the sharpest area in."
+            NSSound.beep()
+            return
+        }
+        let id = p.id
+        Task {
+            let spot = await Task.detached(priority: .userInitiated) { FullImages.sharpestSpot(jpeg) }.value
+            guard selection == id else { return }
+            guard let spot else { status = "No focus point recorded, and no sharp area found."; return }
+            zoomCenter = spot
+            actualSize = true
+            recenter += 1
+            status = "This photo has no recorded focus point (not every camera saves one): showing its sharpest area instead."
+        }
     }
 
     /// Measures sharpness for this photo and the rest of its burst (hints compare frames within a burst). Reads
@@ -646,8 +664,20 @@ final class FullImages: @unchecked Sendable {
         return st.st_flags & 0x4000_0000 == 0
     }
 
+    /// Where the JPEG holds the most fine detail (normalised): F's fallback when no focus point was recorded.
+    static func sharpestSpot(_ url: URL) -> CGPoint? {
+        guard let (gray, w, h) = gray1600(url) else { return nil }
+        return Sharpness.sharpestSpot(gray: gray, width: w, height: h, tile: 48)
+    }
+
     /// The sharpness score of a JPEG, measured on a 1600-pixel version (fine enough to tell a missed focus).
     static func sharpness(_ url: URL) -> Double? {
+        guard let (gray, w, h) = gray1600(url) else { return nil }
+        return Sharpness.score(gray: gray, width: w, height: h, tile: 48)
+    }
+
+    /// The JPEG, upright, at most 1600 pixels, as 8-bit luminance.
+    static func gray1600(_ url: URL) -> ([UInt8], Int, Int)? {
         guard let src = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
               let img = CGImageSourceCreateThumbnailAtIndex(src, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -663,7 +693,7 @@ final class FullImages: @unchecked Sendable {
             ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
             return true
         }
-        return ok ? Sharpness.score(gray: gray, width: w, height: h, tile: 48) : nil
+        return ok ? (gray, w, h) : nil
     }
 
     /// The RAW developed by macOS (neutral settings, not Fujifilm's film simulation). Reading it makes Nextcloud
@@ -995,6 +1025,8 @@ enum Details {
             let o = props[kCGImagePropertyOrientation] as? Int ?? 1
             if let a = FocusPoint.area(exifAux: aux, orientation: o) {
                 pic.append(.init(label: "Focus point", value: String(format: "%.0f%% across, %.0f%% down", a.center.x * 100, a.center.y * 100)))
+            } else {
+                pic.append(.init(label: "Focus point", value: "Not recorded (F shows the sharpest area)"))
             }
             if !pic.isEmpty { out.append(.init(title: "Photo", rows: pic)) }
         } else if p.jpeg == nil {

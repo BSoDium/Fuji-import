@@ -412,6 +412,15 @@ test("shooting details are written as photographers read them") {
           "\(ExifFormat.bias(-0.7)) \(ExifFormat.bias(1))")
 }
 
+test("sharpest spot: the fallback for cameras that don't record a focus point") {
+    var g = pattern(192, 128, blur: 3)
+    let detail = pattern(192, 128, blur: 0)
+    for y in 70..<118 { for x in 130..<178 { g[y * 192 + x] = detail[y * 192 + x] } }   // sharp bottom right
+    let spot = Sharpness.sharpestSpot(gray: g, width: 192, height: 128, tile: 32)
+    check(spot.map { $0.x > 0.6 && $0.y > 0.5 } == true, "found bottom right: \(String(describing: spot))")
+    check(Sharpness.sharpestSpot(gray: [UInt8](repeating: 90, count: 64 * 64), width: 64, height: 64) == nil, "flat: none")
+}
+
 try? fm.removeItem(at: runRoot)
 print("\n\(passed) checks passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)
