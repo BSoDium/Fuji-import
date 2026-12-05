@@ -36,7 +36,7 @@ Opened normally (Finder, `open`), it starts on the folder Fuji Import imports in
 | I or ⌘I | Details panel: exposure, lens, focal length, ISO, date, focus point, and each file's size and Nextcloud state |
 | ⌘R / ⇧⌘R | Reload the folder / Show in Finder |
 
-Marking moves to the next photo. Nothing leaves the folder until ⌘⌫, and marks are kept between launches (`~/Library/Application Support/FujiCull/marks.json`), so a cull can be spread over several sittings. The filter at the top shows All, Unmarked, Picks or To remove.
+Marking moves to the next photo. The sidebar filters All Photos, Unmarked, Picks and To Remove, each with its count (⌃⌘S hides it). Opening the details panel doesn't move the photos (they scroll sideways, as in the Finder); ⌥⌘K lays them out again for the window as it is. Nothing leaves the folder until ⌘⌫, and marks are kept between launches (`~/Library/Application Support/FujiCull/marks.json`), so a cull can be spread over several sittings. The filter at the top shows All, Unmarked, Picks or To remove.
 
 ## Design
 

@@ -67,8 +67,35 @@ struct PreviewImage: View {
 // MARK: - Model
 
 enum Filter: String, CaseIterable, Identifiable {
-    case all = "All", unmarked = "Unmarked", picks = "Picks", removing = "To remove"
+    case all = "All Photos", unmarked = "Unmarked", picks = "Picks", removing = "To Remove"
     var id: String { rawValue }
+    var symbol: String {
+        switch self {
+        case .all: return "photo.on.rectangle"
+        case .unmarked: return "circle.dashed"
+        case .picks: return "star"
+        case .removing: return "trash"
+        }
+    }
+}
+
+/// The filters, with their counts, as a sidebar: on macOS a count belongs in a sidebar row's badge (as in Mail or
+/// Photos), not inside a segmented control's label.
+struct Sidebar: View {
+    @EnvironmentObject var model: CullModel
+
+    var body: some View {
+        List(selection: Binding<Filter?>(get: { model.filter }, set: { if let f = $0 { model.filter = f } })) {
+            Section("Cull") {
+                ForEach(Filter.allCases) { f in
+                    Label(f.rawValue, systemImage: f.symbol)
+                        .badge(model.count(f))
+                        .tag(f)
+                }
+            }
+        }
+        .navigationSplitViewColumnWidth(min: 170, ideal: 190, max: 260)
+    }
 }
 
 struct SystemTrash: Trasher {
@@ -103,6 +130,7 @@ final class CullModel: ObservableObject {
     @Published var focusPoint: FocusArea?   // of the photo in the loupe, if the camera recorded it
     @Published var showFocus = true
     @Published var showInfo = false
+    @Published var refit = 0                // bumped to lay the grid out again for the window as it is now
     @Published private(set) var cloud: [String: CloudState] = [:]    // per photo: its files' worst state
     @Published private(set) var syncSummary = SyncSummary()
     @Published private(set) var cloudRevision = 0
@@ -585,6 +613,7 @@ struct GridPane: View {
                 }
                 .onAppear { settledWidth = geo.size.width }
                 .onChange(of: geo.size.width) { _, w in if !model.showInfo { settledWidth = w } }
+                .onChange(of: model.refit) { _, _ in settledWidth = geo.size.width }   // like the Finder's Clean Up
                 .onChange(of: model.selection) { _, id in
                     if let id { withAnimation(.easeOut(duration: 0.12)) { proxy.scrollTo(id) } }
                 }
@@ -1156,6 +1185,15 @@ struct ContentView: View {
     @FocusState private var focused: Bool
 
     var body: some View {
+        NavigationSplitView {
+            Sidebar()
+        } detail: {
+            detail
+        }
+        .onChange(of: model.filter) { _, _ in focused = true }    // keys go back to the photos after a click on a filter
+    }
+
+    private var detail: some View {
         VStack(spacing: 0) {
             if model.folder == nil {
                 VStack(spacing: 12) {
@@ -1193,18 +1231,10 @@ struct ContentView: View {
                 Button { model.chooseFolder() } label: { Label("Choose Folder", systemImage: "folder") }
                     .help("Choose the folder to cull (⌘O)")
             }
-            ToolbarItem(placement: .principal) {
-                Picker("Show", selection: $model.filter) {
-                    ForEach(Filter.allCases) { f in Text("\(f.rawValue) \(model.count(f))").tag(f) }
-                }
-                .pickerStyle(.segmented)
-            }
             ToolbarItem(placement: .primaryAction) {
-                Button { model.prepareTrash() } label: {
-                    Label("Move to Trash (\(model.count(.removing)))", systemImage: "trash")
-                }
+                Button { model.prepareTrash() } label: { Label("Move to Trash", systemImage: "trash") }
                 .disabled(model.count(.removing) == 0)
-                .help("Moves the files marked for removal to the Trash (⌘⌫)")
+                .help("Move the \(model.count(.removing)) photos marked for removal to the Trash (⌘⌫)")
             }
             ToolbarItem(placement: .primaryAction) {
                 Button { model.showInfo.toggle() } label: { Label("Details", systemImage: "info.circle") }
@@ -1293,6 +1323,12 @@ struct FujiCullApp: App {
             CommandGroup(replacing: .newItem) {
                 Button("Open Folder…") { model.chooseFolder() }.keyboardShortcut("o")
                 Button("Reload") { model.reload() }.keyboardShortcut("r")
+            }
+            SidebarCommands()
+            InspectorCommands()
+            CommandGroup(after: .toolbar) {
+                Button("Fit Photos to Window") { model.refit += 1 }.keyboardShortcut("k", modifiers: [.command, .option])
+                Divider()
             }
             CommandMenu("Photo") {
                 Button("Pick") { model.mark(.pick) }
