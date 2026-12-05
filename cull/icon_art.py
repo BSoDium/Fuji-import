@@ -1,122 +1,134 @@
-# Generates the icon artwork (AppIcon.icon/Assets/*.svg and previews) for Fuji Cull. Needs Python 3 with shapely
-# and Pillow:  python3 icon_art.py svg 2 AppIcon.icon/Assets   |   python3 icon_art.py sheet levels.png
-# Level 2 is the one in use. The layers never overlap, so the order Icon Composer stacks them in does not matter.
-import math, json, os, sys
-from shapely.geometry import Polygon, Point, box, MultiPolygon
-from shapely.ops import unary_union
-from PIL import Image, ImageDraw, ImageFont
-SS=4
+# Generates Fuji Cull's icon artwork: the Icon Composer layers (AppIcon.icon/Assets/*.svg), a flat SVG of the whole
+# icon, PNG previews and the outlines make_icon.swift draws for the flat fallback.
+# Needs Python 3 with shapely and Pillow:   python3 icon_art.py <out-folder>
+# then copy <out>/Assets/*.svg and icon.json into AppIcon.icon/, and artwork.swift into make_icon.swift.
+#
+# The picture: a low sun behind a wide, dark Fuji, its jagged snowcap running down in streaks, the middle of the
+# snow line dipping into a check mark. Full bleed: macOS cuts the shape and adds the glass, depth and shadows.
+# The layers never overlap, so the order Icon Composer stacks them in doesn't change the picture.
+import json, math, os, sys
+from shapely.geometry import Polygon, Point, box
+from PIL import Image, ImageDraw
 
-def flank(x0,y0,x1,y1,n=40): return [(x0+(x1-x0)*i/n, y0+(y1-y0)*((i/n)**0.8)) for i in range(n+1)]
-L=flank(400,300,-40,1100); R=flank(624,300,1064,1100)
-def xat(fl,y):
-    for (x0,y0),(x1,y1) in zip(fl,fl[1:]):
-        if y0<=y<=y1: return x0+(x1-x0)*(y-y0)/(y1-y0)
+SKY, SKY_DARK = '#F4E7CB', '#1B1A22'
+LAYERS = {  # name: (light, dark)
+    'sun': ('#EF5F56', '#D2504A'),
+    'mountain': ('#201E26', '#3A3744'),
+    'snow': ('#FFFFFF', '#ECEAF2'),
+}
 
-def mountain(crater):
-    top=[(624,300),(512,300)] if not crater else [(624,300),(596,291),(566,304),(538,293),(510,305),(482,292),(452,303),(424,294)]
-    return Polygon(top+[(400,300)]+L[1:]+R[::-1][:-1])
+def flank(sign, n=60):
+    x0 = 438 if sign < 0 else 586
+    return [(x0 + sign * 520 * t, 418 + 360 * t ** 0.58) for t in (i / n for i in range(n + 1))]
 
-def teeth(p0,p1,n,amp,drips=()):
-    """Points from p0 to p1 with n downward teeth of height amp; drips: {index: extra length}."""
-    out=[]; dx,dy=p1[0]-p0[0],p1[1]-p0[1]
-    for i in range(n):
-        a=(p0[0]+dx*i/n, p0[1]+dy*i/n); m=(p0[0]+dx*(i+.5)/n, p0[1]+dy*(i+.5)/n)
-        out.append(a)
-        extra=dict(drips).get(i,0)
-        out.append((m[0], m[1]+amp+extra))
-    return out
+def y_on(fl, x):
+    for (x0, y0), (x1, y1) in zip(fl, fl[1:]):
+        if min(x0, x1) <= x <= max(x0, x1):
+            return y0 + (y1 - y0) * (x - x0) / (x1 - x0)
 
-def snowline(level):
-    A=(xat(L,462),462); N=(470,600); B=(xat(R,410),410)
-    if level==1: return [A,N,B]
-    drips={} if level<3 else None
-    left=teeth(A,N,2,13,{0:34} if level==3 else {})
-    right=teeth(N,B,4,13,{2:40} if level==3 else {})
-    return left+right+[B]
+def shapes():
+    left, right = flank(-1), flank(1)
+    summit = [(586, 418), (562, 410), (540, 420), (512, 408), (486, 419), (462, 409), (438, 418)]
+    mountain = Polygon(summit + left[1:] + [(-80, 1100), (1104, 1100)] + right[::-1][:-1])
+    # Snow line, left to right. Ragged at both ends with a few long streaks; in the middle a short drop and a long
+    # climb: the check mark.
+    line = [(206, y_on(left, 206) - 3),
+            (226, 650), (236, 668), (246, 694), (254, 672), (264, 652),        # short streak
+            (288, 660), (300, 676), (308, 708), (314, 730), (320, 708), (330, 668), (346, 650),  # long streak
+            (366, 638), (378, 626), (390, 640),           # a shoulder before the check
+            (478, 708),                                   # the notch: short drop in, long climb out
+            (544, 648), (552, 664), (560, 650), (640, 572),
+            (662, 590), (672, 612), (680, 644), (688, 618), (700, 600),       # streak
+            (724, 612), (738, 640), (748, 680), (756, 700), (764, 676), (772, 638), (792, 632),  # long streak
+            (810, 660), (818, 688), (826, 664), (846, 652), (866, y_on(right, 866) - 3)]
+    above = Polygon([(-200, line[0][1])] + line + [(1300, line[-1][1]), (1300, -200), (-200, -200)])
+    snow = mountain.intersection(above)
+    body = mountain.difference(snow)
+    sun = Point(512, 452).buffer(318, resolution=128).difference(mountain).intersection(box(0, 0, 1024, 1024))
+    return {'sun': sun, 'mountain': body.intersection(box(-80, 0, 1104, 1100)), 'snow': snow}
 
-def design(level):
-    M=mountain(level>=2)
-    line=snowline(level)
-    # left end goes out past the left flank, right end past the right flank, then up
-    above=Polygon([(-200,line[0][1])]+line+[(1300,line[-1][1]),(1300,-200),(-200,-200)])
-    snow=M.intersection(above)
-    body=M.difference(snow)
-    layers=[]
-    sky_fg=None
-    if level>=2:
-        sun=Point(712,330).buffer(128,resolution=64).difference(M)
-        layers.append(('sun',sun,'#FFE6B8','#C9A9D9'))
-    fg=None; cloud=None
-    if level>=3:
-        # a low cloud band across the flanks and a dark ridge in front
-        c=[]
-        for cx,cy,w,h in [(300,800,380,40),(860,760,300,36)]:
-            c.append(box(cx-w/2+h/2,cy-h/2,cx+w/2-h/2,cy+h/2).union(Point(cx-w/2+h/2,cy).buffer(h/2,resolution=32)).union(Point(cx+w/2-h/2,cy).buffer(h/2,resolution=32)))
-        cloud=unary_union(c).intersection(box(0,0,1024,1024))
-        ridge=Polygon([(-50,1100),(-50,930)]+[(x, 930-60*math.sin(math.pi*(x+50)/700)**2 if x<650 else 925-40*math.sin(math.pi*(x-650)/500)**2) for x in range(-50,1101,25)]+[(1100,1100)])
-        fg=ridge.intersection(box(-50,0,1100,1100))
-        body=body.difference(fg).difference(cloud); snow=snow.difference(cloud)
-        cloud=cloud.difference(fg)
-    if level>=2:
-        # two faces: lit from the left, the right side in shade, split along a ridge from the notch
-        shade=Polygon([(468,566),(600,1200),(1300,1200),(1300,-200),(560,-200)])
-        lit=body.difference(shade); dark=body.intersection(shade)
-        layers+= [('mountain-lit',lit,'#3C4590','#5A63A8'),('mountain-shade',dark,'#272C58','#3F4680')]
-    else:
-        layers.append(('mountain',body,'#2E3460','#4A507F'))
-    layers.append(('snow',snow,'#FFFFFF','#F2F2F7'))
-    if cloud is not None: layers.append(('cloud',cloud,'#FFF4EA','#8E8AAE'))
-    if fg is not None: layers.append(('ridge',fg,'#1B1F3E','#0F1124'))
-    return layers
+def rings(g):
+    parts = list(g.geoms) if hasattr(g, 'geoms') else [g]
+    return [p for p in parts if p.geom_type == 'Polygon' and not p.is_empty]
 
-SKY=[(0,(1.0,.80,.52)),(.62,(.98,.52,.33)),(1,(.86,.30,.27))]
-SKYD=[(0,(.20,.18,.30)),(1,(.07,.07,.11))]
-def vgrad(S,stops):
-    im=Image.new('RGBA',(1,S)); 
-    for y in range(S):
-        t=y/(S-1)
-        for i in range(len(stops)-1):
-            if stops[i][0]<=t<=stops[i+1][0]:
-                u=(t-stops[i][0])/(stops[i+1][0]-stops[i][0]); c=[stops[i][1][j]+(stops[i+1][1][j]-stops[i][1][j])*u for j in range(3)]
-        im.putpixel((0,y),tuple(int(v*255) for v in c)+(255,))
-    return im.resize((S,S))
-def polys(g):
-    if g.is_empty: return []
-    return list(g.geoms) if hasattr(g,'geoms') else [g]
-def render(level,px,dark=False):
-    S=1024*SS; im=vgrad(S,SKYD if dark else SKY); d=ImageDraw.Draw(im)
-    for name,g,cl,cd in design(level):
-        for p in polys(g):
-            if p.geom_type!='Polygon': continue
-            d.polygon([(x*SS,y*SS) for x,y in p.exterior.coords],fill=cd if dark else cl)
-            for hole in p.interiors:
-                d.polygon([(x*SS,y*SS) for x,y in hole.coords],fill=None)
-    tile=im.resize((824*SS,824*SS),Image.LANCZOS)
-    m=Image.new('L',tile.size,0); ImageDraw.Draw(m).rounded_rectangle((0,0,tile.size[0]-1,tile.size[1]-1),185*SS,fill=255)
-    out=Image.new('RGBA',(S,S),(0,0,0,0)); out.paste(tile,(100*SS,100*SS),m)
-    return out.resize((px,px),Image.LANCZOS)
+def path(g):
+    def ring(c):
+        return 'M' + ' L'.join(f'{x:.1f},{y:.1f}' for x, y in list(c)[:-1]) + ' Z'
+    return ' '.join(ring(p.exterior.coords) + ''.join(' ' + ring(h.coords) for h in p.interiors) for p in rings(g))
 
-def svg(g,color):
-    def ring(c): return "M"+" L".join(f"{x:.1f},{y:.1f}" for x,y in list(c)[:-1])+" Z"
-    ds=" ".join(ring(p.exterior.coords)+" "+" ".join(ring(h.coords) for h in p.interiors) for p in polys(g) if p.geom_type=='Polygon')
-    return f'<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">\n  <path fill="{color}" fill-rule="evenodd" d="{ds}"/>\n</svg>\n'
+HEAD = '<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">\n'
 
-if __name__=='__main__':
-    if sys.argv[1]=='sheet':
-        f=ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',28)
-        W=3*600+40; im=Image.new('RGBA',(W,1060),(236,236,240,255)); dd=ImageDraw.Draw(im)
-        dd.rectangle((0,560,W,1060),fill=(30,30,34,255))
-        for i,(lv,lab) in enumerate([(1,'1  As sent'),(2,'2  Faceted, jagged snowcap, sun'),(3,'3  Plus snow gullies, cloud, ridge')]):
-            x=30+i*600
-            im.alpha_composite(render(lv,470),(x,20)); dd.text((x+10,500),lab,fill=(40,40,40),font=f)
-            im.alpha_composite(render(lv,300,True),(x,590))
-            xx=x+320
-            for p in (128,32,16):
-                im.alpha_composite(render(lv,p),(xx,590)); im.alpha_composite(render(lv,p,True),(xx,740)); xx+=p+14
-        im.convert('RGB').save(sys.argv[2])
-    elif sys.argv[1]=='svg':
-        lv=int(sys.argv[2]); out=sys.argv[3]; names=[]
-        for name,g,cl,cd in design(lv):
-            open(os.path.join(out,name+'.svg'),'w').write(svg(g,cl)); names.append((name,cl,cd))
-        print(json.dumps(names))
+def write_svgs(out):
+    os.makedirs(os.path.join(out, 'Assets'), exist_ok=True)
+    s = shapes()
+    for name, (light, _) in LAYERS.items():
+        with open(os.path.join(out, 'Assets', name + '.svg'), 'w') as f:
+            f.write(HEAD + f'  <path fill="{light}" fill-rule="evenodd" d="{path(s[name])}"/>\n</svg>\n')
+    for dark in (False, True):
+        body = f'  <rect width="1024" height="1024" fill="{SKY_DARK if dark else SKY}"/>\n'
+        for name, cols in LAYERS.items():
+            body += f'  <path fill="{cols[dark]}" fill-rule="evenodd" d="{path(s[name])}"/>\n'
+        with open(os.path.join(out, 'fuji-cull-icon' + ('-dark' if dark else '') + '.svg'), 'w') as f:
+            f.write(HEAD + body + '</svg>\n')
+    return s
+
+def p3(h):
+    h = h.lstrip('#')
+    return 'display-p3:' + ','.join(f'{int(h[i:i + 2], 16) / 255:.3f}' for i in (0, 2, 4)) + ',1.0'
+
+def icon_json():
+    def layer(name):
+        return {'name': name, 'image-name': name + '.svg', 'glass': False,
+                'fill-specializations': [{'appearance': 'dark', 'value': {'solid': p3(LAYERS[name][1])}}]}
+    shadow = {'kind': 'neutral', 'opacity': 0.5}
+    return {
+        'color-space-for-untagged-svg-colors': 'display-p3',
+        'fill': {'automatic-gradient': p3(SKY)},
+        'fill-specializations': [{'appearance': 'dark', 'value': {'automatic-gradient': p3(SKY_DARK)}}],
+        'groups': [
+            {'name': 'Snow', 'specular': True, 'shadow': shadow, 'layers': [layer('snow')]},
+            {'name': 'Mountain', 'specular': True, 'shadow': shadow, 'layers': [layer('mountain')]},
+            {'name': 'Sun', 'specular': True, 'shadow': {'kind': 'layerColor', 'opacity': 0.4}, 'layers': [layer('sun')]},
+        ],
+        'supported-platforms': {'squares': {'platforms': ['macOS']}},
+    }
+
+def render(s, px, dark=False, tile=True, ss=4):
+    S = 1024 * ss
+    im = Image.new('RGBA', (S, S), SKY_DARK if dark else SKY)
+    d = ImageDraw.Draw(im)
+    for name, cols in LAYERS.items():
+        for p in rings(s[name]):
+            d.polygon([(x * ss, y * ss) for x, y in p.exterior.coords], fill=cols[dark])
+    if tile:  # into the macOS tile: 824 grid, radius 185, as the system shows a full-bleed icon
+        t = im.resize((824 * ss, 824 * ss), Image.LANCZOS)
+        m = Image.new('L', t.size, 0)
+        ImageDraw.Draw(m).rounded_rectangle((0, 0, t.size[0] - 1, t.size[1] - 1), 185 * ss, fill=255)
+        im = Image.new('RGBA', (S, S), (0, 0, 0, 0))
+        im.paste(t, (100 * ss, 100 * ss), m)
+    return im.resize((px, px), Image.LANCZOS)
+
+def swift(s):
+    def col(h):
+        h = h.lstrip('#')
+        return 'rgb(%.3f, %.3f, %.3f)' % tuple(int(h[i:i + 2], 16) / 255 for i in (0, 2, 4))
+    out = ['// Generated by icon_art.py (1024 canvas, y down): layer name, colour, outlines.',
+           f'let sky = {col(SKY)}', 'let artwork: [(String, CGColor, [[CGPoint]])] = [']
+    for name, (light, _) in LAYERS.items():
+        out.append(f'    ("{name}", {col(light)}, [')
+        for p in rings(s[name]):
+            out.append('        [' + ', '.join(f'CGPoint(x: {x:.1f}, y: {y:.1f})' for x, y in list(p.exterior.coords)[:-1]) + '],')
+        out.append('    ]),')
+    out.append(']')
+    return '\n'.join(out) + '\n'
+
+if __name__ == '__main__':
+    out = sys.argv[1]
+    s = write_svgs(out)
+    with open(os.path.join(out, 'icon.json'), 'w') as f:
+        json.dump(icon_json(), f, indent=2)
+    with open(os.path.join(out, 'artwork.swift'), 'w') as f:
+        f.write(swift(s))
+    for dark in (False, True):
+        for px in (1024, 128, 64, 32, 16):
+            render(s, px, dark).save(os.path.join(out, f'icon-{px}{"-dark" if dark else ""}.png'))
