@@ -1298,8 +1298,10 @@ struct ContentView: View {
         .fixedSize()
     }
 
-    /// As Mail does under a mailbox's name: what the window shows, then the Nextcloud state.
+    /// Under the folder's name: the Nextcloud state (the counts are in the footer), as Mail puts a mailbox's state
+    /// under its name. Kept short: the title area shares the toolbar with the filters.
     private var subtitle: String {
+        if countStyle == .footer { return model.syncSummary.text }
         let n = model.visible.count
         let shown = model.filter == .all ? "\(n) photo\(n == 1 ? "" : "s")" : "\(n) of \(model.count(.all)) photos"
         return "\(shown) · \(model.syncSummary.text)"
@@ -1472,14 +1474,14 @@ enum SelfSnapshot {
             }
             let originalStyle = UserDefaults.standard.string(forKey: "filterCountStyle")
             let shots: [(NSToolbar.DisplayMode, CountStyle)] = [(.iconOnly, .footer), (.iconOnly, .segments),
-                                                                (.iconAndLabel, .footer), (.labelOnly, .footer)]
+                                                                (.iconAndLabel, .footer)]
             @MainActor func shoot(_ i: Int) {
                 guard i < shots.count, let tb = window.toolbar else { finish(); return }
                 tb.displayMode = shots[i].0
                 UserDefaults.standard.set(shots[i].1.rawValue, forKey: "filterCountStyle")
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                     let file = "\(base)-counts-in-\(shots[i].1.rawValue)-\(name(shots[i].0)).png"
-                    report += write(window, to: file) ? "wrote \(file)\n" : "could not draw \(file)\n"
+                    report += write(window, to: file) ? "wrote \(file) (\(lastMethod))\n" : "could not draw \(file)\n"
                     shoot(i + 1)
                 }
             }
@@ -1494,6 +1496,8 @@ enum SelfSnapshot {
         }
     }
 
+    private static var lastMethod = ""
+
     private static func name(_ m: NSToolbar.DisplayMode) -> String {
         switch m {
         case .iconAndLabel: return "icon-and-text"
@@ -1503,8 +1507,23 @@ enum SelfSnapshot {
         }
     }
 
-    /// Draws the window's frame view (title bar and toolbar as well as the content) at the screen's resolution.
+    /// Asks the window server for the window as it is on screen, vibrancy and Liquid Glass included. An app may
+    /// capture its own windows without Screen Recording permission. CGWindowListCreateImage is hidden from Swift in
+    /// recent SDKs, so it is looked up at run time; when it's gone, the window draws itself instead (`cacheDisplay`),
+    /// which can miss what the window server composites, such as the label of a selected segment.
     private static func write(_ window: NSWindow, to path: String) -> Bool {
+        typealias Capture = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
+        if let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage") {   // RTLD_DEFAULT
+            let capture = unsafeBitCast(sym, to: Capture.self)
+            // option 8 = this window only; image options 1 | 8 = without its shadow, at full resolution
+            if let image = capture(.null, 8, UInt32(window.windowNumber), 1 | 8)?.takeRetainedValue(),
+               let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]),
+               (try? png.write(to: URL(fileURLWithPath: path))) != nil {
+                lastMethod = "window server"
+                return true
+            }
+        }
+        lastMethod = "self-drawn"
         guard let view = window.contentView?.superview ?? window.contentView,
               let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return false }
         view.cacheDisplay(in: view.bounds, to: rep)

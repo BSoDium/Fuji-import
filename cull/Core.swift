@@ -501,10 +501,10 @@ struct SyncSummary: Equatable {
 
     var text: String {
         if total == 0 { return "No photos" }
-        if local == total { return "Not in a Nextcloud folder" }
+        if local == total { return "Not in Nextcloud" }
         if errors > 0 { return "Nextcloud: \(errors) upload error\(errors == 1 ? "" : "s")" }
-        if pending > 0 { return "Nextcloud: uploading \(pending) of \(total) files" }
-        return "Nextcloud: all \(total) files uploaded"
+        if pending > 0 { return "Nextcloud: uploading \(pending) of \(total)" }
+        return "Nextcloud: all uploaded"
     }
 
     /// The photo's worst state: an error, then a pending upload, else its files' common state.
