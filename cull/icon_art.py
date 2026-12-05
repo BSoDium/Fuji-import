@@ -3,8 +3,8 @@
 # Needs Python 3 with shapely and Pillow:   python3 icon_art.py <out-folder>
 # then copy <out>/Assets/*.svg and icon.json into AppIcon.icon/, and artwork.swift into make_icon.swift.
 #
-# The picture: a low sun behind a wide, dark Fuji, its jagged snowcap running down in streaks, the middle of the
-# snow line dipping into a check mark. Full bleed: macOS cuts the shape and adds the glass, depth and shadows.
+# The picture: a low sun behind a wide, dark Fuji with a broad summit; its snowcap, rimmed in rock, runs down in
+# streaks that fan out with the slopes, the middle of the snow line dipping into a check mark. Full bleed: macOS cuts the shape and adds the glass, depth and shadows.
 # The layers never overlap, so the order Icon Composer stacks them in doesn't change the picture.
 import json, math, os, sys
 from shapely.geometry import Polygon, Point, box
@@ -18,31 +18,52 @@ LAYERS = {  # name: (light, dark)
 }
 
 def flank(sign, n=60):
-    x0 = 438 if sign < 0 else 586
-    return [(x0 + sign * 520 * t, 418 + 360 * t ** 0.58) for t in (i / n for i in range(n + 1))]
+    # Wide, concave flanks from a broad summit, as Fuji stands: steep near the top, flattening out below.
+    x0, y0 = (424, 432) if sign < 0 else (604, 414)
+    return [(x0 + sign * 540 * t, y0 + 350 * t ** 0.68) for t in (i / n for i in range(n + 1))]
 
 def y_on(fl, x):
     for (x0, y0), (x1, y1) in zip(fl, fl[1:]):
         if min(x0, x1) <= x <= max(x0, x1):
             return y0 + (y1 - y0) * (x - x0) / (x1 - x0)
 
+def streak(x, y, width, length):
+    """A valley of snow running down the slope from (x, y): it leans the way the slope falls (outward on the
+    flanks, straight down in the middle) and bends a little as it goes, so it follows the mountain's curve."""
+    lean = max(-1.0, min(1.0, (x - 512) / 380))
+    a = math.radians(38 * lean)
+    tip = (x + length * math.sin(a), y + length * math.cos(a))
+    ctrl = (x + 0.55 * length * math.sin(a * 0.4), y + 0.55 * length * math.cos(a * 0.4))   # bends outward lower down
+    def side(x0):
+        start = (x0, y)
+        c = (ctrl[0] + (x0 - x) * 0.35, ctrl[1])
+        return [((1 - t) ** 2 * start[0] + 2 * (1 - t) * t * c[0] + t * t * tip[0],
+                 (1 - t) ** 2 * start[1] + 2 * (1 - t) * t * c[1] + t * t * tip[1]) for t in (i / 8 for i in range(9))]
+    left_side, right_side = side(x - width / 2), side(x + width / 2)
+    return left_side + right_side[::-1][1:]
+
 def shapes():
     left, right = flank(-1), flank(1)
-    summit = [(586, 418), (562, 410), (540, 420), (512, 408), (486, 419), (462, 409), (438, 418)]
+    # A broad summit, slightly higher on the right, with a soft shoulder at each end: no teeth.
+    summit = [(604, 414), (580, 409), (540, 412), (500, 417), (462, 423), (440, 426), (424, 432)]
     mountain = Polygon(summit + left[1:] + [(-80, 1100), (1104, 1100)] + right[::-1][:-1])
-    # Snow line, left to right. Ragged at both ends with a few long streaks; in the middle a short drop and a long
-    # climb: the check mark.
-    line = [(206, y_on(left, 206) - 3),
-            (226, 650), (236, 668), (246, 694), (254, 672), (264, 652),        # short streak
-            (288, 660), (300, 676), (308, 708), (314, 730), (320, 708), (330, 668), (346, 650),  # long streak
-            (366, 638), (378, 626), (390, 640),           # a shoulder before the check
-            (478, 708),                                   # the notch: short drop in, long climb out
-            (544, 648), (552, 664), (560, 650), (640, 572),
-            (662, 590), (672, 612), (680, 644), (688, 618), (700, 600),       # streak
-            (724, 612), (738, 640), (748, 680), (756, 700), (764, 676), (772, 638), (792, 632),  # long streak
-            (810, 660), (818, 688), (826, 664), (846, 652), (866, y_on(right, 866) - 3)]
+    mountain = mountain.buffer(-14, join_style=1).buffer(14, join_style=1)     # round the summit's shoulders
+    # Snow line, left to right: a gentle edge between streaks; in the middle a short drop and a long climb, the
+    # check mark.
+    base = [(196, y_on(left, 196) + 6), (232, 640), (290, 646), (340, 636), (392, 618),
+            (478, 704),                                    # the notch
+            (556, 640), (640, 578), (700, 600), (760, 622), (814, 640), (872, y_on(right, 872) + 6)]
+    streaks = {(232, 640): (24, 46), (290, 646): (30, 86), (340, 636): (22, 40),
+               (700, 600): (26, 52), (760, 622): (30, 92), (814, 640): (22, 46)}
+    line = []
+    for p in base:
+        if p in streaks:
+            line += streak(p[0], p[1], *streaks[p])
+        else:
+            line.append(p)
     above = Polygon([(-200, line[0][1])] + line + [(1300, line[-1][1]), (1300, -200), (-200, -200)])
-    snow = mountain.intersection(above)
+    # The rock shows as a dark rim all round the snow, as in a woodcut.
+    snow = mountain.buffer(-16, join_style=1).intersection(above)
     body = mountain.difference(snow)
     sun = Point(512, 452).buffer(318, resolution=128).difference(mountain).intersection(box(0, 0, 1024, 1024))
     return {'sun': sun, 'mountain': body.intersection(box(-80, 0, 1104, 1100)), 'snow': snow}
