@@ -1,0 +1,63 @@
+# Runs the tests that need no camera, no real card and no Nextcloud.
+# tests/card-check.sh (a real SD card) and anything that touches the real install stay manual, on the Mac.
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  importer-linux:
+    name: Importer unit tests (Linux, Python 3.9)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.9"   # macOS's /usr/bin/python3, which the LaunchAgent runs
+      - run: python3 tests/test_importer.py -v
+
+  importer-macos:
+    name: Importer scenarios on virtual FAT cards (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tool versions
+        run: sw_vers; /usr/bin/python3 --version; swiftc --version
+      - name: Build the Swift helpers as install.sh does (nothing is installed)
+        run: |
+          out="$RUNNER_TEMP/build"; mkdir -p "$out"
+          swiftc -O upload_status.swift -o "$out/upload-status"
+          swiftc -O app/main.swift -o "$out/Fuji Import"
+      - name: tests/run.sh (hdiutil disk images, then tests/test_importer.py)
+        run: tests/run.sh
+
+  cull-macos:
+    name: Fuji Cull build and core tests (macOS)
+    runs-on: macos-26   # the app uses macOS 26 APIs (Liquid Glass), so it needs the macOS 26 SDK
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Is Fuji Cull in this commit?
+        id: cull
+        run: '[ -f cull/build.sh ] && echo present=true >> "$GITHUB_OUTPUT" || echo "No cull/ here: skipped."'
+      - name: Tool versions
+        if: steps.cull.outputs.present == 'true'
+        run: sw_vers; swiftc --version
+      - name: Core tests (temporary folders only)
+        if: steps.cull.outputs.present == 'true'
+        run: cull/build.sh test
+      - name: Build the app (left in cull/build, not installed)
+        if: steps.cull.outputs.present == 'true'
+        run: cull/build.sh
