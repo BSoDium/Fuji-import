@@ -393,6 +393,12 @@ enum Sharpness {
 
 // MARK: - Focus point
 
+/// Where the camera focused, normalised to 0...1 in the upright image; `size` is the AF area's, when recorded.
+struct FocusArea: Equatable {
+    var center: CGPoint
+    var size: CGSize?
+}
+
 enum FocusPoint {
     /// Fujifilm's maker note "FocusPixel" (tag 0x1031): x, y in the unrotated image. Returns it normalised to 0...1
     /// in the upright image, or nil if it is missing or doesn't fit the image. How ImageIO exposes the tag (name or
@@ -409,11 +415,40 @@ enum FocusPoint {
         guard nums.count >= 2 else { return nil }
         let x = nums[0] / Double(width), y = nums[1] / Double(height)
         guard (0...1).contains(x), (0...1).contains(y) else { return nil }
+        return upright(CGPoint(x: x, y: y), orientation: orientation)
+    }
+
+    /// ImageIO's {ExifAux} "AFInfo", as macOS reads it from an X-T4 RAF: a flat array of AF areas, five values each,
+    /// e.g. [0.5450634, 0.475034, 0.04981884, 0.04993207, "f", <the same again>]. The four numbers are x, y, width
+    /// and height as fractions of the unrotated image, x, y being the area's top-left corner: on a sample focused on
+    /// a colour chart, corner + half the size lands on the chart's centre (0.57, 0.50), the corner itself doesn't.
+    /// The fifth value's meaning is unknown and ignored. Returns the first area that fits in the image.
+    static func area(exifAux: [String: Any]?, orientation: Int) -> FocusArea? {
+        guard let values = exifAux?["AFInfo"] as? [Any] else { return nil }
+        func number(_ v: Any) -> Double? {
+            if let s = v as? String { return Double(s) }
+            if let n = v as? NSNumber { return n.doubleValue }
+            return nil
+        }
+        var i = 0
+        while i + 4 <= values.count {
+            let n = values[i..<i + 4].compactMap(number)
+            i += 5
+            guard n.count == 4, n[2] > 0, n[3] > 0, n[0] >= 0, n[1] >= 0, n[0] + n[2] <= 1, n[1] + n[3] <= 1 else { continue }
+            let c = upright(CGPoint(x: n[0] + n[2] / 2, y: n[1] + n[3] / 2), orientation: orientation)
+            let sideways = orientation >= 5 && orientation <= 8
+            return FocusArea(center: c, size: sideways ? CGSize(width: n[3], height: n[2]) : CGSize(width: n[2], height: n[3]))
+        }
+        return nil
+    }
+
+    /// A normalised point in the unrotated image, moved to where it is once the photo stands upright.
+    static func upright(_ p: CGPoint, orientation: Int) -> CGPoint {
         switch orientation {
-        case 3: return CGPoint(x: 1 - x, y: 1 - y)
-        case 6: return CGPoint(x: 1 - y, y: x)       // rotated 90° clockwise to stand upright
-        case 8: return CGPoint(x: y, y: 1 - x)
-        default: return CGPoint(x: x, y: y)
+        case 3: return CGPoint(x: 1 - p.x, y: 1 - p.y)
+        case 6: return CGPoint(x: 1 - p.y, y: p.x)       // rotated 90° clockwise to stand upright
+        case 8: return CGPoint(x: p.y, y: 1 - p.x)
+        default: return p
         }
     }
 }

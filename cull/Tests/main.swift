@@ -360,6 +360,27 @@ test("focus point: normalised, rotated with the photo, ignored when missing or o
     check(FocusPoint.normalised(makerFuji: nil, width: 6240, height: 4160, orientation: 1) == nil, "no maker note")
 }
 
+test("focus area from ImageIO's {ExifAux} AFInfo, as read from a real X-T4 RAF") {
+    // Verbatim from DSCF0266.RAF (raw.pixls.us, CC0): NSNumbers, then the string "f", repeated.
+    let n = { (d: Double) in NSNumber(value: d) }
+    let aux: [String: Any] = ["AFInfo": [n(0.5450634), n(0.475034), n(0.04981884), n(0.04993207), "f",
+                                         n(0.5450634), n(0.475034), n(0.04981884), n(0.04993207), "f"] as [Any],
+                              "FocusMode": 1, "LensModel": "XF16-55mmF2.8 R LM WR"]
+    let near = { (a: CGPoint, x: Double, y: Double) in abs(a.x - x) < 0.0001 && abs(a.y - y) < 0.0001 }
+    let up = FocusPoint.area(exifAux: aux, orientation: 1)
+    check(up.map { near($0.center, 0.5699728, 0.50000) } == true, "upright centre: \(String(describing: up))")
+    check(up?.size.map { abs($0.width - 0.04981884) < 1e-6 && abs($0.height - 0.04993207) < 1e-6 } == true, "size")
+    let cw = FocusPoint.area(exifAux: aux, orientation: 6)
+    check(cw.map { near($0.center, 1 - 0.5000, 0.5699728) } == true, "rotated cw: \(String(describing: cw))")
+    check(cw?.size.map { abs($0.width - 0.04993207) < 1e-6 } == true, "rotated size swaps")
+    check(FocusPoint.area(exifAux: ["AFInfo": ["0.2", "0.3", "0.1", "0.1", "t"]], orientation: 1)?.center == CGPoint(x: 0.25, y: 0.35),
+          "numbers as text")
+    check(FocusPoint.area(exifAux: ["AFInfo": [n(0.98), n(0.5), n(0.05), n(0.05), "f"]], orientation: 1) == nil, "outside")
+    check(FocusPoint.area(exifAux: ["AFInfo": [n(0.5), n(0.5)]], orientation: 1) == nil, "too short")
+    check(FocusPoint.area(exifAux: ["LensModel": "x"], orientation: 1) == nil, "missing")
+    check(FocusPoint.area(exifAux: nil, orientation: 1) == nil, "no ExifAux")
+}
+
 try? fm.removeItem(at: runRoot)
 print("\n\(passed) checks passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

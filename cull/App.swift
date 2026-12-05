@@ -93,7 +93,7 @@ final class CullModel: ObservableObject {
     @Published var showRAW = false          // loupe shows the developed RAW (downloads it); reset on every move
     var zoomCenter = CGPoint(x: 0.5, y: 0.5) // kept from photo to photo, to compare the same spot in a burst
     @Published var recenter = 0             // bumped to move the 100% view to zoomCenter
-    @Published var focusPoint: CGPoint?     // of the photo in the loupe, if the camera recorded it
+    @Published var focusPoint: FocusArea?   // of the photo in the loupe, if the camera recorded it
     @Published var showFocus = true
     @Published private(set) var sharpness: [String: Double] = [:]
     @Published private(set) var hints: [String: Sharpness.Hint] = [:]
@@ -220,8 +220,11 @@ final class CullModel: ObservableObject {
     }
 
     func zoomToFocus() {
-        guard let f = focusPoint else { status = "The camera's focus point isn't recorded in this JPEG."; return }
-        zoomCenter = f
+        guard let f = focusPoint else {
+            status = "The camera's focus point isn't recorded in this JPEG (the RAW is only read if it's already on this Mac)."
+            return
+        }
+        zoomCenter = f.center
         actualSize = true
         recenter += 1
     }
@@ -554,14 +557,35 @@ final class FullImages: @unchecked Sendable {
         return img
     }
 
-    /// Where the camera focused, from the JPEG's Fujifilm maker note (no RAW is read). nil if not recorded.
-    static func focusPoint(_ url: URL) -> CGPoint? {
-        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let p = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] else { return nil }
-        let fuji = p[kCGImagePropertyMakerFujiDictionary] as? [String: Any]
-        return FocusPoint.normalised(makerFuji: fuji, width: p[kCGImagePropertyPixelWidth] as? Int ?? 0,
-                                     height: p[kCGImagePropertyPixelHeight] as? Int ?? 0,
-                                     orientation: p[kCGImagePropertyOrientation] as? Int ?? 1)
+    /// Where the camera focused: the JPEG's AF area ({ExifAux} AFInfo), else its Fujifilm maker note, else the
+    /// RAF's AF area, but only if the RAF is already on this Mac: reading an online-only file would make Nextcloud
+    /// download it. nil if not recorded.
+    static func focusArea(jpeg: URL?, raw: URL?) -> FocusArea? {
+        func properties(_ url: URL) -> [CFString: Any]? {
+            guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+            return CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]
+        }
+        if let jpeg, let p = properties(jpeg) {
+            let orientation = p[kCGImagePropertyOrientation] as? Int ?? 1
+            if let a = FocusPoint.area(exifAux: p[kCGImagePropertyExifAuxDictionary] as? [String: Any],
+                                       orientation: orientation) { return a }
+            if let c = FocusPoint.normalised(makerFuji: p[kCGImagePropertyMakerFujiDictionary] as? [String: Any],
+                                             width: p[kCGImagePropertyPixelWidth] as? Int ?? 0,
+                                             height: p[kCGImagePropertyPixelHeight] as? Int ?? 0,
+                                             orientation: orientation) { return FocusArea(center: c, size: nil) }
+        }
+        if let raw, isLocal(raw), let p = properties(raw) {
+            return FocusPoint.area(exifAux: p[kCGImagePropertyExifAuxDictionary] as? [String: Any],
+                                   orientation: p[kCGImagePropertyOrientation] as? Int ?? 1)
+        }
+        return nil
+    }
+
+    /// False for a file whose content isn't on this Mac (SF_DATALESS: online only in Nextcloud), or that can't be read.
+    static func isLocal(_ url: URL) -> Bool {
+        var st = stat()
+        guard stat(url.path, &st) == 0 else { return false }
+        return st.st_flags & 0x4000_0000 == 0
     }
 
     /// The sharpness score of a JPEG, measured on a 1600-pixel version (fine enough to tell a missed focus).
@@ -618,8 +642,8 @@ final class ImageCanvas: NSView {
 
     func show(_ image: CGImage) { layer?.contents = image }
 
-    /// The camera's focus point, drawn as a small frame on the photo.
-    var focus: CGPoint? { didSet { needsLayout = true } }
+    /// The camera's focus point, drawn as a frame on the photo: the AF area's size if recorded, else a small square.
+    var focus: FocusArea? { didSet { needsLayout = true } }
     private lazy var marker: CALayer = {
         let m = CALayer()
         m.borderColor = NSColor.white.cgColor
@@ -637,7 +661,8 @@ final class ImageCanvas: NSView {
         CATransaction.begin(); CATransaction.setDisableActions(true)
         if let f = focus, bounds.width > 0 {
             let side = max(bounds.width, bounds.height) * 0.035
-            marker.frame = CGRect(x: f.x * bounds.width - side / 2, y: f.y * bounds.height - side / 2, width: side, height: side)
+            let w = f.size.map { $0.width * bounds.width } ?? side, h = f.size.map { $0.height * bounds.height } ?? side
+            marker.frame = CGRect(x: f.center.x * bounds.width - w / 2, y: f.center.y * bounds.height - h / 2, width: w, height: h)
             marker.isHidden = false
         } else {
             marker.isHidden = true
@@ -681,7 +706,7 @@ struct ZoomView: NSViewRepresentable {
     let actualSize: Bool
     let center: CGPoint                         // where to look at 100%, normalised
     var recenter = 0
-    var focus: CGPoint? = nil
+    var focus: FocusArea? = nil
     let onClick: (CGPoint) -> Void
     let onCenterChange: (CGPoint) -> Void
 
@@ -802,9 +827,9 @@ struct LoupePane: View {
             .task(id: "\(p.id)#\(model.showRAW)") { await load(p) }
             .task(id: p.id) {
                 model.requestSharpness(p)
-                let url = p.jpeg
+                let (jpeg, raw) = (p.jpeg, p.raw)
                 model.focusPoint = nil
-                model.focusPoint = await Task.detached { url.flatMap(FullImages.focusPoint) }.value
+                model.focusPoint = await Task.detached { FullImages.focusArea(jpeg: jpeg, raw: raw) }.value
             }
         } else {
             Color.black

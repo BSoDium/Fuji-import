@@ -59,6 +59,6 @@ Fuji Cull never writes to the photo folder except by moving files to and from th
 - **Affinity.** Found as an app that opens the file and has "Affinity" in its name. On Elliot's Mac that is Affinity 3.3.3 (`com.canva.affinity`), which lists `raf` among the files it opens and which macOS offers for a RAF. Opening a real RAF in it hasn't been tried.
 - **Name-clash pairs.** When the importer renamed a file because the camera counter reset, the JPEG and RAF get a suffix from their own file times. Normally the same second, so they still pair; if they differ by a second they show as two lone halves.
 - **Large folders.** Previews are loaded lazily and cached; not measured on thousands of photos.
-- **Focus point.** Read from the JPEG's Fujifilm maker note (FocusPixel). Whether ImageIO exposes it, and in which coordinates, is a guess until checked on real X-T4 JPEGs; without it, F says so.
+- **Focus point.** Read from the AF area macOS exposes ({ExifAux} AFInfo): the JPEG's first, then its Fujifilm maker note, then the RAF's, but only if the RAF is already on this Mac (an online-only RAF is never read for it). Verified on free X-T4 sample RAFs, where the frame lands on the subject; the layout of AFInfo (corner + size) is worked out from that, not documented. Whether the camera's own JPEGs keep it is not checked yet.
 - **Sharpness thresholds** (burst gap 2 s, "soft" under 55%) are first guesses, to tune on real bursts.
 - **Picks** stay in the app. They're not written as Finder tags or XMP, which would change the files on Nextcloud.
