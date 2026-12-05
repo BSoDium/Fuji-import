@@ -10,7 +10,9 @@ import SwiftUI
 final class Previews: @unchecked Sendable {
     static let shared = Previews()
     private let cache = NSCache<NSString, CGImage>()
-    init() { cache.countLimit = 600 }
+    // Thumbnails and the fitted loupe image: capped by count and by memory (bytes of decoded pixels), so a folder of
+    // thousands at a large thumbnail size can't grow without bound.
+    init() { cache.countLimit = 600; cache.totalCostLimit = 512 << 20 }
 
     /// A downsampled image of the JPEG. Reading it downloads it if Nextcloud keeps it online only; the RAW is never
     /// touched (Photo.previewURL is the JPEG or nothing).
@@ -28,7 +30,7 @@ final class Previews: @unchecked Sendable {
             ]
             return CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
         }.value
-        if let img { cache.setObject(img, forKey: key) }
+        if let img { cache.setObject(img, forKey: key, cost: img.bytesPerRow * img.height) }
         return img
     }
 }
@@ -154,6 +156,8 @@ final class CullModel: ObservableObject {
             open(URL(fileURLWithPath: CommandLine.arguments[1]), remember: false)
             return
         }
+        // A snapshot run only ever looks at a folder it was given, never the last one or the real photo folder.
+        if ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT"] != nil { return }
         let last = UserDefaults.standard.string(forKey: Self.lastFolderKey).map { URL(fileURLWithPath: $0) }
         if let f = [last, ImporterState.destination()].compactMap({ $0 })
             .first(where: { FileManager.default.fileExists(atPath: $0.path) }) {
@@ -196,7 +200,7 @@ final class CullModel: ObservableObject {
 
     func open(_ url: URL, remember: Bool = true) {
         folder = url
-        session = Session(folder: url, marks: store.load(for: url))
+        session = Session(folder: url, saved: store.load(for: url))
         if remember { UserDefaults.standard.set(url.path, forKey: Self.lastFolderKey) }
         reload()
         selection = visible.first?.id
@@ -208,6 +212,11 @@ final class CullModel: ObservableObject {
         do {
             try s.reload()
             if case .unknown(let why) = s.uploading { status = "Nothing can be moved to the Trash: \(why)." }
+            if !s.clearedAsChanged.isEmpty {
+                let n = s.clearedAsChanged.count
+                status = "\(n) mark\(n == 1 ? "" : "s") cleared: the files changed since they were marked ("
+                    + s.clearedAsChanged.sorted().prefix(3).joined(separator: ", ") + (n > 3 ? ", …" : "") + ")."
+            }
         } catch {
             status = "Can't read \(s.folder.lastPathComponent): \(error.localizedDescription)"
         }
@@ -230,10 +239,11 @@ final class CullModel: ObservableObject {
                 perPhoto[id] = SyncSummary.worst(states)
             }
             let summary = SyncSummary(Array(files.values))
+            let byFile = files, byPhoto = perPhoto      // constants for the main actor (Swift 6 capture rule)
             await MainActor.run {
                 self.cloudBusy = false
-                self.fileCloud = files
-                if self.cloud != perPhoto { self.cloud = perPhoto }
+                self.fileCloud = byFile
+                if self.cloud != byPhoto { self.cloud = byPhoto }
                 if self.syncSummary != summary { self.syncSummary = summary }
                 self.cloudRevision += 1
             }
@@ -258,7 +268,7 @@ final class CullModel: ObservableObject {
         updateHints()
         canUndo = s.canUndo
         if let f = folder {
-            do { try store.save(s.marks, for: f) } catch { status = "Marks couldn't be saved: \(error.localizedDescription)" }
+            do { try store.save(s.saved, for: f) } catch { status = "Marks couldn't be saved: \(error.localizedDescription)" }
         }
     }
 
@@ -392,13 +402,27 @@ final class CullModel: ObservableObject {
     func prepareTrash() {
         guard let s = session else { return }
         reload()        // the importer may have finished (or started) uploads since
-        let plan = s.plan()
+        let plan = s.plan(cloud: { CullModel.cloudState($0) })
         if plan.items.isEmpty {
             status = plan.blocked.isEmpty ? "Nothing is marked for removal."
-                : "\(plan.blocked.count) marked photo\(plan.blocked.count == 1 ? " is" : "s are") still uploading. Try again once Nextcloud has them."
+                : "\(plan.blocked.count) marked photo\(plan.blocked.count == 1 ? " isn't" : "s aren't") on Nextcloud yet "
+                    + "(still uploading, or the upload failed). Try again once Nextcloud has them."
             return
         }
         pendingPlan = plan
+    }
+
+    /// For the self-snapshot of the Trash dialog only (FUJI_CULL_SNAPSHOT_TRASH=1, and only with FUJI_CULL_HOME
+    /// set so the real marks file is never touched): marks a few photos if none are marked for removal yet, then
+    /// opens the dialog. Nothing is moved; the run quits with the dialog still open.
+    func snapshotTrashDialog() {
+        guard let s = session, ProcessInfo.processInfo.environment["FUJI_CULL_HOME"] != nil else { return }
+        if s.plan().items.isEmpty {
+            let demo: [Mark] = [.reject, .reject, .reject, .jpegOnly, .rawOnly]
+            for (p, m) in zip(s.photos.filter(\.hasPair), demo) { _ = s.setMark(m, for: p.id) }
+            sync()
+        }
+        prepareTrash()
     }
 
     func confirmTrash() {
@@ -410,13 +434,16 @@ final class CullModel: ObservableObject {
             sync()
             return
         }
-        let plan = s.plan().limited(to: confirmed)
+        let plan = s.plan(cloud: { CullModel.cloudState($0) }).limited(to: confirmed)
         let r = s.apply(plan, trasher: trasher)
-        var msg = "Moved \(r.moved.count) file\(r.moved.count == 1 ? "" : "s") to the Trash (⌘Z puts them back)."
+        var msg = "Moved \(r.moved.count) file\(r.moved.count == 1 ? "" : "s") to the Trash (⌘Z puts them back until you quit)."
+        do { try TrashLog.standard.append(r.moved) } catch {
+            msg += " The list of moved files couldn't be logged (\(error.localizedDescription))."
+        }
         if !r.failed.isEmpty {
             msg += " Not moved: " + r.failed.prefix(3).map { "\($0.url.lastPathComponent) (\($0.error))" }.joined(separator: ", ")
         }
-        if !plan.blocked.isEmpty { msg += " \(plan.blocked.count) left marked: still uploading or changed since you confirmed." }
+        if !plan.blocked.isEmpty { msg += " \(plan.blocked.count) left marked: not on Nextcloud yet, or changed since you confirmed." }
         status = msg
         sync()
         keepSelectionVisible()
@@ -702,7 +729,8 @@ struct LoupeImage {
 final class FullImages: @unchecked Sendable {
     static let shared = FullImages()
     private let cache = NSCache<NSString, CGImage>()
-    init() { cache.countLimit = 6 }     // ~100 MB each at 26 MP: the photo on screen and its neighbours
+    // ~100 MB each at 26 MP: the photo on screen and its neighbours, and never more than ~600 MB in all.
+    init() { cache.countLimit = 6; cache.totalCostLimit = 600 << 20 }
 
     static func pixelSize(_ url: URL) -> CGSize? {
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
@@ -729,7 +757,7 @@ final class FullImages: @unchecked Sendable {
             ]
             return CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
         }.value
-        if let img { cache.setObject(img, forKey: key) }
+        if let img { cache.setObject(img, forKey: key, cost: img.bytesPerRow * img.height) }
         return img
     }
 
@@ -807,7 +835,7 @@ final class FullImages: @unchecked Sendable {
             return ctx.createCGImage(out, from: out.extent, format: .RGBA8,
                                      colorSpace: CGColorSpace(name: CGColorSpace.displayP3))
         }.value
-        if let img { cache.setObject(img, forKey: key) }
+        if let img { cache.setObject(img, forKey: key, cost: img.bytesPerRow * img.height) }
         return img
     }
 }
@@ -1410,6 +1438,9 @@ struct ContentView: View {
         .focused($focused)
         .onAppear { focused = true }
         .onKeyPress(phases: .down) { press in handle(press) }
+        .onReceive(NotificationCenter.default.publisher(for: SelfSnapshot.trashDialog)) { _ in
+            model.snapshotTrashDialog()
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             model.reload()
         }
@@ -1468,10 +1499,12 @@ struct ContentView: View {
         if c(.reject) > 0 { parts.append("\(c(.reject)) photo\(c(.reject) == 1 ? "" : "s") deleted (JPEG and RAW)") }
         if c(.jpegOnly) > 0 { parts.append("\(c(.jpegOnly)) RAW file\(c(.jpegOnly) == 1 ? "" : "s") (keeping the JPEG)") }
         if c(.rawOnly) > 0 { parts.append("\(c(.rawOnly)) JPEG\(c(.rawOnly) == 1 ? "" : "s") (keeping the RAW)") }
-        var s = parts.joined(separator: ", ") + ".\n\nUndo (⌘Z) or the Finder's Put Back restores them. Nextcloud also "
-            + "keeps deleted files in its own trash."
+        var s = parts.joined(separator: ", ") + ":\n\n" + plan.fileList()
+        s += "\n\n⌘Z puts them back until you quit. After that, drag them back from the Trash (Fuji Cull keeps a list "
+            + "in trash-log.jsonl); Nextcloud also keeps deleted files in its own trash."
         if !plan.blocked.isEmpty {
-            s += "\n\n\(plan.blocked.count) marked photo\(plan.blocked.count == 1 ? " is" : "s are") still uploading and will be left for now."
+            s += "\n\n\(plan.blocked.count) marked photo\(plan.blocked.count == 1 ? " isn't" : "s aren't") on Nextcloud yet "
+                + "and will be left for now."
         }
         return s
     }
@@ -1625,6 +1658,20 @@ enum SelfSnapshot {
                 if let original { window.toolbar?.displayMode = original }
                 UserDefaults.standard.set(originalStyle, forKey: "filterCountStyle")
                 if window.toolbar == nil { report += write(window, to: base + ".png") ? "wrote \(base).png\n" : "" }
+                guard env["FUJI_CULL_SNAPSHOT_TRASH"] == "1" else { done(); return }
+                NotificationCenter.default.post(name: trashDialog, object: nil)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                    let file = "\(base)-trash-dialog.png"
+                    // The alert is a sheet on the window; draw the window with it, then the sheet on its own.
+                    report += write(window, to: file) ? "wrote \(file) (\(lastMethod))\n" : "could not draw \(file)\n"
+                    if let sheet = window.attachedSheet ?? NSApp.windows.first(where: { $0 !== window && $0.isVisible }) {
+                        let f2 = "\(base)-trash-dialog-sheet.png"
+                        report += write(sheet, to: f2) ? "wrote \(f2) (\(lastMethod))\n" : "could not draw \(f2)\n"
+                    } else { report += "no dialog window found\n" }
+                    done()
+                }
+            }
+            @MainActor func done() {
                 try? report.write(toFile: base + ".txt", atomically: true, encoding: .utf8)
                 if env["FUJI_CULL_SNAPSHOT_QUIT"] == "1" { NSApp.terminate(nil) }
             }
@@ -1632,6 +1679,7 @@ enum SelfSnapshot {
         }
     }
 
+    static let trashDialog = Notification.Name("FujiCullSnapshotTrashDialog")
     private static var lastMethod = ""
 
     private static func name(_ m: NSToolbar.DisplayMode) -> String {

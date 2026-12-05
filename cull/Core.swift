@@ -26,6 +26,14 @@ struct Photo: Identifiable, Equatable {
     var raw: URL?
     var others: [URL] = []  // same name, other types: shown, never moved
     var date: Date
+    var stamps: [String: String] = [:]   // file name -> "size:modification second", read when listing
+
+    /// The pair's files as they are on disk: names, sizes and modification times. A saved mark only applies while
+    /// this is unchanged, so a different photo that later takes the same name (the camera's counter rolling over
+    /// after the first was deleted elsewhere) never inherits it.
+    var signature: String {
+        members.map { "\($0.lastPathComponent):\(stamps[$0.lastPathComponent] ?? "?")" }.joined(separator: "|")
+    }
 
     var hasPair: Bool { jpeg != nil && raw != nil }
     /// Previews come from the JPEG only. A RAW-only photo has no preview rather than a downloaded RAW.
@@ -49,7 +57,7 @@ enum Mark: String, Codable, CaseIterable {
 
 /// Lists a folder without reading any file's contents (names, sizes and dates only).
 func scanFolder(_ folder: URL, fileManager fm: FileManager = .default) throws -> [Photo] {
-    let keys: [URLResourceKey] = [.isRegularFileKey, .contentModificationDateKey]
+    let keys: [URLResourceKey] = [.isRegularFileKey, .contentModificationDateKey, .fileSizeKey]
     let urls = try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys,
                                           options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants])
     var byID: [String: Photo] = [:]
@@ -71,6 +79,8 @@ func scanFolder(_ folder: URL, fileManager fm: FileManager = .default) throws ->
             p.others.append(url)
         }
         p.date = min(p.date, date)
+        // Whole seconds, rounded down, as a server that keeps only seconds would give the time back.
+        p.stamps[name] = "\(v?.fileSize ?? -1):\(Int(date.timeIntervalSince1970.rounded(.down)))"
         byID[id] = p
     }
     // Only photos: names with neither a JPEG nor a RAW (videos, documents) are left out entirely.
@@ -155,6 +165,15 @@ struct Plan: Equatable {
 }
 
 extension Plan {
+    /// The files the Trash dialog is about, one photo per line ("DSCF1234.JPG, DSCF1234.RAF"), the first `limit`
+    /// in name order, so the person sees what goes and not only how many.
+    func fileList(limit: Int = 12) -> String {
+        let lines = items.map { $0.files.map(\.lastPathComponent).sorted().joined(separator: ", ") }.sorted()
+        var out = lines.prefix(limit).joined(separator: "\n")
+        if lines.count > limit { out += "\nand \(lines.count - limit) more" }
+        return out
+    }
+
     /// What may be moved once the person has confirmed `confirmed`: the folder is listed again just before moving
     /// (uploads may have started), and anything that changed since the dialog is left alone. A photo whose files
     /// differ from what was confirmed (a RAW that has just arrived for a "Delete both", say) stays marked, so no
@@ -190,29 +209,47 @@ final class Session {
     private(set) var folder: URL
     private(set) var photos: [Photo] = []
     private(set) var marks: [String: Mark] = [:]
+    private var signatures: [String: String] = [:]     // per mark: its photo's signature when it was marked
     private(set) var uploading: Uploading = .files([])
+    /// Marks the last reload cleared because their photo's files changed (or were replaced) since they were set.
+    private(set) var clearedAsChanged: [String] = []
     private var undoStack: [Step] = []
     private var importerHome = ImporterState.home
 
     private enum Step {
-        case mark(id: String, old: Mark?)
-        case trash(moved: [Trashed], photos: [Photo], marks: [String: Mark])
+        case mark(id: String, old: Mark?, oldSignature: String?)
+        case trash(moved: [Trashed], photos: [Photo], marks: [String: Mark], signatures: [String: String])
     }
 
-    init(folder: URL, marks: [String: Mark] = [:]) {
+    init(folder: URL, saved: [String: StoredMark] = [:]) {
         self.folder = folder
-        self.marks = marks
+        self.marks = saved.mapValues(\.mark)
+        self.signatures = saved.mapValues(\.files)
+    }
+
+    /// The marks as they are saved between launches, each with the files it was set on.
+    var saved: [String: StoredMark] {
+        var out: [String: StoredMark] = [:]
+        for (id, m) in marks { if let sig = signatures[id] { out[id] = StoredMark(mark: m, files: sig) } }
+        return out
     }
 
     var canUndo: Bool { !undoStack.isEmpty }
 
-    /// Re-lists the folder and the importer's waiting files. Marks of photos that are gone are dropped.
+    /// Re-lists the folder and the importer's waiting files. A mark is dropped when its photo is gone, can't take
+    /// it any more, or isn't the same files it was set on (a size or date changed, or another photo took the name).
     func reload(fileManager: FileManager = .default, importerHome home: URL? = nil) throws {
         if let h = home { importerHome = h }
         photos = try scanFolder(folder, fileManager: fileManager)
         uploading = ImporterState.uploading(home: importerHome)
         let byID = Dictionary(photos.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        marks = marks.filter { id, mark in byID[id].map { Session.valid(mark, for: $0) } ?? false }
+        clearedAsChanged = []
+        marks = marks.filter { id, mark in
+            guard let p = byID[id], Session.valid(mark, for: p) else { return false }
+            if signatures[id] != p.signature { clearedAsChanged.append(p.stem); return false }
+            return true
+        }
+        signatures = signatures.filter { marks[$0.key] != nil }
     }
 
     func photo(_ id: String) -> Photo? { photos.first { $0.id == id } }
@@ -231,15 +268,27 @@ final class Session {
         if let m = mark, !Session.valid(m, for: p) { return false }
         let old = marks[id]
         if old == mark { return true }
+        undoStack.append(.mark(id: id, old: old, oldSignature: signatures[id]))
         marks[id] = mark
-        undoStack.append(.mark(id: id, old: old))
+        signatures[id] = mark == nil ? nil : p.signature
         return true
     }
 
     func isUploading(_ p: Photo) -> Bool { p.members.contains { uploading.blocks($0) } }
 
-    /// What applying the marks would move. A photo with any file still waiting for upload is left whole.
-    func plan() -> Plan {
+    /// Why a file's Nextcloud state rules out moving it: the server doesn't have it yet, or its upload failed.
+    static func cloudBlock(_ state: CloudState?) -> String? {
+        switch state {
+        case .uploading?, .waiting?: return "not uploaded to Nextcloud yet"
+        case .error(let m)?: return "Nextcloud upload error (\(m))"
+        default: return nil
+        }
+    }
+
+    /// What applying the marks would move. A photo is left whole if any of its files is still waiting in the
+    /// importer's pending.json, or if `cloud` (the File Provider's state, nil where unknown) says the server doesn't
+    /// have it yet or its upload failed. Files outside any cloud folder (.local) can be moved.
+    func plan(cloud: (URL) -> CloudState? = { _ in nil }) -> Plan {
         var plan = Plan()
         for p in photos {
             guard let m = marks[p.id], m.removes else { continue }
@@ -257,6 +306,10 @@ final class Session {
                 plan.blocked.append((p.id, why))
                 continue
             }
+            if let why = p.members.lazy.compactMap({ Session.cloudBlock(cloud($0)) }).first {
+                plan.blocked.append((p.id, why))
+                continue
+            }
             plan.items.append(PlanItem(photoID: p.id, mark: m, files: files))
         }
         return plan
@@ -265,7 +318,7 @@ final class Session {
     /// Moves the planned files. A file that fails stays, with its photo still marked. One undo step for the lot.
     func apply(_ plan: Plan, trasher: Trasher, fileManager fm: FileManager = .default) -> ApplyResult {
         var result = ApplyResult()
-        let photosBefore = photos, marksBefore = marks
+        let photosBefore = photos, marksBefore = marks, signaturesBefore = signatures
         for item in plan.items {
             var allMoved = true
             for url in item.files {
@@ -280,11 +333,16 @@ final class Session {
                     result.failed.append((url, error.localizedDescription)); allMoved = false
                 }
             }
-            if allMoved { marks[item.photoID] = nil }
+            if allMoved {
+                marks[item.photoID] = nil; signatures[item.photoID] = nil
+            } else if let p = photo(item.photoID) {
+                signatures[item.photoID] = p.signature     // what is left keeps its mark, to try again
+            }
         }
         photos.removeAll { $0.jpeg == nil && $0.raw == nil }
         if !result.moved.isEmpty {
-            undoStack.append(.trash(moved: result.moved, photos: photosBefore, marks: marksBefore))
+            undoStack.append(.trash(moved: result.moved, photos: photosBefore, marks: marksBefore,
+                                    signatures: signaturesBefore))
         }
         return result
     }
@@ -301,10 +359,11 @@ final class Session {
     func undo(trasher: Trasher) -> String? {
         guard let step = undoStack.popLast() else { return nil }
         switch step {
-        case let .mark(id, old):
+        case let .mark(id, old, oldSignature):
             marks[id] = old
+            signatures[id] = oldSignature
             return "Undid mark on \(photo(id)?.stem ?? id)"
-        case let .trash(moved, photosBefore, marksBefore):
+        case let .trash(moved, photosBefore, marksBefore, signaturesBefore):
             var failed: [String] = []
             for t in moved {
                 guard let from = t.inTrash else { failed.append(t.original.lastPathComponent); continue }
@@ -312,6 +371,7 @@ final class Session {
             }
             photos = photosBefore
             marks = marksBefore
+            signatures = signaturesBefore
             if failed.isEmpty { return "Put back \(moved.count) file\(moved.count == 1 ? "" : "s") from the Trash" }
             // What really is in the folder now wins over the snapshot.
             try? reload()
@@ -323,30 +383,77 @@ final class Session {
 
 // MARK: - Marks kept between launches
 
+/// Where Fuji Cull keeps its own files (FUJI_CULL_HOME overrides it, for tests and trying it out).
+enum AppSupport {
+    static var dir: URL {
+        if let h = ProcessInfo.processInfo.environment["FUJI_CULL_HOME"] { return URL(fileURLWithPath: h) }
+        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/FujiCull")
+    }
+}
+
+/// A mark as saved, with the files it was set on (Photo.signature).
+struct StoredMark: Codable, Equatable {
+    let mark: Mark
+    let files: String
+}
+
 struct MarkStore {
     let url: URL
 
-    static var standard: MarkStore {
-        let env = ProcessInfo.processInfo.environment["FUJI_CULL_HOME"].map { URL(fileURLWithPath: $0) }
-        let dir = env ?? FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/FujiCull")
-        return MarkStore(url: dir.appendingPathComponent("marks.json"))
+    static var standard: MarkStore { MarkStore(url: AppSupport.dir.appendingPathComponent("marks.json")) }
+
+    /// Every folder's marks. `unreadable` when the file exists but can't be read or decoded (damaged, or the
+    /// earlier format without file signatures): saving then sets it aside instead of writing over it.
+    private func read() -> (all: [String: [String: StoredMark]], unreadable: Bool) {
+        guard FileManager.default.fileExists(atPath: url.path) else { return ([:], false) }
+        guard let data = try? Data(contentsOf: url),
+              let a = try? JSONDecoder().decode([String: [String: StoredMark]].self, from: data) else { return ([:], true) }
+        return (a, false)
     }
 
-    private func all() -> [String: [String: Mark]] {
-        guard let data = try? Data(contentsOf: url) else { return [:] }
-        return (try? JSONDecoder().decode([String: [String: Mark]].self, from: data)) ?? [:]
-    }
+    func load(for folder: URL) -> [String: StoredMark] { read().all[folder.standardizedFileURL.path] ?? [:] }
 
-    func load(for folder: URL) -> [String: Mark] { all()[folder.standardizedFileURL.path] ?? [:] }
-
-    func save(_ marks: [String: Mark], for folder: URL) throws {
-        var a = all()
+    func save(_ marks: [String: StoredMark], for folder: URL) throws {
+        let r = read()
+        if r.unreadable {
+            let aside = url.deletingLastPathComponent()
+                .appendingPathComponent("marks-unreadable-\(Int(Date().timeIntervalSince1970)).json")
+            try FileManager.default.moveItem(at: url, to: aside)
+        }
+        var a = r.all
         a[folder.standardizedFileURL.path] = marks.isEmpty ? nil : marks
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
         try enc.encode(a).write(to: url, options: .atomic)
+    }
+}
+
+// MARK: - Trash log
+
+/// Every file moved to the Trash, appended to a log that survives quitting (⌘Z doesn't, and the Finder's Put Back
+/// isn't reliable for a batch). One JSON object per line: when, where the file was, and where it went in the Trash
+/// ("" if the provider gave no place), so a batch can always be found and put back by hand.
+struct TrashLog {
+    let url: URL
+
+    static var standard: TrashLog { TrashLog(url: AppSupport.dir.appendingPathComponent("trash-log.jsonl")) }
+
+    func append(_ moved: [Trashed], date: Date = Date()) throws {
+        guard !moved.isEmpty else { return }
+        let time = ISO8601DateFormatter().string(from: date)
+        var lines = Data()
+        for t in moved {
+            let entry = ["time": time, "original": t.original.path, "trash": t.inTrash?.path ?? ""]
+            lines.append(try JSONSerialization.data(withJSONObject: entry, options: [.sortedKeys]))
+            lines.append(0x0A)
+        }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        guard FileManager.default.fileExists(atPath: url.path) else { try lines.write(to: url); return }
+        let h = try FileHandle(forWritingTo: url)
+        defer { try? h.close() }
+        try h.seekToEnd()
+        try h.write(contentsOf: lines)
     }
 }
 

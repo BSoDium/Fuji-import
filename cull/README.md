@@ -2,7 +2,7 @@
 
 A small Mac app to go through the photo folder Fuji Import fills, decide what to keep, and move the rest to the Trash. It shows each JPEG+RAF pair as one photo and lets you keep both halves, only the JPEG, only the RAW, or neither.
 
-Status: **prototype, not installed by `install.sh`.** Built and tested on generated photos only, never on a real library. Core tests pass on macOS 27.2 (Swift 6.4); the window itself hasn't been looked at yet.
+Status: **prototype, not installed by `install.sh`.** Built and tested on generated photos only, never on a real library. Core tests pass on macOS 27.2 (Swift 6.4); the window has been checked from screenshots the app draws of itself, not yet used by hand on real photos. Before the first real cull, try ⌘⌫ once on a throwaway copy inside the Nextcloud folder (see *Not tested* below).
 
 ## Try it
 
@@ -16,7 +16,7 @@ cd cull
 
 Opened normally (Finder, `open`), it starts on the folder Fuji Import imports into (from its `config.json`), or the last folder you chose. Requires macOS 14 and the Command Line Tools.
 
-To check the window without anyone at the Mac, let the app draw itself: `FUJI_CULL_SNAPSHOT=/tmp/shot FUJI_CULL_SNAPSHOT_QUIT=1 "build/Fuji Cull.app/Contents/MacOS/Fuji Cull" /tmp/cull-try` writes `/tmp/shot-counts-in-<footer|segments|sidebar>-<toolbar mode>.png` (each place for the filter counts, and the toolbar display modes) and describes the toolbar in `/tmp/shot.txt`. An app can always draw its own window, so this needs no Screen Recording or accessibility permission.
+To check the window without anyone at the Mac, let the app draw itself: `FUJI_CULL_SNAPSHOT=/tmp/shot FUJI_CULL_SNAPSHOT_QUIT=1 "build/Fuji Cull.app/Contents/MacOS/Fuji Cull" /tmp/cull-try` writes `/tmp/shot-counts-in-<footer|segments|sidebar>-<toolbar mode>.png` (each place for the filter counts, and the toolbar display modes) and describes the toolbar in `/tmp/shot.txt`. An app can always draw its own window, so this needs no Screen Recording or accessibility permission. A snapshot run only opens the folder given on the command line, never the last one or the import folder. With `FUJI_CULL_HOME=/tmp/cull-home` (so the real marks are never touched) and `FUJI_CULL_SNAPSHOT_TRASH=1` it also marks a few photos if none are marked and draws the ⌘⌫ dialog (`/tmp/shot-trash-dialog*.png`); it quits with the dialog open, so nothing is moved.
 
 ## Keys
 
@@ -31,14 +31,16 @@ To check the window without anyone at the Mac, let the app draw itself: `FUJI_CU
 | X | Delete both JPEG and RAW |
 | J | Keep the JPEG only (removes the RAF) |
 | R | Keep the RAW only (removes the JPEG) |
-| U | Clear the mark (pressing the same key again also clears it) |
-| A | Open in Affinity (the RAF, or the JPEG if there's no RAF) |
-| ⌘⌫ | Move everything marked to the Trash, after a summary |
-| ⌘Z | Undo the last mark, or put back the files of the last ⌘⌫ |
+| U or 0 | Clear the mark (pressing the same key again also clears it) |
+| A or E | Open in Affinity (the RAF, or the JPEG if there's no RAF) |
+| ⌘⌫ | Move everything marked to the Trash, after a summary that lists the files |
+| ⌘Z | Undo the last mark, or put back the files of the last ⌘⌫ (until you quit: undo isn't kept between launches) |
 | I or ⌘I | Details panel: exposure, lens, focal length, ISO, date, focus point, and each file's size and Nextcloud state |
 | ⌘R / ⇧⌘R | Reload the folder / Show in Finder |
 
-Marking moves to the next photo. The toolbar filters All Photos, Unmarked, Picks and To Remove (⌘1 to ⌘4), each showing its count as a badge; the line under the title says how many photos are shown and the Nextcloud state. Opening the details panel doesn't move the photos (they scroll sideways, as in the Finder); ⌥⌘K lays them out again for the window as it is. Nothing leaves the folder until ⌘⌫, and marks are kept between launches (`~/Library/Application Support/FujiCull/marks.json`), so a cull can be spread over several sittings. The filter at the top shows All, Unmarked, Picks or To remove.
+Marking moves to the next photo. The segmented control in the toolbar filters All Photos, Unmarked, Picks and To Remove (⌘1 to ⌘4); the counts are in the footer, and the line under the title gives the Nextcloud state. Opening the details panel doesn't move the photos (they scroll sideways, as in the Finder); ⌥⌘K lays them out again for the window as it is. Nothing leaves the folder until ⌘⌫, and marks are kept between launches (`~/Library/Application Support/FujiCull/marks.json`), so a cull can be spread over several sittings.
+
+**A mark belongs to the exact files it was set on.** Each saved mark records its photo's file names, sizes and modification times (to the second). If any of that changes before the mark is used (a RAF that arrives after the JPEG was marked, a half replaced by another file, or a new shot that takes the name of one deleted elsewhere), the mark is cleared and the status line says which photos lost it. A marks file the app can't read, including one from before this change, is set aside as `marks-unreadable-<time>.json` rather than written over.
 
 ## Design
 
@@ -48,9 +50,11 @@ Marking moves to the next photo. The toolbar filters All Photos, Unmarked, Picks
 
 **Keeping one half** (J, R) is offered only for a pair. Delete both (X) works on a lone half too.
 
-**Moving to the Trash.** ⌘⌫ shows how many photos lose both halves, how many lose their RAF, and how many their JPEG, then uses the macOS Trash (`FileManager.trashItem`). ⌘Z puts the files back where they were; it never overwrites a file that has taken the name since, and says which files it couldn't restore. The Finder's Put Back works too. If a file fails to move, its photo keeps its mark and the rest goes ahead.
+**Moving to the Trash.** ⌘⌫ shows how many photos lose both halves, how many lose their RAF, and how many their JPEG, and lists the files (the first dozen photos, then "and N more"). On confirming, the folder is listed again and only what was in the dialog, unchanged, is moved, with the macOS Trash (`FileManager.trashItem`). If the folder can't be read at that moment, nothing moves. If a file fails to move, its photo keeps its mark and the rest goes ahead.
 
-**Never at odds with "safe to format".** The importer only calls a card safe once every photo on it was seen uploaded. A file deleted before that makes it say "Please check before formatting", and the card copy may then be the only one. So Fuji Cull reads the importer's `pending.json` just before moving anything, and leaves whole any photo with a file still waiting for its upload (shown with a cloud icon). Files are matched by name, so a different path to the same folder can only block more, never less. If `pending.json` exists but can't be read, nothing is moved. Once a photo has uploaded, deleting it is fine: the importer remembers every imported file and never copies it again from the card, and putting it back from the Trash just uploads it again.
+**Putting back.** ⌘Z puts the last batch back where it was; it never overwrites a file that has taken the name since, and says which files it couldn't restore. ⌘Z only lasts until you quit. After that, don't count on the Finder's Put Back: it is unreliable for files trashed in a batch by an app. Instead drag the files back from the Trash, or restore them from Nextcloud's own trash bin on the web. Every moved file is also appended to `~/Library/Application Support/FujiCull/trash-log.jsonl` (time, original path, place in the Trash), so a batch can always be found again.
+
+**Never at odds with "safe to format".** The importer only calls a card safe once every photo on it was seen uploaded. A file deleted before that makes it say "Please check before formatting", and the card copy may then be the only one. So Fuji Cull reads the importer's `pending.json` just before moving anything, and leaves whole any photo with a file still waiting for its upload (shown with a cloud icon). Files are matched by name, so a different path to the same folder can only block more, never less. If `pending.json` exists but can't be read, nothing is moved. It also asks the File Provider for each file's state at that moment and leaves whole any photo with a file that Nextcloud doesn't have yet (uploading or waiting) or whose upload failed, whether or not the importer knows about it (a file copied in by hand, say). Files outside any cloud folder can be moved. Once a photo has uploaded, deleting it is fine: the importer remembers every imported file and never copies it again from the card, and putting it back from the Trash just uploads it again.
 
 Fuji Cull never writes to the photo folder except by moving files to and from the Trash: no sidecars, tags or ratings, so nothing new is uploaded.
 
@@ -63,7 +67,7 @@ Fuji Cull never writes to the photo folder except by moving files to and from th
 - **Trash inside Nextcloud's folder.** How Nextcloud's File Provider handles `trashItem` (Mac Trash, then server delete and server trash bin) and Put Back (upload again) is assumed, not tried. If the provider deletes for good, Undo says the files couldn't be restored; it doesn't pretend.
 - **Affinity.** Found as an app that opens the file and has "Affinity" in its name. On Elliot's Mac that is Affinity 3.3.3 (`com.canva.affinity`), which lists `raf` among the files it opens and which macOS offers for a RAF. Opening a real RAF in it hasn't been tried.
 - **Name-clash pairs.** When the importer renamed a file because the camera counter reset, the JPEG and RAF get a suffix from their own file times. Normally the same second, so they still pair; if they differ by a second they show as two lone halves.
-- **Large folders.** Previews are loaded lazily and cached; not measured on thousands of photos.
-- **Focus point.** Read from the AF area macOS exposes ({ExifAux} AFInfo): the JPEG's first, then its Fujifilm maker note, then the RAF's, but only if the RAF is already on this Mac (an online-only RAF is never read for it). Verified on free X-T4 sample RAFs, where the frame lands on the subject; the layout of AFInfo (corner + size) is worked out from that, not documented. Whether the camera's own JPEGs keep it is not checked yet.
+- **Large folders.** Previews are loaded lazily and cached, at most 600 thumbnails and 512 MB of decoded pixels; the large view keeps at most 6 full-size images and 600 MB. Not measured on thousands of photos.
+- **Focus point.** Read from the AF area macOS exposes ({ExifAux} AFInfo): the JPEG's first, then its Fujifilm maker note, then the RAF's, but only if the RAF is already on this Mac (an online-only RAF is never read for it). Verified on free X-T4 sample RAFs, where the frame lands on the subject; the layout of AFInfo (corner + size) is worked out from that, not documented. Checked on three of Elliot's own X-T4 JPEGs (read only): they keep it.
 - **Sharpness thresholds** (burst gap 2 s, "soft" under 55%) are first guesses, to tune on real bursts.
 - **Picks** stay in the app. They're not written as Finder tags or XMP, which would change the files on Nextcloud.

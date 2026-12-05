@@ -312,13 +312,150 @@ test("marks are kept per folder, and dropped when their photo is gone or no long
     let d = tempDir()
     touch(d, "A.JPG"); touch(d, "A.RAF"); touch(d, "B.JPG"); touch(d, "B.RAF")
     let store = MarkStore(url: tempDir("store").appendingPathComponent("marks.json"))
-    try store.save(["a": .pick, "b": .jpegOnly, "gone": .reject], for: d)
-    try store.save(["x": .reject], for: tempDir("other"))
-    check(store.load(for: d) == ["a": .pick, "b": .jpegOnly, "gone": .reject], "round trip")
+    let first = try session(d)
+    first.setMark(.pick, for: "a"); first.setMark(.jpegOnly, for: "b")
+    try store.save(first.saved, for: d)
+    try store.save(["x": StoredMark(mark: .reject, files: "X.JPG:1:1")], for: tempDir("other"))
+    check(store.load(for: d) == first.saved && first.saved.count == 2, "round trip")
     try fm.removeItem(at: d.appendingPathComponent("B.RAF"))
-    let s = Session(folder: d, marks: store.load(for: d))
+    let s = Session(folder: d, saved: store.load(for: d))
     try s.reload(importerHome: importerHome(pending: nil))
     check(s.marks == ["a": .pick], "only valid marks: \(s.marks)")
+    check(s.clearedAsChanged.isEmpty, "no longer a pair is not a change of files: \(s.clearedAsChanged)")
+}
+
+test("a mark survives a reload when nothing changed") {
+    let d = tempDir()
+    touch(d, "A.JPG"); touch(d, "A.RAF")
+    let s = try session(d)
+    s.setMark(.reject, for: "a")
+    let again = Session(folder: d, saved: s.saved)
+    try again.reload(importerHome: importerHome(pending: nil))
+    check(again.marks == ["a": .reject] && again.clearedAsChanged.isEmpty, "kept: \(again.marks)")
+}
+
+test("a different photo that takes a marked photo's name doesn't inherit the mark") {
+    let d = tempDir()
+    let t = Date(timeIntervalSince1970: 1_800_000_000)
+    touch(d, "DSCF0001.JPG", "old", date: t); touch(d, "DSCF0001.RAF", "old", date: t)
+    touch(d, "DSCF0002.JPG", "two", date: t); touch(d, "DSCF0002.RAF", "two", date: t)
+    let s = try session(d)
+    s.setMark(.reject, for: "dscf0001"); s.setMark(.pick, for: "dscf0002")
+    let saved = s.saved
+    // Deleted elsewhere, and a new shot arrives under the same name: same size, a later time.
+    for n in ["DSCF0001.JPG", "DSCF0001.RAF"] { try fm.removeItem(at: d.appendingPathComponent(n)) }
+    touch(d, "DSCF0001.JPG", "new", date: t.addingTimeInterval(86_400)); touch(d, "DSCF0001.RAF", "new", date: t.addingTimeInterval(86_400))
+    let later = Session(folder: d, saved: saved)
+    try later.reload(importerHome: importerHome(pending: nil))
+    check(later.marks == ["dscf0002": .pick], "only the unchanged photo keeps its mark: \(later.marks)")
+    check(later.clearedAsChanged == ["DSCF0001"], "reported: \(later.clearedAsChanged)")
+    check(later.plan().items.isEmpty, "nothing to move")
+    // Same time, different size (a half replaced by an edited copy) also clears it.
+    let s2 = try session(d); s2.setMark(.reject, for: "dscf0001")
+    let saved2 = s2.saved
+    touch(d, "DSCF0001.JPG", "longer content", date: t.addingTimeInterval(86_400))
+    let after = Session(folder: d, saved: saved2)
+    try after.reload(importerHome: importerHome(pending: nil))
+    check(after.marks["dscf0001"] == nil, "size change clears the mark")
+    // While the app is open, too.
+    s2.setMark(.reject, for: "dscf0001"); touch(d, "DSCF0001.RAF", "a new RAF")
+    try s2.reload(importerHome: importerHome(pending: nil))
+    check(s2.marks["dscf0001"] == nil && s2.clearedAsChanged == ["DSCF0001"], "cleared on reload in the open session")
+}
+
+test("a half that arrives later (RAW after JPEG) clears a mark set on the JPEG alone") {
+    let d = tempDir()
+    touch(d, "A.JPG")
+    let s = try session(d)
+    s.setMark(.reject, for: "a")
+    touch(d, "A.RAF")
+    try s.reload(importerHome: importerHome(pending: nil))
+    check(s.marks.isEmpty, "a delete of the JPEG is not a delete of both: \(s.marks)")
+}
+
+test("undoing a mark brings back its signature") {
+    let d = tempDir()
+    touch(d, "A.JPG"); touch(d, "A.RAF")
+    let s = try session(d)
+    s.setMark(.reject, for: "a"); s.setMark(.pick, for: "a")
+    _ = s.undo(trasher: FakeTrash())
+    check(s.saved["a"]?.mark == .reject && s.saved["a"]?.files == s.photo("a")?.signature, "restored: \(s.saved)")
+    _ = s.undo(trasher: FakeTrash())
+    check(s.saved.isEmpty, "back to no mark")
+}
+
+test("after a partial failure what is left keeps its mark across a reload") {
+    let d = tempDir()
+    touch(d, "A.JPG"); touch(d, "A.RAF")
+    let s = try session(d)
+    s.setMark(.reject, for: "a")
+    let trash = FakeTrash(); trash.failOn = ["A.RAF"]
+    let r = s.apply(s.plan(), trasher: trash)
+    check(r.moved.count == 1 && r.failed.count == 1, "one moved, one failed")
+    let again = Session(folder: d, saved: s.saved)
+    try again.reload(importerHome: importerHome(pending: nil))
+    check(again.marks["a"] == .reject, "still marked to try again: \(again.marks)")
+}
+
+test("an unreadable or old-format marks file is set aside, never written over") {
+    let dir = tempDir("store")
+    let url = dir.appendingPathComponent("marks.json")
+    for old in ["{not json", "{\"/x\": {\"a\": \"pick\"}}"] {
+        try? fm.removeItem(at: url)
+        for f in try fm.contentsOfDirectory(atPath: dir.path) { try fm.removeItem(at: dir.appendingPathComponent(f)) }
+        touch(dir, "marks.json", old)
+        let store = MarkStore(url: url)
+        check(store.load(for: URL(fileURLWithPath: "/x")).isEmpty, "nothing loaded from \(old)")
+        try store.save(["a": StoredMark(mark: .pick, files: "A.JPG:1:1")], for: URL(fileURLWithPath: "/y"))
+        let aside = try fm.contentsOfDirectory(atPath: dir.path).filter { $0.hasPrefix("marks-unreadable-") }
+        check(aside.count == 1, "set aside: \(aside)")
+        check(aside.first.flatMap { try? String(contentsOf: dir.appendingPathComponent($0), encoding: .utf8) } == old, "kept as it was")
+        check(store.load(for: URL(fileURLWithPath: "/y")).count == 1, "new file readable")
+    }
+}
+
+// MARK: - Nextcloud state, the trash log and the dialog
+
+test("a photo is left whole while Nextcloud doesn't have every file, or an upload failed") {
+    let d = tempDir()
+    touch(d, "A.JPG"); touch(d, "A.RAF"); touch(d, "B.JPG"); touch(d, "B.RAF"); touch(d, "C.JPG"); touch(d, "D.JPG")
+    let s = try session(d)
+    for id in ["a", "b", "c", "d"] { s.setMark(.reject, for: id) }
+    let states: [String: CloudState] = ["A.RAF": .uploading, "B.JPG": .error("quota"), "C.JPG": .waiting, "D.JPG": .uploaded,
+                                        "A.JPG": .uploaded, "B.RAF": .uploaded]
+    let plan = s.plan(cloud: { states[$0.lastPathComponent] })
+    check(plan.items.map(\.photoID) == ["d"], "only D: \(plan.items.map(\.photoID))")
+    let why = Dictionary(plan.blocked.map { ($0.photoID, $0.reason) }, uniquingKeysWith: { a, _ in a })
+    check(why["a"] == "not uploaded to Nextcloud yet" && why["c"] == "not uploaded to Nextcloud yet", "pending: \(why)")
+    check(why["b"]?.contains("quota") == true, "error: \(why)")
+    check(s.plan(cloud: { _ in .local }).items.count == 4, "outside any cloud folder: allowed")
+    check(Session.cloudBlock(nil) == nil && Session.cloudBlock(.missing) == nil, "unknown or gone: left to the other checks")
+}
+
+test("the trash log keeps every moved file, across batches") {
+    let log = TrashLog(url: tempDir("home").appendingPathComponent("trash-log.jsonl"))
+    let t = Date(timeIntervalSince1970: 1_800_000_000)
+    try log.append([Trashed(original: URL(fileURLWithPath: "/p/A.JPG"), inTrash: URL(fileURLWithPath: "/T/A.JPG")),
+                    Trashed(original: URL(fileURLWithPath: "/p/A.RAF"), inTrash: nil)], date: t)
+    try log.append([], date: t)
+    try log.append([Trashed(original: URL(fileURLWithPath: "/p/B.JPG"), inTrash: URL(fileURLWithPath: "/T/B.JPG"))], date: t)
+    let lines = try String(contentsOf: log.url, encoding: .utf8).split(separator: "\n")
+    check(lines.count == 3, "three lines: \(lines)")
+    let first = lines.first.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: String] }
+    check(first?["original"] == "/p/A.JPG" && first?["trash"] == "/T/A.JPG" && first?["time"]?.hasPrefix("2027-01-15") == true,
+          "fields: \(String(describing: first))")
+    check(lines[1].contains("\"trash\":\"\""), "no place in the Trash recorded as empty")
+}
+
+test("the Trash dialog lists the files, a dozen at most") {
+    let d = tempDir()
+    for i in 1...14 { let n = String(format: "DSCF%04d", i); touch(d, n + ".JPG"); touch(d, n + ".RAF") }
+    let s = try session(d)
+    s.setMark(.reject, for: "dscf0001"); s.setMark(.jpegOnly, for: "dscf0002")
+    check(s.plan().fileList() == "DSCF0001.JPG, DSCF0001.RAF\nDSCF0002.RAF", "two lines: \(s.plan().fileList())")
+    for i in 3...14 { s.setMark(.reject, for: String(format: "dscf%04d", i)) }
+    let list = s.plan().fileList().split(separator: "\n")
+    check(list.count == 13 && list.last == "and 2 more", "capped: \(list.last ?? "")")
 }
 
 // MARK: - Sharpness and focus point
