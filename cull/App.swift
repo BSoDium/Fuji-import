@@ -2691,6 +2691,16 @@ enum TrashProbe {
         case "rename":
             let to = url.deletingLastPathComponent().appendingPathComponent("renamed-" + url.lastPathComponent)
             do { try FileManager.default.moveItem(at: url, to: to); return "OK -> \(to.path)" } catch { return describe(error) }
+        case "movetotrash":
+            // Move into the cloud domain's own .Trash folder (where trashItem would put it), without trashItem.
+            var root = url.deletingLastPathComponent()
+            while root.path != "/" && !FileManager.default.fileExists(atPath: root.appendingPathComponent(".Trash").path) {
+                root = root.deletingLastPathComponent()
+            }
+            let to = root.appendingPathComponent(".Trash").appendingPathComponent(url.lastPathComponent)
+            do { try FileManager.default.moveItem(at: url, to: to); return "OK -> \(to.path)" } catch { return describe(error) }
+        case "remove":
+            do { try FileManager.default.removeItem(at: url); return "OK (removed)" } catch { return describe(error) }
         case "write":
             do { try "probe2".write(to: url, atomically: false, encoding: .utf8); return "OK (overwrote in place)" } catch { return describe(error) }
         case "finder":
