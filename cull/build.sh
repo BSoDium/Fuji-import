@@ -64,5 +64,6 @@ if [ -n "$IDENTITY" ] && codesign --force --timestamp=none -s "$IDENTITY" "$APP"
 else
     [ -n "$IDENTITY" ] && echo "(could not sign as $IDENTITY, see build/codesign.log; signing ad-hoc)"
     codesign --force -s - "$APP" 2>/dev/null || true
+    echo "signed ad-hoc (no Apple Development identity; macOS treats each build as a new app)"
 fi
 echo "Built $APP"

@@ -2159,7 +2159,9 @@ struct TrashPermissionSheet: View {
 
             VStack(alignment: .leading, spacing: 10) {
                 step(1, "Open Privacy & Security, then Files & Folders, and turn on Fuji Cull’s access to Nextcloud.")
-                step(2, "If Fuji Cull isn’t listed, or its access is already on, clear its old approval: copy the command below, paste it in Terminal and press Return.")
+                step(2, (model.folder.map(FolderAccess.isCloud) ?? false)
+                     ? "Still refused? Click Allow Folder Again… below and select the photo folder. If that doesn’t help, clear the old approval: copy the command below, paste it in Terminal and press Return."
+                     : "If Fuji Cull isn’t listed, or its access is already on, clear its old approval: copy the command below, paste it in Terminal and press Return.")
                 HStack(spacing: 8) {
                     Text(resetCommand)
                         .font(.system(size: 11, design: .monospaced))
