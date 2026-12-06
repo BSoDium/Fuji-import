@@ -38,6 +38,7 @@ cat > "$APP/Contents/Info.plist" <<'INFO'
   <key>CFBundleVersion</key><string>1</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSAppleEventsUsageDescription</key><string>Fuji Cull asks Finder to move the photos you marked to the Trash when macOS doesn't let it move files in a cloud folder itself.</string>
 </dict></plist>
 INFO
 # The layered icon (AppIcon.icon, from Icon Composer) needs actool, which comes with Xcode 26 or later. With it,

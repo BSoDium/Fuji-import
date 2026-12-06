@@ -2688,6 +2688,18 @@ enum TrashProbe {
                 RunLoop.current.run(until: Date().addingTimeInterval(0.1))
             }
             return result
+        case "rename":
+            let to = url.deletingLastPathComponent().appendingPathComponent("renamed-" + url.lastPathComponent)
+            do { try FileManager.default.moveItem(at: url, to: to); return "OK -> \(to.path)" } catch { return describe(error) }
+        case "write":
+            do { try "probe2".write(to: url, atomically: false, encoding: .utf8); return "OK (overwrote in place)" } catch { return describe(error) }
+        case "finder":
+            let esc = url.path.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+            let script = NSAppleScript(source: "tell application \"Finder\" to return POSIX path of (delete (POSIX file \"\(esc)\" as alias) as alias)")
+            var err: NSDictionary?
+            let r = script?.executeAndReturnError(&err)
+            if let err { return "FAILED AppleScript \(err)" }
+            return "OK -> \(r?.stringValue ?? "nil")"
         default: return "unknown method"
         }
     }
