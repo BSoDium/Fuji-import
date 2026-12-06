@@ -156,6 +156,59 @@ struct SystemTrash: Trasher {
     }
 }
 
+/// The Trash dialog's steps, one sheet throughout so it changes in place instead of closing and opening again.
+enum TrashStep: Equatable {
+    /// Listing the folder and asking Nextcloud which marked files it has.
+    case checking(photos: Int)
+    /// What would move, waiting for the Move button.
+    case confirm(Plan)
+    /// Moving, `done` of `total` files; `stopping` once Stop was pressed.
+    case moving(done: Int, total: Int, stopping: Bool)
+    /// macOS refused a move for lack of permission: what to do about it.
+    case denied(TrashDenial)
+}
+
+/// Hands the session to the thread that checks or moves. Only one side uses it at a time: the model touches nothing
+/// of the session while `trashBusy` is set.
+final class SessionBox: @unchecked Sendable {
+    let session: Session
+    init(_ session: Session) { self.session = session }
+}
+
+/// The Stop button's flag, read by the moving thread between files.
+final class StopFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    var isSet: Bool { lock.withLock { value } }
+    func set() { lock.withLock { value = true } }
+    func reset() { lock.withLock { value = false } }
+}
+
+/// Writes the marks file off the main thread. Each folder's latest marks win (a burst of key presses writes once or
+/// twice, not once per press); `flush` waits until everything asked for is on disk (before moving files, and when
+/// quitting).
+final class MarkSaver: @unchecked Sendable {
+    static let shared = MarkSaver()
+    private let queue = DispatchQueue(label: "local.fuji-cull.marks", qos: .userInitiated)
+    private let lock = NSLock()
+    private var pending: [String: (store: MarkStore, marks: [String: StoredMark], folder: URL)] = [:]
+
+    func save(_ marks: [String: StoredMark], for folder: URL, in store: MarkStore,
+              failed: @escaping @MainActor (Error) -> Void) {
+        let key = store.url.path + "\n" + folder.standardizedFileURL.path
+        lock.withLock { pending[key] = (store, marks, folder) }
+        queue.async { [self] in
+            guard let job = lock.withLock({ pending.removeValue(forKey: key) }) else { return }   // a later call wrote it
+            do { try job.store.save(job.marks, for: job.folder) } catch {
+                let e = error
+                Task { @MainActor in failed(e) }
+            }
+        }
+    }
+
+    func flush() { queue.sync {} }
+}
+
 @MainActor
 final class CullModel: ObservableObject {
     @Published private(set) var folder: URL?
@@ -241,20 +294,42 @@ final class CullModel: ObservableObject {
     private(set) var bursts: [[String]] = [] { didSet { layoutRevision &+= 1 } }
     private var burstOf: [String: [String]] = [:]
     @Published var status = ""
-    @Published var pendingPlan: Plan?
-    /// Set when macOS refused the last move for lack of permission; shows the dialog that explains the fix.
-    @Published var trashDenied: TrashDenial?
+    /// Where moving to the Trash is: one sheet that goes from checking, to the confirmation, to the progress of the
+    /// move (or the explanation of a refusal). Checking and moving run off the main thread, so the window never freezes.
+    @Published var trashStep: TrashStep?
     /// Kept for this run after the dialog closes, so the next Trash dialog warns before trying again.
     @Published var lastDenial: TrashDenial?
     @Published private(set) var canUndo = false
     var columns = 4
 
     private var session: Session?
-    private let store = MarkStore.standard
-    private let trasher = SystemTrash()
+    private var store = MarkStore.standard
+    private var trasher: Trasher = SystemTrash()
+    private var trashLog = TrashLog.standard
+    /// The importer's waiting files as of the last listing, kept here so the grid never reads the session while a
+    /// move runs on another thread.
+    private var waiting: Uploading = .files([])
+    private let stopFlag = StopFlag()
+    /// Busy with the Trash on another thread: marks, undo and reloads wait (the session isn't shared).
+    var trashBusy: Bool {
+        switch trashStep {
+        case .checking?, .moving?: return true
+        default: return false
+        }
+    }
+    /// The demo library is open: generated photos, their own marks, a pretend Trash and pretend upload states.
+    @Published private(set) var isDemo = false
     private static let lastFolderKey = "lastFolder"
+    /// The one model of the window, for the development benches.
+    nonisolated(unsafe) static weak var current: CullModel?
 
     init() {
+        Self.current = self
+        // `open -a "Fuji Cull" --args --demo` opens the demo library (generated photos, nothing real is touched).
+        if CommandLine.arguments.contains("--demo") || ProcessInfo.processInfo.environment["FUJI_CULL_DEMO"] == "1" {
+            DispatchQueue.main.async { self.openDemo() }
+            return
+        }
         // `Fuji Cull.app/Contents/MacOS/Fuji Cull FOLDER` opens FOLDER without remembering it (for trying it out).
         if CommandLine.arguments.count > 1, !CommandLine.arguments[1].hasPrefix("-") {
             open(URL(fileURLWithPath: CommandLine.arguments[1]), remember: false)
@@ -270,12 +345,37 @@ final class CullModel: ObservableObject {
     }
 
     var visible: [Photo] {
+        if let c = visibleCache, c.rev == layoutRevision { return c.value }
+        let value: [Photo]
         switch filter {
-        case .all: return photos
-        case .unmarked: return photos.filter { marks[$0.id] == nil }
-        case .picks: return photos.filter { marks[$0.id] == .pick }
-        case .removing: return photos.filter { marks[$0.id]?.removes == true }
+        case .all: value = photos
+        case .unmarked: value = photos.filter { marks[$0.id] == nil }
+        case .picks: value = photos.filter { marks[$0.id] == .pick }
+        case .removing: value = photos.filter { marks[$0.id]?.removes == true }
         }
+        visibleCache = (layoutRevision, value)
+        return value
+    }
+    private var visibleCache: (rev: Int, value: [Photo])?
+    private var countsCache: (rev: Int, value: [Filter: Int])?
+    private var daysCache: (rev: Int, value: Int)?
+
+    /// How many closed stacks the grid shows, for the footer.
+    var stacksShown: Int {
+        if let c = stacksCache, c.rev == layoutRevision { return c.value }
+        let value = entries.reduce(0) { n, e in if case .stack = e { return n + 1 }; return n }
+        stacksCache = (layoutRevision, value)
+        return value
+    }
+    private var stacksCache: (rev: Int, value: Int)?
+
+    /// How many days the shown photos were taken on, for the footer.
+    var daysShown: Int {
+        if let c = daysCache, c.rev == layoutRevision { return c.value }
+        let cal = Calendar.current
+        let value = Set(visible.map { cal.startOfDay(for: $0.date) }).count
+        daysCache = (layoutRevision, value)
+        return value
     }
 
     var selected: Photo? { selection.flatMap(photo) }
@@ -326,20 +426,23 @@ final class CullModel: ObservableObject {
 
     func photo(_ id: String) -> Photo? { index[id].map { photos[$0] } }
 
-    func isUploading(_ p: Photo) -> Bool { session?.isUploading(p) ?? false }
+    func isUploading(_ p: Photo) -> Bool { p.members.contains { waiting.blocks($0) } }
 
+    /// The four filters' counts, worked out together once per change (the bar, the footer, the toolbar and the menus
+    /// all ask on every redraw).
     func count(_ f: Filter) -> Int {
-        switch f {
-        case .all: return photos.count
-        case .unmarked: return photos.filter { marks[$0.id] == nil }.count
-        case .picks: return marks.values.filter { $0 == .pick }.count
-        case .removing: return marks.values.filter(\.removes).count
-        }
+        if let c = countsCache, c.rev == layoutRevision { return c.value[f] ?? 0 }
+        var picks = 0, removing = 0
+        for m in marks.values { if m == .pick { picks += 1 } else if m.removes { removing += 1 } }
+        let value: [Filter: Int] = [.all: photos.count, .unmarked: photos.count - marks.count, .picks: picks, .removing: removing]
+        countsCache = (layoutRevision, value)
+        return value[f] ?? 0
     }
 
     // MARK: Folder
 
     func chooseFolder() {
+        guard !trashBusy else { return }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
@@ -352,8 +455,11 @@ final class CullModel: ObservableObject {
     }
 
     func open(_ url: URL, remember: Bool = true) {
+        guard !trashBusy else { return }
+        if isDemo, !Demo.isDemo(url) { leaveDemoServices() }
         FolderAccess.begin(url)
         folder = url
+        openStacks = []
         session = Session(folder: url, saved: store.load(for: url))
         if remember { UserDefaults.standard.set(url.path, forKey: Self.lastFolderKey) }
         reload()
@@ -362,21 +468,26 @@ final class CullModel: ObservableObject {
 
     /// Re-lists the folder (new imports, files changed in Finder) and the importer's waiting uploads.
     func reload() {
-        guard let s = session else { return }
+        guard let s = session, !trashBusy else { return }
         do {
             try s.reload()
-            if case .unknown(let why) = s.uploading { status = "Nothing can be moved to the Trash: \(why)." }
-            if !s.clearedAsChanged.isEmpty {
-                let n = s.clearedAsChanged.count
-                status = "\(n) mark\(n == 1 ? "" : "s") cleared: the files changed since they were marked ("
-                    + s.clearedAsChanged.sorted().prefix(3).joined(separator: ", ") + (n > 3 ? ", …" : "") + ")."
-            }
+            describeReload(s)
         } catch {
             status = "Can't read \(s.folder.lastPathComponent): \(error.localizedDescription)"
         }
         sync()
         keepSelectionVisible()
         refreshCloud()
+    }
+
+    /// What a fresh listing changed that the person should know, in the status line.
+    private func describeReload(_ s: Session) {
+        if case .unknown(let why) = s.uploading { status = "Nothing can be moved to the Trash: \(why)." }
+        if !s.clearedAsChanged.isEmpty {
+            let n = s.clearedAsChanged.count
+            status = "\(n) mark\(n == 1 ? "" : "s") cleared: the files changed since they were marked ("
+                + s.clearedAsChanged.sorted().prefix(3).joined(separator: ", ") + (n > 3 ? ", …" : "") + ")."
+        }
     }
 
     /// Asks the File Provider (Nextcloud) for each file's upload state: metadata only, nothing is downloaded. The
@@ -405,6 +516,7 @@ final class CullModel: ObservableObject {
     }
 
     nonisolated static func cloudState(_ url: URL) -> CloudState {
+        if let pretend = Demo.cloudState(url) { return pretend }
         let keys: Set<URLResourceKey> = [.isUbiquitousItemKey, .ubiquitousItemIsUploadedKey,
                                          .ubiquitousItemIsUploadingKey, .ubiquitousItemUploadingErrorKey]
         guard FileManager.default.fileExists(atPath: url.path) else { return .missing }
@@ -415,6 +527,7 @@ final class CullModel: ObservableObject {
         return v.ubiquitousItemIsUploading == true ? .uploading : .waiting
     }
 
+    /// Takes the session's photos and marks after a listing, a move or an undo, and saves the marks.
     private func sync() {
         guard let s = session else { return }
         keepingCover {
@@ -422,9 +535,26 @@ final class CullModel: ObservableObject {
             marks = s.marks
             regroup()
         }
+        waiting = s.uploading
         canUndo = s.canUndo
-        if let f = folder {
-            do { try store.save(s.saved, for: f) } catch { status = "Marks couldn't be saved: \(error.localizedDescription)" }
+        saveMarks()
+    }
+
+    /// After a mark only: the photos and bursts are as they were, so only the marks are taken (re-listing the photos
+    /// and regrouping the bursts on every key press is what made marking slow in a big folder).
+    private func syncMarks() {
+        guard let s = session else { return }
+        keepingCover { marks = s.marks }
+        canUndo = s.canUndo
+        saveMarks()
+    }
+
+    /// Marks are saved on every change, on a queue of their own: the file holds every folder's marks and is
+    /// rewritten whole. The last state always wins; quitting waits for it (AppDelegate).
+    private func saveMarks() {
+        guard let s = session, let f = folder else { return }
+        MarkSaver.shared.save(s.saved, for: f, in: store) { [weak self] error in
+            self?.status = "Marks couldn't be saved: \(error.localizedDescription)"
         }
     }
 
@@ -628,6 +758,7 @@ final class CullModel: ObservableObject {
     // MARK: Marks
 
     func mark(_ m: Mark?) {
+        guard !trashBusy else { return }
         revealSelection()       // never mark a frame that isn't on screen
         guard let s = session, let p = selected else { return }
         var others = 0
@@ -641,7 +772,7 @@ final class CullModel: ObservableObject {
         status = target.map { "\(p.stem): \($0.label)" } ?? "\(p.stem): mark cleared"
         if others > 0 { status += " (this frame only, not the \(others) other\(others == 1 ? "" : "s") in its burst)" }
         let wasShown = navigationIDs
-        sync()
+        syncMarks()
         // Move on after marking, as you would through a card. In a filter the photo may just have left the list.
         if target != nil, let i = wasShown.firstIndex(of: p.id) {
             let v = Set(navigationIDs)
@@ -658,7 +789,7 @@ final class CullModel: ObservableObject {
     }
 
     func undo() {
-        guard let s = session else { return }
+        guard let s = session, !trashBusy else { return }
         status = s.undo(trasher: trasher) ?? "Nothing to undo"
         sync()
         keepSelectionVisible()
@@ -666,26 +797,46 @@ final class CullModel: ObservableObject {
 
     // MARK: Trash
 
+    /// ⌘⌫: lists the folder again and asks Nextcloud which marked files it has, off the main thread (a few hundred
+    /// marked photos in a cloud folder take a moment), then shows what would move.
     func prepareTrash() {
-        guard let s = session else { return }
-        // A cloud folder (Nextcloud, iCloud…) that was never picked in the Open dialog: macOS may refuse moves there
-        // until the user picks it once. Ask now, before the dialog, rather than fail half-way.
-        if FolderAccess.needsGrant(s.folder) {
-            guard FolderAccess.ask(for: s.folder) else {
-                status = "Nothing moved: Fuji Cull needs you to allow access to \(s.folder.lastPathComponent) once."
-                return
+        guard let s = session, !trashBusy else { return }
+        if case .confirm? = trashStep { return }
+        let n = count(.removing)
+        guard n > 0 else { status = "Nothing is marked for removal."; NSSound.beep(); return }
+        trashStep = .checking(photos: n)
+        let box = SessionBox(s)
+        Task.detached(priority: .userInitiated) {
+            let outcome: Result<Plan, Error> = Result {
+                try box.session.reload()
+                return box.session.plan(cloud: { CullModel.cloudState($0) })
+            }
+            await MainActor.run { self.planned(outcome, session: box.session) }
+        }
+    }
+
+    private func planned(_ outcome: Result<Plan, Error>, session s: Session) {
+        guard session === s else { trashStep = nil; return }
+        trashStep = nil
+        switch outcome {
+        case .failure(let error):
+            status = "Can't read \(s.folder.lastPathComponent): \(error.localizedDescription)"
+        case .success(let plan):
+            describeReload(s)
+            if plan.items.isEmpty {
+                status = plan.blocked.isEmpty ? "Nothing is marked for removal."
+                    : "\(plan.blocked.count) marked photo\(plan.blocked.count == 1 ? " isn't" : "s aren't") on Nextcloud yet "
+                        + "(still uploading, or the upload failed). Try again once Nextcloud has them."
+            } else {
+                trashStep = .confirm(plan)
             }
         }
-        reload()        // the importer may have finished (or started) uploads since
-        let plan = s.plan(cloud: { CullModel.cloudState($0) })
-        if plan.items.isEmpty {
-            status = plan.blocked.isEmpty ? "Nothing is marked for removal."
-                : "\(plan.blocked.count) marked photo\(plan.blocked.count == 1 ? " isn't" : "s aren't") on Nextcloud yet "
-                    + "(still uploading, or the upload failed). Try again once Nextcloud has them."
-            return
-        }
-        pendingPlan = plan
+        sync()
+        keepSelectionVisible()
     }
+
+    /// Whether the folder still needs the person's one-time OK before files in it can be moved (cloud folders).
+    var needsFolderGrant: Bool { folder.map(FolderAccess.needsGrant) ?? false }
 
     /// For the self-snapshot of stacks only (FUJI_CULL_SNAPSHOT_STACK=open|closed, with FUJI_CULL_HOME set): marks
     /// two frames of the first burst of three or more for removal, if nothing in it is marked yet, and shows that
@@ -707,50 +858,111 @@ final class CullModel: ObservableObject {
         }
     }
 
-    /// For the self-snapshot of the Trash dialog only (FUJI_CULL_SNAPSHOT_TRASH=1, and only with FUJI_CULL_HOME
-    /// set so the real marks file is never touched): marks a few photos if none are marked for removal yet, then
-    /// opens the dialog. Nothing is moved; the run quits with the dialog still open.
+    /// For the self-snapshot of the Trash dialog only (FUJI_CULL_SNAPSHOT_TRASH=1|denied|moving|checking, and only
+    /// with FUJI_CULL_HOME set so the real marks file is never touched): marks a few photos if none are marked for
+    /// removal yet, then shows that step of the dialog. Nothing is moved; the run quits with the dialog still open.
     func snapshotTrashDialog() {
-        guard let s = session, ProcessInfo.processInfo.environment["FUJI_CULL_HOME"] != nil else { return }
-        if ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT_TRASH"] == "denied" {
-            let e = NSError(domain: NSCocoaErrorDomain, code: NSFileWriteNoPermissionError,
-                            userInfo: [NSUnderlyingErrorKey: NSError(domain: NSPOSIXErrorDomain, code: Int(EPERM))])
-            trashDenied = TrashDenial.from(e, file: s.photos.first?.jpeg ?? s.folder)
-            return
-        }
+        guard let s = session, ProcessInfo.processInfo.environment["FUJI_CULL_HOME"] != nil || isDemo else { return }
+        let which = ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT_TRASH"] ?? "1"
+        if which == "denied" { showDemoDenial(); return }
         if s.plan().items.isEmpty {
             let demo: [Mark] = [.reject, .reject, .reject, .jpegOnly, .rawOnly]
             for (p, m) in zip(s.photos.filter(\.hasPair), demo) { _ = s.setMark(m, for: p.id) }
             sync()
         }
-        prepareTrash()
+        switch which {
+        case "checking": trashStep = .checking(photos: count(.removing))
+        case "moving":
+            let plan = s.plan()
+            trashStep = .moving(done: plan.fileCount * 2 / 5, total: plan.fileCount, stopping: false)
+        default: prepareTrash()
+        }
     }
 
-    /// `confirmed` is the plan the dialog showed, handed over by its button: never read back from `pendingPlan`,
-    /// which closing the dialog clears (SwiftUI may clear it before the button's action runs, and then nothing
-    /// was moved: the bug seen on 2026-12-05).
+    /// A refusal as macOS gives it, for the demo and the snapshots: the permission dialog without a real refusal.
+    func showDemoDenial() {
+        let e = NSError(domain: NSCocoaErrorDomain, code: NSFileWriteNoPermissionError,
+                        userInfo: [NSUnderlyingErrorKey: NSError(domain: NSPOSIXErrorDomain, code: Int(EPERM))])
+        trashStep = TrashDenial.from(e, file: photos.first?.jpeg ?? folder ?? URL(fileURLWithPath: "/")).map { .denied($0) }
+    }
+
+    /// The Move button. `confirmed` is the plan the dialog showed, handed over by the button (never read back from
+    /// state the closing dialog clears: the "moved 0 files" bug of 2026-12-05). A cloud folder that was never
+    /// confirmed in the Open dialog asks for that first, on the dialog itself.
     func confirmTrash(_ confirmed: Plan) {
-        guard let s = session else { return }
-        pendingPlan = nil
-        // Re-check the folder and the uploads at the moment of moving. If that fails, move nothing.
-        do { try s.reload() } catch {
-            status = "Nothing moved: can't read \(s.folder.lastPathComponent) (\(error.localizedDescription))."
+        guard let s = session, !trashBusy else { return }
+        guard FolderAccess.needsGrant(s.folder) else { startMoving(confirmed); return }
+        FolderAccess.ask(for: s.folder, attachedTo: NSApp.keyWindow) { [weak self] allowed in
+            guard let self else { return }
+            if allowed {
+                self.startMoving(confirmed)
+            } else {
+                self.trashStep = nil
+                self.status = "Nothing moved: Fuji Cull needs your OK for \(s.folder.lastPathComponent) once. ⌘⌫ asks again."
+            }
+        }
+    }
+
+    /// Moves the confirmed files on another thread, the dialog showing how far it is. The folder and the uploads are
+    /// checked again at the moment of moving; anything that changed since the dialog stays.
+    private func startMoving(_ confirmed: Plan) {
+        guard let s = session, !trashBusy else { return }
+        MarkSaver.shared.flush()        // the marks on disk are the ones being acted on
+        stopFlag.reset()
+        trashStep = .moving(done: 0, total: confirmed.fileCount, stopping: false)
+        let box = SessionBox(s), trasher = self.trasher, log = self.trashLog, stop = self.stopFlag
+        Task.detached(priority: .userInitiated) {
+            let s = box.session
+            do { try s.reload() } catch {
+                await MainActor.run { self.moved(nil, plan: Plan(), dropped: [], logError: nil, readError: error, session: s) }
+                return
+            }
+            let plan = s.plan(cloud: { CullModel.cloudState($0) }).limited(to: confirmed)
+            let dropped = plan.dropped(from: confirmed).filter { id in !s.clearedAsChanged.contains { $0.lowercased() == id } }
+            var last = 0.0
+            let r = s.apply(plan, trasher: trasher, progress: { done, total in
+                let now = CACurrentMediaTime()
+                guard done == total || now - last > 1.0 / 30 else { return }     // the bar moves smoothly, the main thread isn't flooded
+                last = now
+                DispatchQueue.main.async { self.progressed(done, total) }
+            }, stop: { stop.isSet })
+            var logError: Error?
+            do { try log.append(r.moved) } catch { logError = error }
+            let le = logError
+            await MainActor.run { self.moved(r, plan: plan, dropped: dropped, logError: le, readError: nil, session: s) }
+        }
+    }
+
+    /// The Stop button: the file being moved finishes, the rest stays marked.
+    func stopMoving() {
+        guard case .moving(let done, let total, false)? = trashStep else { return }
+        stopFlag.set()
+        trashStep = .moving(done: done, total: total, stopping: true)
+    }
+
+    private func progressed(_ done: Int, _ total: Int) {
+        guard case .moving(let before, _, let stopping)? = trashStep, done >= before else { return }
+        trashStep = .moving(done: done, total: total, stopping: stopping)
+    }
+
+    private func moved(_ r: ApplyResult?, plan: Plan, dropped: [String], logError: Error?, readError: Error?, session s: Session) {
+        trashStep = nil
+        guard session === s else { return }
+        guard let r else {
+            status = "Nothing moved: can't read \(s.folder.lastPathComponent) (\(readError?.localizedDescription ?? "?"))."
             sync()
             return
         }
-        let plan = s.plan(cloud: { CullModel.cloudState($0) }).limited(to: confirmed)
-        let dropped = plan.dropped(from: confirmed).filter { id in !s.clearedAsChanged.contains { $0.lowercased() == id } }
-        let r = s.apply(plan, trasher: trasher)
         if let d = r.denied {
             NSLog("Fuji Cull: macOS refused to move %@ to the Trash: %@ (%@)", d.file, d.message, d.detail)
         }
         var msg = "Moved \(r.moved.count) file\(r.moved.count == 1 ? "" : "s") to the Trash (⌘Z puts them back until you quit)."
-        do { try TrashLog.standard.append(r.moved) } catch {
-            msg += " The list of moved files couldn't be logged (\(error.localizedDescription))."
-        }
+        if let logError { msg += " The list of moved files couldn't be logged (\(logError.localizedDescription))." }
         if let d = r.denied {
             let left = r.notTried + r.failed.count
             msg += " Stopped: macOS doesn't let Fuji Cull change files here (\(d.detail)). \(left) file\(left == 1 ? "" : "s") left, still marked."
+        } else if r.stopped {
+            msg += " Stopped: \(r.notTried) file\(r.notTried == 1 ? "" : "s") left, still marked."
         } else if !r.failed.isEmpty {
             msg += " Not moved: " + r.failed.prefix(3).map { "\($0.url.lastPathComponent) (\($0.error))" }.joined(separator: ", ")
         }
@@ -769,7 +981,98 @@ final class CullModel: ObservableObject {
         status = msg
         sync()
         keepSelectionVisible()
-        if let d = r.denied { lastDenial = d; trashDenied = d } else if !r.moved.isEmpty { lastDenial = nil }
+        if let d = r.denied { lastDenial = d; trashStep = .denied(d) } else if !r.moved.isEmpty { lastDenial = nil }
+    }
+
+    // MARK: Demo library
+
+    /// How far making the demo library is (0 to 1), while it is being made.
+    @Published private(set) var demoProgress: Double?
+    @Published private(set) var demoUpload = Demo.Upload.uploaded
+    @Published private(set) var demoAskAccess = false
+    @Published private(set) var demoRefuses = false
+
+    /// Opens the demo library, making it first if it isn't there yet (a few seconds, on every core).
+    func openDemo(fresh: Bool = false) {
+        guard !trashBusy, demoProgress == nil else { return }
+        if Demo.isReady && !fresh { enterDemo(); return }
+        leaveDemoServices()
+        folder = nil; session = nil; photos = []; marks = [:]; selection = nil; loupe = false
+        demoProgress = 0
+        status = "Making the demo library: \(Demo.photoCount.formatted()) generated photos, nothing of yours is touched."
+        let total = Double(Demo.photoCount)
+        Task.detached(priority: .userInitiated) {
+            let error: Error?
+            do {
+                try Demo.generate { n in DispatchQueue.main.async { self.demoProgress = Double(n) / total } }
+                error = nil
+            } catch let e { error = e }
+            let failure = error?.localizedDescription
+            await MainActor.run {
+                self.demoProgress = nil
+                if let failure { self.status = "The demo library couldn't be made: \(failure)" } else { self.enterDemo() }
+            }
+        }
+    }
+
+    private func enterDemo() {
+        store = Demo.marks
+        trasher = DemoTrash()
+        trashLog = Demo.trashLog
+        isDemo = true
+        Demo.state.upload = demoUpload
+        open(Demo.library, remember: false)
+        status = "Demo library: generated photos. Help ▸ Demo shows upload states, the permission dialogs and more."
+    }
+
+    /// Back to the real folder (the last one opened, else the importer's).
+    func leaveDemo() {
+        guard isDemo, !trashBusy else { return }
+        leaveDemoServices()
+        let last = UserDefaults.standard.string(forKey: Self.lastFolderKey).map { URL(fileURLWithPath: $0) }
+        if let f = [last, ImporterState.destination()].compactMap({ $0 })
+            .first(where: { FileManager.default.fileExists(atPath: $0.path) }) {
+            open(f)
+        } else {
+            folder = nil; session = nil; photos = []; marks = [:]; selection = nil
+            status = ""
+        }
+    }
+
+    private func leaveDemoServices() {
+        guard isDemo else { return }
+        MarkSaver.shared.flush()
+        store = .standard
+        trasher = SystemTrash()
+        trashLog = .standard
+        isDemo = false
+    }
+
+    func setDemoUpload(_ u: Demo.Upload) { demoUpload = u; Demo.state.upload = u; refreshCloud() }
+    func setDemoAskAccess(_ on: Bool) { demoAskAccess = on; Demo.state.askAccess = on }
+    func setDemoRefuses(_ on: Bool) { demoRefuses = on; Demo.state.refuseMoves = on }
+
+    /// Marks about `fraction` of the photos, the same ones every time: half Delete both, the rest Keep JPEG only, Keep
+    /// RAW only and Pick. For the demo, and for the benches (which only run with FUJI_CULL_HOME set).
+    func demoMarkRandom(_ fraction: Double) {
+        guard let s = session, !trashBusy,
+              isDemo || ProcessInfo.processInfo.environment["FUJI_CULL_HOME"] != nil else { return }
+        var rng = SeededRandom(seed: 42)
+        for p in s.photos where Double.random(in: 0...1, using: &rng) < fraction {
+            let r = Double.random(in: 0...1, using: &rng)
+            let m: Mark = r < 0.5 ? .reject : r < 0.7 ? .jpegOnly : r < 0.8 ? .rawOnly : .pick
+            if !s.setMark(Session.valid(m, for: p) ? m : .reject, for: p.id) { continue }
+        }
+        sync()
+        keepSelectionVisible()
+        status = "Marked \(count(.removing).formatted()) to remove and \(count(.picks).formatted()) picks (demo)."
+    }
+
+    func demoClearMarks() {
+        guard let s = session, isDemo, !trashBusy else { return }
+        for id in s.marks.keys { s.setMark(nil, for: id) }
+        sync()
+        status = "Every mark cleared (demo)."
     }
 
     // MARK: Other apps
@@ -856,7 +1159,49 @@ struct HalvesBadges: View {
     }
 }
 
+/// How the chips over photos are drawn. Glass samples and blurs what is under each chip on every frame: over a grid
+/// of hundreds of marked photos that is hundreds of blurs per frame while scrolling, which is what made a heavily
+/// marked folder crawl. The grid's tiles use the flat style unless `gridChips` is set to "glass"; the loupe keeps glass.
+enum ChipStyle: String {
+    case glass, flat
+    static var grid: ChipStyle { ChipStyle(rawValue: UserDefaults.standard.string(forKey: "gridChips") ?? "") ?? .flat }
+}
+
+private struct ChipStyleKey: EnvironmentKey { static let defaultValue = ChipStyle.glass }
+extension EnvironmentValues {
+    var chipStyle: ChipStyle {
+        get { self[ChipStyleKey.self] }
+        set { self[ChipStyleKey.self] = newValue }
+    }
+}
+
+/// A chip's background: glass (stained with its colour) or, in the grid, a flat translucent dark fill with the same
+/// stain and edge, which looks the same at a glance and costs nothing to scroll.
+struct ChipBackground<S: Shape>: ViewModifier {
+    @Environment(\.chipStyle) private var style
+    let shape: S
+    let tint: Color?
+    let stain: GlassChip.Stain
+
+    func body(content: Content) -> some View {
+        if style == .flat {
+            content.background {
+                ZStack {
+                    shape.fill(Color.black.opacity(0.46))
+                    if let tint { shape.fill(tint.opacity(stain.fill + 0.1)) }
+                }
+            }
+        } else {
+            content.glassChip(in: shape, tint: tint, stain: stain)
+        }
+    }
+}
+
 extension View {
+    func chipBackground<S: Shape>(in shape: S, tint: Color? = nil, stain: GlassChip.Stain = .standard) -> some View {
+        modifier(ChipBackground(shape: shape, tint: tint, stain: stain))
+    }
+
     /// Controls over a photo sit on Liquid Glass, as the Photos and Camera apps' overlays do: the photo shows
     /// through. A status chip may stain the glass with its colour (the HIG's "colored or stained glass", kept for
     /// status), never an opaque fill. Before macOS 26, the thin material that glass replaced, washed with the colour.
@@ -921,7 +1266,7 @@ struct GlassChip: View {
         .font(.system(size: 11, weight: .semibold))
         .imageScale(.small)
         .padding(.horizontal, 8).padding(.vertical, 4)
-        .glassChip(in: Capsule(), tint: tint, stain: stain)
+        .chipBackground(in: Capsule(), tint: tint, stain: stain)
         // The lit edge glass has on screen, which the stain alone flattens.
         .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
         .environment(\.colorScheme, .dark)
@@ -984,7 +1329,7 @@ struct StackChip: View {
     }
 }
 
-struct Tile: View {
+struct Tile: View, Equatable {
     let photo: Photo
     let mark: Mark?
     let selected: Bool
@@ -993,6 +1338,14 @@ struct Tile: View {
     var cloud: CloudState? = nil
     var stack: TileStack? = nil
     var onStack: () -> Void = {}
+
+    /// What the tile shows; the stack action is left out (it follows the entry, which `stack` and `photo` cover).
+    /// The grid redraws for every change of the model (a mark, the status line, a sharpness score): tiles whose
+    /// own values didn't change are skipped instead of laid out again.
+    nonisolated static func == (a: Tile, b: Tile) -> Bool {
+        a.photo == b.photo && a.mark == b.mark && a.selected == b.selected && a.uploading == b.uploading
+            && a.hint == b.hint && a.cloud == b.cloud && a.stack == b.stack
+    }
 
     private var isClosedStack: Bool { if case .closed? = stack { return true }; return false }
     private var isOpenFrame: Bool { if case .frame? = stack { return true }; return false }
@@ -1038,7 +1391,7 @@ struct Tile: View {
                     Image(systemName: "exclamationmark.icloud.fill")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(Color.red.softened)
-                        .frame(width: 24, height: 24).glassChip(in: Circle(), tint: .red)
+                        .frame(width: 24, height: 24).chipBackground(in: Circle(), tint: .red)
                         .environment(\.colorScheme, .dark)
                         .help("Nextcloud couldn't upload it: \(m)")
                         .padding(6)
@@ -1046,7 +1399,7 @@ struct Tile: View {
                     Image(systemName: "icloud.and.arrow.up")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.primary)
-                        .frame(width: 24, height: 24).glassChip(in: Circle())
+                        .frame(width: 24, height: 24).chipBackground(in: Circle())
                         .environment(\.colorScheme, .dark)
                         .help("Still uploading to Nextcloud: it can't be moved to the Trash yet")
                         .padding(6)
@@ -1135,6 +1488,7 @@ struct GridPane: View {
                     .padding(gap)
                     .frame(width: width, alignment: .leading)
                 }
+                .environment(\.chipStyle, ChipStyle.grid)
                 // A new scroll view when sideways scrolling comes or goes: changing the axes of the same one kept its
                 // sideways offset, so after Fit Photos to Window the grid sat shifted right, half under the panel.
                 .id(sideways)
@@ -1164,6 +1518,7 @@ struct GridPane: View {
                  hint: model.hints[p.id],
                  cloud: SyncSummary.worst(entry.photos.compactMap { model.cloud[$0] }),
                  stack: tileStack(entry), onStack: { toggle(stackKey(entry)) })
+                .equatable()
                 // A closed stack holds its other frames' places under the cover: opening deals them out from here.
                 .background {
                     if case .stack(let cover, let frames, _) = entry {
@@ -1954,6 +2309,84 @@ struct Wedge: Shape {
     }
 }
 
+/// The Trash flow's one sheet: checking, then the confirmation, then the move's progress, or what to do about a
+/// refusal. Checking and moving can't be dismissed (they end by themselves; moving has Stop).
+struct TrashFlowSheet: View {
+    @EnvironmentObject var model: CullModel
+
+    var body: some View {
+        Group {
+            switch model.trashStep {
+            case .checking(let n)?:
+                TrashProgress(title: "Checking \(n.formatted()) marked photo\(n == 1 ? "" : "s")…",
+                              detail: model.folder.map(FolderAccess.isCloud) == true
+                                ? "Listing the folder and asking Nextcloud which files it has." : "Listing the folder.",
+                              fraction: nil)
+            case .confirm(let plan)?:
+                TrashSheet(plan: plan)
+            case .moving(let done, let total, let stopping)?:
+                TrashProgress(title: stopping ? "Stopping after this file…"
+                                : "Moving \(total.formatted()) file\(total == 1 ? "" : "s") to the Trash",
+                              detail: "\(done.formatted()) of \(total.formatted()) · marks stay on anything not moved",
+                              fraction: total > 0 ? Double(done) / Double(total) : 0,
+                              stop: { model.stopMoving() }, stopping: stopping)
+            case .denied(let d)?:
+                TrashPermissionSheet(denial: d)
+            case nil:
+                EmptyView()
+            }
+        }
+        .interactiveDismissDisabled(model.trashBusy)
+    }
+}
+
+/// Checking or moving: what is happening and how far it is, in the confirmation's own layout, so the dialog changes
+/// in place. A determinate bar while moving (files are counted), an indeterminate one while checking.
+struct TrashProgress: View {
+    let title: String
+    let detail: String
+    let fraction: Double?
+    var stop: (() -> Void)? = nil
+    var stopping = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "trash")
+                    .font(.system(size: 26, weight: .regular))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 36)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title).font(.system(size: 15, weight: .semibold))
+                    Text(detail).font(.system(size: 12)).foregroundStyle(.secondary).monospacedDigit()
+                }
+            }
+            Group {
+                if let fraction {
+                    ProgressView(value: fraction).animation(.linear(duration: 0.1), value: fraction)
+                } else {
+                    ProgressView().progressViewStyle(.linear)
+                }
+            }
+            .padding(.leading, 48)
+            HStack {
+                Spacer()
+                if let stop {
+                    Button("Stop", action: stop)
+                        .keyboardShortcut(.cancelAction)
+                        .disabled(stopping)
+                        .help("Finish the file being moved and stop. Everything not moved keeps its mark.")
+                }
+            }
+            .controlSize(.large)
+            .frame(minHeight: 28)
+        }
+        .padding(20)
+        .frame(width: 460)
+        .accessibilityElement(children: .contain)
+    }
+}
+
 /// The confirmation before anything goes to the Trash: which photos, as thumbnails with what goes from each, the
 /// totals, and what stays and why. Cancel is the safe default (Escape); moving takes a click or ⌘⌫ again.
 struct TrashSheet: View {
@@ -1964,7 +2397,7 @@ struct TrashSheet: View {
     private func count(_ m: Mark) -> Int { plan.items.filter { $0.mark == m }.count }
     private var bytes: Int64 {
         plan.items.reduce(0) { sum, item in
-            let p = model.photos.first { $0.id == item.photoID }
+            let p = model.photo(item.photoID)
             return sum + item.files.reduce(0) { s, url in
                 s + (Int64(p?.stamps[url.lastPathComponent]?.split(separator: ":").first ?? "") ?? 0)
             }
@@ -2006,6 +2439,11 @@ struct TrashSheet: View {
             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.08)))
 
             VStack(alignment: .leading, spacing: 6) {
+                if model.needsFolderGrant, let f = model.folder {
+                    Label("The first time in \(f.lastPathComponent), macOS asks you to confirm the folder: click Allow.",
+                          systemImage: "folder.badge.person.crop")
+                        .foregroundStyle(.primary)
+                }
                 if let d = model.lastDenial {
                     Label("Last try, macOS refused to let Fuji Cull move files here (\(d.detail)). If you haven't changed its access since, this will stop again.",
                           systemImage: "lock")
@@ -2028,10 +2466,8 @@ struct TrashSheet: View {
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button("Move to Trash", role: .destructive) {
-                    let p = plan          // the plan shown here, handed over before the sheet closes
-                    dismiss()
-                    model.confirmTrash(p)
+                Button(model.needsFolderGrant ? "Move to Trash…" : "Move to Trash", role: .destructive) {
+                    model.confirmTrash(plan)      // the plan shown here, handed over: the sheet turns into the progress
                 }
                 .keyboardShortcut(.delete, modifiers: .command)
             }
@@ -2053,7 +2489,7 @@ struct TrashSheet: View {
     }
 
     private func thumb(_ item: PlanItem) -> some View {
-        let p = model.photos.first { $0.id == item.photoID }
+        let p = model.photo(item.photoID)
         return VStack(spacing: 4) {
             ZStack {
                 Color.black.opacity(0.3)
@@ -2083,16 +2519,18 @@ enum FolderAccess {
     static func isCloud(_ url: URL) -> Bool { url.standardizedFileURL.path.contains("/Library/CloudStorage/") }
 
     static func needsGrant(_ url: URL) -> Bool {
+        if Demo.isDemo(url) { return Demo.state.askAccess }     // the demo pretends, when asked to
         guard isCloud(url), ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT"] == nil else { return false }
         return UserDefaults.standard.data(forKey: key(url)) == nil
     }
 
-    /// Saves the user's choice of `url` (just picked in an NSOpenPanel) and starts using it.
-    static func remember(_ url: URL) {
-        let data = (try? url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil))
-            ?? (try? url.bookmarkData())
-        if let data { UserDefaults.standard.set(data, forKey: key(url)) }
-        begin(url)
+    /// Saves the user's choice of `picked` (just made in an NSOpenPanel) as access to `url` (the same folder or one
+    /// inside it), and starts using it.
+    static func remember(_ picked: URL, as url: URL? = nil) {
+        let data = (try? picked.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil))
+            ?? (try? picked.bookmarkData())
+        if let data { UserDefaults.standard.set(data, forKey: key(url ?? picked)) }
+        begin(url ?? picked)
     }
 
     /// Resolves the saved choice for `url`, if any, and keeps it in use while the folder is open.
@@ -2110,20 +2548,27 @@ enum FolderAccess {
         }
     }
 
-    /// Asks the user to confirm the folder in the Open dialog, already pointing at it. True if they allowed it.
-    @MainActor static func ask(for url: URL) -> Bool {
+    /// Asks the person to confirm the folder in the Open dialog, opened inside it so one click on Allow is all it
+    /// takes (nothing to find or select), as a sheet on `window` when there is one. Picking the folder or one that
+    /// holds it counts. `done(true)` once allowed.
+    @MainActor static func ask(for url: URL, attachedTo window: NSWindow?, done: @escaping (Bool) -> Void) {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
-        panel.directoryURL = url.deletingLastPathComponent()
-        panel.nameFieldStringValue = url.lastPathComponent
-        panel.message = "To move photos to the Trash in \(url.lastPathComponent), macOS needs you to allow it once. Select the folder and click Allow."
+        panel.canCreateDirectories = false
+        panel.directoryURL = url
+        panel.message = "Click Allow so Fuji Cull can move photos in “\(url.lastPathComponent)” to the Trash."
         panel.prompt = "Allow"
-        guard panel.runModal() == .OK, let picked = panel.url else { return false }
-        guard picked.standardizedFileURL.path == url.standardizedFileURL.path else { return false }
-        remember(picked)
-        return true
+        let finish: (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .OK, let picked = panel.url else { done(false); return }
+            let p = picked.standardizedFileURL.path, u = url.standardizedFileURL.path
+            guard p == u || u.hasPrefix(p.hasSuffix("/") ? p : p + "/") else { done(false); return }
+            remember(picked, as: url)
+            if Demo.isDemo(url) { Demo.state.askAccess = false }
+            done(true)
+        }
+        if let window { panel.beginSheetModal(for: window, completionHandler: finish) } else { finish(panel.runModal()) }
     }
 
     static func forget(_ url: URL) { UserDefaults.standard.removeObject(forKey: key(url)) }
@@ -2192,7 +2637,7 @@ struct TrashPermissionSheet: View {
                 if let f = model.folder, FolderAccess.isCloud(f) {
                     Button("Allow Folder Again…") {
                         FolderAccess.forget(f)
-                        if FolderAccess.ask(for: f) { dismiss() }
+                        FolderAccess.ask(for: f, attachedTo: NSApp.keyWindow) { allowed in if allowed { dismiss() } }
                     }
                     .help("Select the photo folder once more in the Open dialog, so macOS records it as your choice.")
                 }
@@ -2260,26 +2705,27 @@ enum CountStyle: String { case bar, footer, segments, sidebar }
 /// On the right, how the grid is laid out: by day, and bursts stacked.
 struct FilterBar: View {
     @EnvironmentObject var model: CullModel
+    /// The space between two buttons of the bar. "Show" is set off from the first button by the same visible gap
+    /// as two buttons' labels are from each other (the button's own inset plus this), so it reads as part of the row.
+    private let spacing: CGFloat = 4
+    private let buttonInset: CGFloat = 7
 
     var body: some View {
-        HStack(spacing: 2) {
-            Text("Show").foregroundStyle(.secondary).padding(.trailing, 6)
+        HStack(spacing: spacing) {
+            Text("Show").foregroundStyle(.secondary).padding(.trailing, buttonInset)
             ForEach(Array(Filter.allCases.enumerated()), id: \.element) { i, f in
                 Toggle(isOn: Binding(get: { model.filter == f }, set: { if $0 { model.filter = f } })) {
-                    HStack(spacing: 5) {
-                        Text(f.short)
-                        Text(model.count(f).formatted()).foregroundStyle(.secondary).monospacedDigit()
-                    }
+                    BarLabel(f.short, count: model.count(f))
                 }
                 .help("Show \(f.phrase(model.count(f))) (⌘\(i + 1))")
             }
             Spacer(minLength: 12)
             Toggle(isOn: Binding(get: { model.groupByDay }, set: { v in withAnimation(Motion.stack) { model.groupByDay = v } })) {
-                Label("Days", systemImage: "calendar")
+                BarLabel("Days", symbol: "calendar")
             }
             .help("Group the photos by the day they were taken")
             Toggle(isOn: Binding(get: { model.stackBursts }, set: { v in withAnimation(Motion.stack) { model.stackBursts = v } })) {
-                Label("Stacks", systemImage: "square.stack.3d.down.right")
+                BarLabel("Stacks", symbol: "square.stack.3d.down.right")
             }
             .help(model.filter == .all || model.filter == .unmarked
                   ? "Show each burst as one stack (S opens the selected one)"
@@ -2292,6 +2738,31 @@ struct FilterBar: View {
         .padding(.horizontal, 10).padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
         .overlay(alignment: .bottom) { Divider() }
+    }
+}
+
+/// One button label of the filter bar. Every label is the same height whatever its symbol (SF Symbols differ in
+/// height: the calendar is shorter than the stack, which made Days and Stacks different heights), and symbols sit in
+/// a box of one width, so the buttons line up as one row.
+struct BarLabel: View {
+    let title: String
+    var symbol: String? = nil
+    var count: Int? = nil
+    init(_ title: String, symbol: String? = nil, count: Int? = nil) {
+        self.title = title; self.symbol = symbol; self.count = count
+    }
+
+    var body: some View {
+        HStack(spacing: 5) {
+            if let symbol {
+                Image(systemName: symbol)
+                    .imageScale(.medium)
+                    .frame(width: 16, height: 16)
+            }
+            Text(title)
+            if let count { Text(count.formatted()).foregroundStyle(.secondary).monospacedDigit() }
+        }
+        .frame(height: 16)
     }
 }
 
@@ -2398,10 +2869,19 @@ struct ContentView: View {
     private var detail: some View {
         VStack(spacing: 0) {
             if countStyle == .bar, model.folder != nil, !model.loupe { FilterBar() }
-            if model.folder == nil {
+            if model.folder == nil, let p = model.demoProgress {
+                ProgressView(value: p) {
+                    Text("Making the demo library…")
+                } currentValueLabel: {
+                    Text("\(Int(p * Double(Demo.photoCount))) of \(Demo.photoCount.formatted()) photos").monospacedDigit()
+                }
+                .frame(width: 300)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if model.folder == nil {
                 VStack(spacing: 12) {
                     Text("Choose the folder your photos are imported to.").foregroundStyle(.secondary)
                     Button("Choose Folder…") { model.chooseFolder() }.keyboardShortcut(.defaultAction)
+                    Button("Try the Demo Library") { model.openDemo() }.buttonStyle(.link)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if model.loupe {
                 LoupePane()
@@ -2431,6 +2911,10 @@ struct ContentView: View {
             InfoPanel().inspectorColumnWidth(min: 240, ideal: 290, max: 380)
         }
         .onReceive(Timer.publish(every: 15, on: .main, in: .common).autoconnect()) { _ in model.refreshCloud() }
+        // The demo's pretend uploads move along every couple of seconds, so the title's progress can be watched.
+        .onReceive(Timer.publish(every: 2, on: .main, in: .common).autoconnect()) { _ in
+            if model.isDemo, model.demoUpload == .uploading { model.refreshCloud() }
+        }
         // A customisable toolbar: right-click it for Icon and Text / Icon Only / Text Only, as in the Finder or Mail.
         // Icon Only is the default, as in Apple's own apps on macOS 26; the person's choice is kept after that.
         .toolbar(id: "cull") {
@@ -2474,11 +2958,10 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             model.reload()
         }
-        .sheet(isPresented: Binding(get: { model.pendingPlan != nil }, set: { if !$0 { model.pendingPlan = nil } })) {
-            if let plan = model.pendingPlan { TrashSheet(plan: plan) }
-        }
-        .sheet(item: Binding(get: { model.trashDenied }, set: { model.trashDenied = $0 })) { d in
-            TrashPermissionSheet(denial: d)
+        // One sheet for the whole Trash flow: it changes from checking to the confirmation to the progress in place.
+        .sheet(isPresented: Binding(get: { model.trashStep != nil },
+                                    set: { if !$0, !model.trashBusy { model.trashStep = nil } })) {
+            TrashFlowSheet().environmentObject(model)
         }
         .modifier(TitleWithSyncState(folder: model.folder, fallback: subtitle))
     }
@@ -2521,9 +3004,9 @@ struct ContentView: View {
         let n = model.visible.count
         guard n > 0 else { return nil }
         var parts = [model.filter == .all ? "\(n.formatted()) photo\(n == 1 ? "" : "s")" : "\(n.formatted()) of \(model.count(.all).formatted())"]
-        let days = Set(model.visible.map { Calendar.current.startOfDay(for: $0.date) }).count
+        let days = model.daysShown
         if days > 1 { parts[0] += " over \(days) days" }
-        let stacks = model.entries.filter { if case .stack = $0 { return true }; return false }.count
+        let stacks = model.stacksShown
         if stacks > 0 { parts.append("\(stacks) stack\(stacks == 1 ? "" : "s")") }
         return parts.joined(separator: " · ")
     }
@@ -2640,6 +3123,32 @@ struct FujiCullApp: App {
                 Button("Move Marked to Trash…") { model.prepareTrash() }.keyboardShortcut(.delete, modifiers: .command)
             }
         }
+        .commands {
+            CommandGroup(after: .help) {
+                Divider()
+                if model.isDemo {
+                    Button("Leave Demo Library") { model.leaveDemo() }
+                } else {
+                    Button("Open Demo Library") { model.openDemo() }
+                }
+                Menu("Demo") {
+                    Picker("Upload State", selection: Binding(get: { model.demoUpload }, set: { model.setDemoUpload($0) })) {
+                        ForEach(Demo.Upload.allCases) { u in Text(u.rawValue).tag(u) }
+                    }
+                    Divider()
+                    Toggle("Ask for Folder Access on Next Move",
+                           isOn: Binding(get: { model.demoAskAccess }, set: { model.setDemoAskAccess($0) }))
+                    Toggle("macOS Refuses Moves", isOn: Binding(get: { model.demoRefuses }, set: { model.setDemoRefuses($0) }))
+                    Button("Show Permission Problem") { model.showDemoDenial() }
+                    Divider()
+                    Button("Mark Some Photos at Random") { model.demoMarkRandom(0.3) }
+                    Button("Clear All Marks") { model.demoClearMarks() }
+                    Divider()
+                    Button("Make the Demo Library Again") { model.openDemo(fresh: true) }
+                }
+                .disabled(!model.isDemo)
+            }
+        }
         Settings {
             SettingsView().environmentObject(model)
         }
@@ -2696,12 +3205,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         UserDefaults.standard.register(defaults: ["NSTreatUnknownArgumentsAsOpen": "NO"])
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    /// Marks are written on a queue of their own: the last change is on disk before the app goes.
+    func applicationWillTerminate(_ notification: Notification) { MarkSaver.shared.flush() }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if let probe = ProcessInfo.processInfo.environment["FUJI_CULL_TRASH_PROBE"] {
-            TrashProbe.run(spec: probe, out: ProcessInfo.processInfo.environment["FUJI_CULL_PROBE_OUT"] ?? "/tmp/fuji-cull-probe.txt")
-            exit(0)
-        }
         if let path = ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT"] {
             // FUJI_CULL_SNAPSHOT_APPEARANCE=light|dark draws the snapshot in that appearance, whatever the system's.
             switch ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT_APPEARANCE"] {
@@ -2710,85 +3217,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             default: break
             }
             SelfSnapshot.schedule(to: path)
-        }
-    }
-}
-
-/// For diagnosis only: FUJI_CULL_TRASH_PROBE="plain=/a/x.txt,coordinated=/a/y.txt,workspace=/a/z.txt" moves each
-/// named throwaway file to the Trash the given way, from inside the app (so macOS judges the app's own identity),
-/// writes every result with the full error chain to FUJI_CULL_PROBE_OUT, and quits. Never pass real photos.
-enum TrashProbe {
-    static func run(spec: String, out: String) {
-        var report = "bundle \(Bundle.main.bundleIdentifier ?? "?") pid \(getpid())\n"
-        for part in spec.split(separator: ",") {
-            let kv = part.split(separator: "=", maxSplits: 1).map(String.init)
-            guard kv.count == 2 else { continue }
-            let url = URL(fileURLWithPath: kv[1])
-            report += "\(kv[0]) \(url.path): " + attempt(kv[0], url) + "\n"
-        }
-        try? report.write(toFile: out, atomically: true, encoding: .utf8)
-    }
-
-    private static func attempt(_ how: String, _ url: URL) -> String {
-        func describe(_ e: Error) -> String {
-            var parts: [String] = []
-            var n: NSError? = e as NSError
-            while let x = n {
-                let info = x.userInfo.filter { $0.key != NSUnderlyingErrorKey }.map { "\($0.key)=\($0.value)" }.sorted().joined(separator: "; ")
-                parts.append("\(x.domain) \(x.code) [\(info)]")
-                n = x.userInfo[NSUnderlyingErrorKey] as? NSError
-            }
-            return "FAILED " + parts.joined(separator: " <- ")
-        }
-        switch how {
-        case "plain":
-            do { var o: NSURL?; try FileManager.default.trashItem(at: url, resultingItemURL: &o); return "OK -> \(o?.path ?? "nil")" }
-            catch { return describe(error) }
-        case "coordinated":
-            var result = "no callback"
-            var coordErr: NSError?
-            NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: url, options: .forDeleting, error: &coordErr) { u in
-                do { var o: NSURL?; try FileManager.default.trashItem(at: u, resultingItemURL: &o); result = "OK -> \(o?.path ?? "nil")" }
-                catch { result = describe(error) }
-            }
-            if let e = coordErr { return "coordination " + describe(e) }
-            return result
-        case "workspace":
-            let done = DispatchSemaphore(value: 0)
-            var result = "timeout"
-            NSWorkspace.shared.recycle([url]) { moved, error in
-                result = error.map(describe) ?? "OK -> \(moved[url]?.path ?? "nil")"
-                done.signal()
-            }
-            // recycle calls back on another queue; keep the run loop alive while waiting
-            let until = Date().addingTimeInterval(20)
-            while done.wait(timeout: .now()) == .timedOut && Date() < until {
-                RunLoop.current.run(until: Date().addingTimeInterval(0.1))
-            }
-            return result
-        case "rename":
-            let to = url.deletingLastPathComponent().appendingPathComponent("renamed-" + url.lastPathComponent)
-            do { try FileManager.default.moveItem(at: url, to: to); return "OK -> \(to.path)" } catch { return describe(error) }
-        case "movetotrash":
-            // Move into the cloud domain's own .Trash folder (where trashItem would put it), without trashItem.
-            var root = url.deletingLastPathComponent()
-            while root.path != "/" && !FileManager.default.fileExists(atPath: root.appendingPathComponent(".Trash").path) {
-                root = root.deletingLastPathComponent()
-            }
-            let to = root.appendingPathComponent(".Trash").appendingPathComponent(url.lastPathComponent)
-            do { try FileManager.default.moveItem(at: url, to: to); return "OK -> \(to.path)" } catch { return describe(error) }
-        case "remove":
-            do { try FileManager.default.removeItem(at: url); return "OK (removed)" } catch { return describe(error) }
-        case "write":
-            do { try "probe2".write(to: url, atomically: false, encoding: .utf8); return "OK (overwrote in place)" } catch { return describe(error) }
-        case "finder":
-            let esc = url.path.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
-            let script = NSAppleScript(source: "tell application \"Finder\" to return POSIX path of (delete (POSIX file \"\(esc)\" as alias) as alias)")
-            var err: NSDictionary?
-            let r = script?.executeAndReturnError(&err)
-            if let err { return "FAILED AppleScript \(err)" }
-            return "OK -> \(r?.stringValue ?? "nil")"
-        default: return "unknown method"
         }
     }
 }
@@ -2839,6 +3267,32 @@ enum ScrollBench {
             }
         }
         RunLoop.main.add(timer, forMode: .common)
+    }
+}
+
+/// For development: FUJI_CULL_MARK_BENCH=40 (with FUJI_CULL_SNAPSHOT, and FUJI_CULL_HOME or the demo) presses mark
+/// keys that many times, as fast as the app takes them, and reports how long each took until the window had been
+/// updated: what marking through a card feels like.
+@MainActor
+enum MarkBench {
+    static func run(model: CullModel, count: Int, done: @escaping (String) -> Void) {
+        final class Run: @unchecked Sendable { var total: [Double] = []; var call: [Double] = [] }
+        let r = Run()
+        let keys: [Mark?] = [.reject, .pick, .reject, nil]
+        func step(_ i: Int) {
+            guard i < count else {
+                func pct(_ a: [Double], _ p: Double) -> Double { let s = a.sorted(); return s.isEmpty ? 0 : s[min(s.count - 1, Int(Double(s.count) * p))] * 1000 }
+                done(String(format: "mark bench: %d presses, until drawn p50 %.1f ms p95 %.1f ms worst %.1f ms; mark() itself p50 %.1f ms p95 %.1f ms\n",
+                            count, pct(r.total, 0.5), pct(r.total, 0.95), (r.total.max() ?? 0) * 1000, pct(r.call, 0.5), pct(r.call, 0.95)))
+                return
+            }
+            let t0 = CACurrentMediaTime()
+            if keys[i % keys.count] == nil { model.move(1) } else { model.mark(keys[i % keys.count]) }
+            r.call.append(CACurrentMediaTime() - t0)
+            // Two turns of the run loop: SwiftUI lays out and draws in between.
+            DispatchQueue.main.async { DispatchQueue.main.async { r.total.append(CACurrentMediaTime() - t0); step(i + 1) } }
+        }
+        step(0)
     }
 }
 
@@ -2894,7 +3348,7 @@ enum SelfSnapshot {
                 if let original { window.toolbar?.displayMode = original }
                 UserDefaults.standard.set(originalStyle, forKey: "filterStyle")
                 if window.toolbar == nil { report += write(window, to: base + ".png") ? "wrote \(base).png\n" : "" }
-                guard ["1", "denied"].contains(env["FUJI_CULL_SNAPSHOT_TRASH"] ?? "") else { done(); return }
+                guard ["1", "denied", "moving", "checking"].contains(env["FUJI_CULL_SNAPSHOT_TRASH"] ?? "") else { done(); return }
                 NotificationCenter.default.post(name: trashDialog, object: nil)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                     // The alert is its own window over this one: ask the window server for this window and the app's
@@ -2912,13 +3366,26 @@ enum SelfSnapshot {
                 guard env["FUJI_CULL_SNAPSHOT_QUIT"] == "1" else { return }
                 // A modal alert holds back terminate(_:); with the dialog still open, leave without it (nothing
                 // was moved, and marks are already saved).
-                if ["1", "denied"].contains(env["FUJI_CULL_SNAPSHOT_TRASH"] ?? "") { UserDefaults.standard.synchronize(); exit(0) }
+                if ["1", "denied", "moving", "checking"].contains(env["FUJI_CULL_SNAPSHOT_TRASH"] ?? "") { UserDefaults.standard.synchronize(); exit(0) }
                 NSApp.terminate(nil)
             }
+            // FUJI_CULL_BENCH_MARKS=0.4 marks that share of the photos first (FUJI_CULL_HOME or the demo only).
+            if let f = Double(env["FUJI_CULL_BENCH_MARKS"] ?? ""), let model = CullModel.current {
+                model.demoMarkRandom(f)
+                report += "marked \(model.count(.removing)) to remove, \(model.count(.picks)) picks; grid chips \(ChipStyle.grid.rawValue)\n"
+            }
+            if let n = Int(env["FUJI_CULL_MARK_BENCH"] ?? ""), let model = CullModel.current {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    MarkBench.run(model: model, count: n) { r in report += r; done() }
+                }
+                return
+            }
             if let secs = Double(env["FUJI_CULL_SCROLL_BENCH"] ?? "") {
-                ScrollBench.run(window: window, seconds: secs, speed: Double(env["FUJI_CULL_SCROLL_SPEED"] ?? "") ?? 12000) { r in
-                    report += r
-                    done()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    ScrollBench.run(window: window, seconds: secs, speed: Double(env["FUJI_CULL_SCROLL_SPEED"] ?? "") ?? 12000) { r in
+                        report += r
+                        done()
+                    }
                 }
                 return
             }

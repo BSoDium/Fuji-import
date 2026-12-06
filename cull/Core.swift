@@ -211,7 +211,9 @@ struct ApplyResult {
     /// Set when macOS refused a move for lack of permission. Moving stops there: every later file would be
     /// refused the same way, and its photo keeps its mark for after the permission is fixed.
     var denied: TrashDenial?
-    /// Files not tried because moving stopped at a refusal. Their photos keep their marks.
+    /// Set when the person stopped the move part-way (the Stop button).
+    var stopped = false
+    /// Files not tried because moving stopped (a refusal, or Stop). Their photos keep their marks.
     var notTried = 0
 }
 
@@ -255,7 +257,18 @@ struct TrashDenial: Equatable, Identifiable {
 
 final class Session {
     private(set) var folder: URL
-    private(set) var photos: [Photo] = []
+    private(set) var photos: [Photo] = [] { didSet { indexStale = true } }
+    /// Where each photo is in `photos`: marking looks a photo up on every key press, a folder holds thousands.
+    /// Rebuilt on first use after `photos` changes (moving a file edits `photos` in place once per file).
+    private var index: [String: Int] {
+        if indexStale {
+            indexCache = Dictionary(photos.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
+            indexStale = false
+        }
+        return indexCache
+    }
+    private var indexCache: [String: Int] = [:]
+    private var indexStale = true
     private(set) var marks: [String: Mark] = [:]
     private var signatures: [String: String] = [:]     // per mark: its photo's signature when it was marked
     private(set) var uploading: Uploading = .files([])
@@ -300,7 +313,7 @@ final class Session {
         signatures = signatures.filter { marks[$0.key] != nil }
     }
 
-    func photo(_ id: String) -> Photo? { photos.first { $0.id == id } }
+    func photo(_ id: String) -> Photo? { index[id].map { photos[$0] } }
 
     static func valid(_ mark: Mark, for p: Photo) -> Bool {
         switch mark {
@@ -364,14 +377,22 @@ final class Session {
     }
 
     /// Moves the planned files. A file that fails stays, with its photo still marked. One undo step for the lot.
-    func apply(_ plan: Plan, trasher: Trasher, fileManager fm: FileManager = .default) -> ApplyResult {
+    /// `progress` is told after each file (files done, files planned); when `stop` turns true, moving ends after the
+    /// file in hand and everything not tried keeps its mark, as after a refusal. Runs off the main thread in the app:
+    /// the caller must not touch the session until it returns.
+    func apply(_ plan: Plan, trasher: Trasher, fileManager fm: FileManager = .default,
+               progress: (Int, Int) -> Void = { _, _ in }, stop: () -> Bool = { false }) -> ApplyResult {
         var result = ApplyResult()
         let photosBefore = photos, marksBefore = marks, signaturesBefore = signatures
+        let total = plan.fileCount
+        var done = 0
         for item in plan.items {
-            if result.denied != nil { result.notTried += item.files.count; continue }
+            if result.denied != nil || result.stopped { result.notTried += item.files.count; continue }
             var allMoved = true
             for url in item.files {
-                if result.denied != nil { result.notTried += 1; allMoved = false; continue }
+                if result.denied == nil && !result.stopped && stop() { result.stopped = true }
+                if result.denied != nil || result.stopped { result.notTried += 1; allMoved = false; continue }
+                defer { done += 1; progress(done, total) }
                 guard fm.fileExists(atPath: url.path) else {
                     result.failed.append((url, "no longer in the folder")); allMoved = false; continue
                 }
@@ -399,7 +420,7 @@ final class Session {
     }
 
     private func remove(_ url: URL, from id: String) {
-        guard let i = photos.firstIndex(where: { $0.id == id }) else { return }
+        guard let i = index[id], photos[i].id == id else { return }
         if photos[i].jpeg == url { photos[i].jpeg = nil }
         if photos[i].raw == url { photos[i].raw = nil }
     }

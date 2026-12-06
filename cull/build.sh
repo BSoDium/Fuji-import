@@ -18,7 +18,7 @@ fixtures)
 esac
 
 APP="$OUT/Fuji Cull.app"
-swiftc -O -target "$TARGET" -parse-as-library Core.swift App.swift -o "$OUT/Fuji Cull"
+swiftc -O -target "$TARGET" -parse-as-library Core.swift App.swift Demo.swift -o "$OUT/Fuji Cull"
 rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 mv "$OUT/Fuji Cull" "$APP/Contents/MacOS/"
 rm -rf "$OUT/AppIcon.iconset"
@@ -38,7 +38,6 @@ cat > "$APP/Contents/Info.plist" <<'INFO'
   <key>CFBundleVersion</key><string>1</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSAppleEventsUsageDescription</key><string>Fuji Cull asks Finder to move the photos you marked to the Trash when macOS doesn't let it move files in a cloud folder itself.</string>
 </dict></plist>
 INFO
 # The layered icon (AppIcon.icon, from Icon Composer) needs actool, which comes with Xcode 26 or later. With it,

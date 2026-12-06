@@ -226,6 +226,40 @@ test("macOS refusing permission stops the move; everything keeps its mark, the e
     check(TrashDenial.isPermission(posix) && !TrashDenial.isPermission(CocoaError(.fileWriteUnknown)), "classifier")
 }
 
+test("progress counts every file; Stop ends the move, what wasn't tried keeps its mark, undo puts back the rest") {
+    let d = tempDir()
+    for n in ["A", "B", "C", "D"] { touch(d, "\(n).JPG"); touch(d, "\(n).RAF") }
+    let s = try session(d), trash = FakeTrash()
+    for id in ["a", "b", "c", "d"] { s.setMark(.reject, for: id) }
+    var seen: [(Int, Int)] = []
+    let r = s.apply(s.plan(), trasher: trash, progress: { seen.append(($0, $1)) }, stop: { seen.count >= 3 })
+    check(r.stopped, "stopped")
+    check(r.moved.count == 3, "three files moved before Stop: \(r.moved.count)")
+    check(r.notTried == 5, "five not tried: \(r.notTried)")
+    check(seen.map(\.0) == [1, 2, 3] && seen.allSatisfy { $0.1 == 8 }, "progress: \(seen)")
+    check(s.marks["a"] == nil && s.marks["b"] == .reject && s.marks["c"] == .reject && s.marks["d"] == .reject,
+          "A done, B half done keeps its mark, C and D untouched: \(s.marks)")
+    check(s.photo("b")?.jpeg == nil && s.photo("b")?.raw != nil, "B's listing matches the folder")
+    check(exists(d.appendingPathComponent("C.JPG")) && exists(d.appendingPathComponent("D.RAF")), "files stay")
+    _ = s.undo(trasher: trash)
+    check(["A.JPG", "A.RAF", "B.JPG"].allSatisfy { exists(d.appendingPathComponent($0)) }, "undo puts back what moved")
+    let all = s.apply(s.plan(), trasher: trash)
+    check(!all.stopped && all.moved.count == 8, "without Stop everything moves: \(all.moved.count)")
+}
+
+test("looking photos up by id follows reloads and moves") {
+    let d = tempDir()
+    touch(d, "A.JPG"); touch(d, "A.RAF"); touch(d, "B.JPG")
+    let s = try session(d)
+    check(s.photo("b")?.jpeg != nil && s.photo("zz") == nil, "lookup")
+    touch(d, "AA.JPG")
+    try s.reload()
+    check(s.photo("aa") != nil && s.photo("b") != nil && s.photo("a")?.raw != nil, "after a reload: \(s.photos.map(\.id))")
+    s.setMark(.rawOnly, for: "a")
+    _ = s.apply(s.plan(), trasher: FakeTrash())
+    check(s.photo("a")?.jpeg == nil && s.photo("aa") != nil, "after a move")
+}
+
 test("restoring never overwrites a file that took the name") {
     let d = tempDir()
     touch(d, "A.JPG", "old"); touch(d, "A.RAF")
