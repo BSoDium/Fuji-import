@@ -2620,6 +2620,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if let probe = ProcessInfo.processInfo.environment["FUJI_CULL_TRASH_PROBE"] {
+            TrashProbe.run(spec: probe, out: ProcessInfo.processInfo.environment["FUJI_CULL_PROBE_OUT"] ?? "/tmp/fuji-cull-probe.txt")
+            exit(0)
+        }
         if let path = ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT"] {
             // FUJI_CULL_SNAPSHOT_APPEARANCE=light|dark draws the snapshot in that appearance, whatever the system's.
             switch ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT_APPEARANCE"] {
@@ -2628,6 +2632,63 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             default: break
             }
             SelfSnapshot.schedule(to: path)
+        }
+    }
+}
+
+/// For diagnosis only: FUJI_CULL_TRASH_PROBE="plain=/a/x.txt,coordinated=/a/y.txt,workspace=/a/z.txt" moves each
+/// named throwaway file to the Trash the given way, from inside the app (so macOS judges the app's own identity),
+/// writes every result with the full error chain to FUJI_CULL_PROBE_OUT, and quits. Never pass real photos.
+enum TrashProbe {
+    static func run(spec: String, out: String) {
+        var report = "bundle \(Bundle.main.bundleIdentifier ?? "?") pid \(getpid())\n"
+        for part in spec.split(separator: ",") {
+            let kv = part.split(separator: "=", maxSplits: 1).map(String.init)
+            guard kv.count == 2 else { continue }
+            let url = URL(fileURLWithPath: kv[1])
+            report += "\(kv[0]) \(url.path): " + attempt(kv[0], url) + "\n"
+        }
+        try? report.write(toFile: out, atomically: true, encoding: .utf8)
+    }
+
+    private static func attempt(_ how: String, _ url: URL) -> String {
+        func describe(_ e: Error) -> String {
+            var parts: [String] = []
+            var n: NSError? = e as NSError
+            while let x = n {
+                let info = x.userInfo.filter { $0.key != NSUnderlyingErrorKey }.map { "\($0.key)=\($0.value)" }.sorted().joined(separator: "; ")
+                parts.append("\(x.domain) \(x.code) [\(info)]")
+                n = x.userInfo[NSUnderlyingErrorKey] as? NSError
+            }
+            return "FAILED " + parts.joined(separator: " <- ")
+        }
+        switch how {
+        case "plain":
+            do { var o: NSURL?; try FileManager.default.trashItem(at: url, resultingItemURL: &o); return "OK -> \(o?.path ?? "nil")" }
+            catch { return describe(error) }
+        case "coordinated":
+            var result = "no callback"
+            var coordErr: NSError?
+            NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: url, options: .forDeleting, error: &coordErr) { u in
+                do { var o: NSURL?; try FileManager.default.trashItem(at: u, resultingItemURL: &o); result = "OK -> \(o?.path ?? "nil")" }
+                catch { result = describe(error) }
+            }
+            if let e = coordErr { return "coordination " + describe(e) }
+            return result
+        case "workspace":
+            let done = DispatchSemaphore(value: 0)
+            var result = "timeout"
+            NSWorkspace.shared.recycle([url]) { moved, error in
+                result = error.map(describe) ?? "OK -> \(moved[url]?.path ?? "nil")"
+                done.signal()
+            }
+            // recycle calls back on another queue; keep the run loop alive while waiting
+            let until = Date().addingTimeInterval(20)
+            while done.wait(timeout: .now()) == .timedOut && Date() < until {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+            }
+            return result
+        default: return "unknown method"
         }
     }
 }
