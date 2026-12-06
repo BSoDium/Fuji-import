@@ -559,6 +559,32 @@ test("stacks under a filter: only shown frames, a lone survivor is a plain photo
     check(o.map(\.id) == ["c", "d", "f"], "open by burst key")
 }
 
+test("grid layout: rows of cols, an open stack on rows of its own, a section per day") {
+    let e: [Stacks.Entry] = [.photo("a"), .photo("b"), .photo("c"),
+                             .frame("d", index: 0, count: 3, key: "d"), .frame("e", index: 1, count: 3, key: "d"),
+                             .frame("f", index: 2, count: 3, key: "d"),
+                             .stack(cover: "h", frames: ["g", "h"], key: "g"), .photo("i")]
+    let one = GridLayout.sections(e, cols: 2)
+    check(one.count == 1 && one[0].day == nil && one[0].count == 9, "one section, 9 photos: \(one.map(\.count))")
+    check(one[0].items == [.row([.photo("a"), .photo("b")]), .row([.photo("c")]),
+                           .stack(key: "d", rows: [[e[3], e[4]], [e[5]]]),
+                           .row([e[6], .photo("i")])], "the open stack breaks the row: \(one[0].items)")
+    let rows = GridLayout.rows(one)
+    check(rows == [["a", "b"], ["c"], ["d", "e"], ["f"], ["h", "i"]], "rows \(rows)")
+    check(rows.flatMap { $0 }.count == e.count, "each entry once")
+    check(GridLayout.step(from: "b", rows: rows, by: 1) == "c", "down to a shorter row: its last")
+    check(GridLayout.step(from: "c", rows: rows, by: 1) == "d" && GridLayout.step(from: "e", rows: rows, by: 1) == "f", "into and through the stack")
+    check(GridLayout.step(from: "a", rows: rows, by: -1) == nil && GridLayout.step(from: "i", rows: rows, by: 1) == nil, "edges")
+    check(GridLayout.step(from: "zz", rows: rows, by: 1) == nil, "unknown id")
+    // By day: a new section where the day changes; ids stay unique.
+    let d1 = Date(timeIntervalSince1970: 0), d2 = Date(timeIntervalSince1970: 86_400)
+    let days = GridLayout.sections(e, cols: 4) { ["a", "b", "c"].contains($0.id) ? d1 : d2 }
+    check(days.map(\.day) == [d1, d2] && days.map(\.count) == [3, 6], "two days: \(days.map(\.count))")
+    check(Set(days.map(\.id)).count == 2, "unique ids")
+    check(days[1].items.first == .stack(key: "d", rows: [[e[3], e[4], e[5]]]), "a day starting with an open stack")
+    check(GridLayout.sections([], cols: 3).isEmpty, "nothing shown: no sections")
+}
+
 test("stacks never hide removal marks: the cover counts the other frames' marks") {
     let marks: [String: Mark] = ["b": .reject, "c": .pick, "d": .jpegOnly, "e": .rawOnly]
     check(Stacks.summary(frames: ["a", "b", "c", "d", "e"], cover: "a", marks: marks) == Stacks.Summary(removing: 3, picks: 1), "others")
@@ -631,7 +657,11 @@ test("sync summary: text and worst state") {
     check(SyncSummary.worst([]) == nil, "none")
     check(SyncSummary([.uploaded]).symbol == "checkmark.icloud" && SyncSummary([.uploaded]).short == "Uploaded", "up symbol")
     check(SyncSummary([.uploaded, .waiting]).symbol == "icloud.and.arrow.up"
-          && SyncSummary([.uploaded, .waiting]).short == "Uploading 1 file", "pending symbol")
+          && SyncSummary([.uploaded, .waiting]).short == "1 of 2 uploaded · 50%", "pending: done, total and percent")
+    let big = SyncSummary(Array(repeating: .uploaded, count: 411) + Array(repeating: .uploading, count: 794))
+    check(big.percent == 34 && big.short.hasSuffix("uploaded · 34%"), "411 of 1205: \(big.short)")
+    check(SyncSummary(Array(repeating: .uploaded, count: 999) + [.waiting]).percent == 99, "never 100% while one is pending")
+    check(SyncSummary([.local, .uploaded, .waiting]).short == "1 of 2 uploaded · 50%", "local files aren't counted")
     check(SyncSummary([.uploaded, .uploaded, .uploaded, .waiting]).progress == 0.75, "progress: 3 of 4 up")
     check(SyncSummary([.uploaded]).progress == nil && SyncSummary([.waiting, .error("x")]).progress == nil, "no progress when done or failing")
     check(SyncSummary([.error("quota")]).symbol == "exclamationmark.icloud", "error symbol")

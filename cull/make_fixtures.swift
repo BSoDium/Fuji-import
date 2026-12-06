@@ -1,6 +1,6 @@
 // Fills a folder with made-up X-T4-style photos to try Fuji Cull on: JPEG+RAF pairs, a lone JPEG, a lone RAF and an
 // Affinity file beside a pair, and two bursts (frames 1013-1018 with one 3 s pause, 1021-1023) whose frames are
-// blurred by different amounts, so the sharpest one can be found. The RAFs are placeholders (a RAF header and filler), never real RAW data.
+// blurred by different amounts, so the sharpest one can be found, spread over three days. The RAFs are placeholders (a RAF header and filler), never real RAW data.
 //   swift make_fixtures.swift FOLDER [COUNT]
 import AppKit
 import CoreGraphics
@@ -64,7 +64,9 @@ for i in 0..<count {
     let burstOffsets: [Int: Double] = [12: 0, 13: 1, 14: 2, 15: 5, 16: 6, 17: 7, 20: 0, 21: 1, 22: 2]
     let burstStart: [Int: Int] = [12: 12, 13: 12, 14: 12, 15: 12, 16: 12, 17: 12, 20: 20, 21: 20, 22: 20]
     let blurs: [Int: Int] = [12: 6, 13: 3, 14: 1, 15: 4, 16: 8, 17: 3, 20: 2, 21: 5, 22: 1]
-    let t = start.addingTimeInterval(burstStart[i].map { Double($0) * 7 + burstOffsets[i]! } ?? Double(i) * 7)
+    // Three days, as a few days' shooting on one card: 1001-1006 two days ago, 1007-1011 yesterday, the rest today.
+    let daysAgo = i < 6 ? 2.0 : i < 11 ? 1.0 : 0.0
+    let t = start.addingTimeInterval((burstStart[i].map { Double($0) * 7 + burstOffsets[i]! } ?? Double(i) * 7) - daysAgo * 86_400)
     var made: [URL] = []
     if i != 5 {
         let u = dir.appendingPathComponent("\(stem).JPG")

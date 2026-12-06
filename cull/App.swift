@@ -106,7 +106,10 @@ struct SystemTrash: Trasher {
 @MainActor
 final class CullModel: ObservableObject {
     @Published private(set) var folder: URL?
-    @Published private(set) var photos: [Photo] = []
+    @Published private(set) var photos: [Photo] = [] {
+        didSet { index = Dictionary(photos.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a }) }
+    }
+    private var index: [String: Int] = [:]
     @Published private(set) var marks: [String: Mark] = [:]
     @Published var selection: String? {
         didSet {
@@ -160,6 +163,10 @@ final class CullModel: ObservableObject {
             keepSelectionVisible()
         }
     }
+    /// The grid in sections by the day the photos were taken, as Photos' Days view.
+    @Published var groupByDay = UserDefaults.standard.object(forKey: "groupByDay") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(groupByDay, forKey: "groupByDay") }
+    }
     /// Open stacks, by burst key (the burst's first frame).
     @Published var openStacks: Set<String> = []
     private(set) var bursts: [[String]] = []
@@ -207,6 +214,19 @@ final class CullModel: ObservableObject {
         return Stacks.entries(shown: shown, bursts: bursts, open: openStacks, scores: sharpness)
     }
 
+    /// The grid as laid out on screen for `columns` columns: days, rows, open stacks on rows of their own.
+    var sections: [GridLayout.Section] { sections(cols: columns) }
+
+    func sections(cols: Int) -> [GridLayout.Section] {
+        let entries = entries
+        guard groupByDay else { return GridLayout.sections(entries, cols: cols) }
+        let cal = Calendar.current
+        var day: [String: Date] = [:]
+        for e in entries { let id = e.photos.first ?? e.id; day[id] = cal.startOfDay(for: photo(id)?.date ?? .distantPast) }
+        let days = day
+        return GridLayout.sections(entries, cols: cols) { e in days[e.photos.first ?? e.id] ?? .distantPast }
+    }
+
     /// The photos the arrow keys step through: the grid's entries (a closed stack is one step), or in the loupe
     /// every photo shown, frame by frame, so a burst can be compared at 100%.
     var navigationIDs: [String] { loupe ? visible.map(\.id) : entries.map(\.id) }
@@ -217,7 +237,7 @@ final class CullModel: ObservableObject {
         return entries.first { $0.photos.contains(sel) }
     }
 
-    func photo(_ id: String) -> Photo? { photos.first { $0.id == id } }
+    func photo(_ id: String) -> Photo? { index[id].map { photos[$0] } }
 
     func isUploading(_ p: Photo) -> Bool { session?.isUploading(p) ?? false }
 
@@ -323,6 +343,14 @@ final class CullModel: ObservableObject {
         let v = visible
         if let sel = selection, v.contains(where: { $0.id == sel }) { revealSelection(); return }
         selection = navigationIDs.first
+    }
+
+    /// Up and down in the grid: the photo in the same column of the row above or below, as laid out on screen
+    /// (rows end where a day or an open stack does). In the loupe, the previous or next photo.
+    func moveRow(_ by: Int) {
+        if loupe { move(by); return }
+        guard let id = selectedEntry?.id ?? selection else { move(by); return }
+        if let next = GridLayout.step(from: id, rows: GridLayout.rows(sections), by: by) { selection = next }
     }
 
     func move(_ delta: Int) {
@@ -907,8 +935,17 @@ struct Tile: View {
     }
 }
 
+/// The timing of the grid's own motion.
+enum Motion {
+    /// Opening or closing a stack: the frames are dealt out of the pile (and gathered back), the rows below make room.
+    static let stack = Animation.smooth(duration: 0.4)
+}
+
 struct GridPane: View {
     @EnvironmentObject var model: CullModel
+    /// Every tile takes part, by photo id: a tile that moves to another row slides there, and a stack's frames
+    /// come out of (and go back into) its cover.
+    @Namespace private var pile
     private let tile: CGFloat = 210, gap: CGFloat = 10
     /// The grid's width while the details panel is closed. As in the Finder, opening the panel doesn't reflow the
     /// grid: it keeps this width and the area scrolls sideways instead.
@@ -918,29 +955,36 @@ struct GridPane: View {
         GeometryReader { geo in
             let width = model.showInfo ? max(geo.size.width, settledWidth) : geo.size.width
             let cols = max(1, Int((width - 2 * gap + gap) / (tile + gap)))
+            let tileWidth = max(100, floor((width - 2 * gap - CGFloat(cols - 1) * gap) / CGFloat(cols)))
+            let sections = model.sections(cols: cols)
             ScrollViewReader { proxy in
                 let sideways = width > geo.size.width + 0.5
                 ScrollView(sideways ? [.vertical, .horizontal] : .vertical) {
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 150), spacing: gap), count: cols),
-                              spacing: gap) {
-                        ForEach(model.entries) { entry in
-                            if let p = model.photo(entry.id) {
-                            Tile(photo: p, mark: model.marks[p.id], selected: model.selection == p.id,
-                                 uploading: entry.photos.contains { id in model.photo(id).map(model.isUploading) ?? false },
-                                 hint: model.hints[p.id],
-                                 cloud: SyncSummary.worst(entry.photos.compactMap { model.cloud[$0] }),
-                                 stack: tileStack(entry), onStack: { model.toggleStack(stackKey(entry)) })
-                                .id(p.id)
-                                .task { model.requestSharpness(p) }
-                                // Select on the first click at once, as the Finder does: a plain single-tap gesture
-                                // next to a double-tap one waits out the double-click interval before it fires.
-                                .onTapGesture(count: 2) { model.selection = p.id; model.loupe = true }
-                                .simultaneousGesture(TapGesture().onEnded { model.selection = p.id })
+                    LazyVStack(alignment: .leading, spacing: gap) {
+                        ForEach(sections) { section in
+                            if let day = section.day {
+                                DayHeader(day: day, count: section.count).id(section.id)
+                            }
+                            ForEach(section.items) { item in
+                                switch item {
+                                case .row(let entries):
+                                    row(entries, tileWidth: tileWidth).id(item.id)
+                                case .stack(let key, let rows):
+                                    StackGroup(frames: rows.flatMap { $0 }.map(\.id), onClose: { toggle(key) }) {
+                                        VStack(alignment: .leading, spacing: gap) {
+                                            ForEach(rows, id: \.first?.id) { r in
+                                                row(r, tileWidth: tileWidth).id("stackrow:" + (r.first?.id ?? ""))
+                                            }
+                                        }
+                                    }
+                                    .id(item.id)
+                                    .transition(.opacity)
+                                }
                             }
                         }
                     }
                     .padding(gap)
-                    .frame(width: width)
+                    .frame(width: width, alignment: .leading)
                 }
                 // A new scroll view when sideways scrolling comes or goes: changing the axes of the same one kept its
                 // sideways offset, so after Fit Photos to Window the grid sat shifted right, half under the panel.
@@ -948,21 +992,70 @@ struct GridPane: View {
                 .onAppear { if settledWidth == 0 { settledWidth = geo.size.width } }   // not again on each new scroll view
                 .onChange(of: geo.size.width) { _, w in if !model.showInfo { settledWidth = w } }
                 .onChange(of: model.refit) { _, _ in settledWidth = geo.size.width }   // like the Finder's Clean Up
-                .onChange(of: model.selection) { _, id in
-                    if let id { withAnimation(.easeOut(duration: 0.12)) { proxy.scrollTo(id) } }
+                .onChange(of: model.selection) { _, _ in
+                    if let a = anchor(in: sections) { withAnimation(.easeOut(duration: 0.12)) { proxy.scrollTo(a) } }
                 }
-                .onAppear { model.columns = cols; if let id = model.selection { proxy.scrollTo(id, anchor: .center) } }
+                .onAppear { model.columns = cols; if let a = anchor(in: sections) { proxy.scrollTo(a, anchor: .center) } }
                 .onChange(of: cols) { _, c in model.columns = c }
             }
         }
     }
 
+    /// One row of tiles, left-aligned, each `tileWidth` wide, so rows in and out of a stack line up column for column.
+    private func row(_ entries: [Stacks.Entry], tileWidth: CGFloat) -> some View {
+        HStack(alignment: .top, spacing: gap) {
+            ForEach(entries) { entry in tileView(entry).frame(width: tileWidth) }
+        }
+    }
+
+    @ViewBuilder private func tileView(_ entry: Stacks.Entry) -> some View {
+        if let p = model.photo(entry.id) {
+            Tile(photo: p, mark: model.marks[p.id], selected: model.selection == p.id,
+                 uploading: entry.photos.contains { id in model.photo(id).map(model.isUploading) ?? false },
+                 hint: model.hints[p.id],
+                 cloud: SyncSummary.worst(entry.photos.compactMap { model.cloud[$0] }),
+                 stack: tileStack(entry), onStack: { toggle(stackKey(entry)) })
+                // A closed stack holds its other frames' places under the cover: opening deals them out from here.
+                .background {
+                    if case .stack(let cover, let frames, _) = entry {
+                        ZStack {
+                            ForEach(frames.filter { $0 != cover }, id: \.self) { f in
+                                Color.clear.matchedGeometryEffect(id: f, in: pile)
+                            }
+                        }
+                    }
+                }
+                .matchedGeometryEffect(id: p.id, in: pile)
+                .task { model.requestSharpness(p) }
+                // Select on the first click at once, as the Finder does: a plain single-tap gesture
+                // next to a double-tap one waits out the double-click interval before it fires.
+                .onTapGesture(count: 2) { model.selection = p.id; model.loupe = true }
+                .simultaneousGesture(TapGesture().onEnded { model.selection = p.id })
+        }
+    }
+
+    private func toggle(_ key: String) { withAnimation(Motion.stack) { model.toggleStack(key) } }
+
+    /// The row the selection is on, for scrolling to it (rows are what the lazy stack can scroll to).
+    private func anchor(in sections: [GridLayout.Section]) -> String? {
+        guard let id = model.selectedEntry?.id ?? model.selection else { return nil }
+        for s in sections {
+            for item in s.items {
+                switch item {
+                case .row(let e): if e.contains(where: { $0.id == id }) { return item.id }
+                case .stack(_, let rows):
+                    if let r = rows.first(where: { $0.contains { $0.id == id } }) { return "stackrow:" + (r.first?.id ?? "") }
+                }
+            }
+        }
+        return nil
+    }
+
     private func tileStack(_ e: Stacks.Entry) -> TileStack? {
         switch e {
-        case .photo: return nil
         case .stack(let cover, let frames, _):
             return .closed(count: frames.count, summary: Stacks.summary(frames: frames, cover: cover, marks: model.marks))
-        case .frame(_, let i, let n, _): return .frame(index: i, count: n)
+        case .photo, .frame: return nil     // an open stack's frames are shown by the group around them
         }
     }
 
@@ -971,6 +1064,83 @@ struct GridPane: View {
         case .photo: return ""
         case .stack(_, _, let k), .frame(_, _, _, let k): return k
         }
+    }
+}
+
+/// A day's heading in the grid, as Photos heads its days: Today, Yesterday, else the date, and how many photos.
+struct DayHeader: View {
+    let day: Date
+    let count: Int
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(title).font(.system(size: 15, weight: .semibold)).foregroundStyle(.primary)
+            Text("\(count.formatted()) photo\(count == 1 ? "" : "s")").font(.system(size: 12)).foregroundStyle(.secondary)
+                .monospacedDigit()
+        }
+        .padding(.top, 8).padding(.bottom, 0).padding(.horizontal, 2)
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    private var title: String {
+        let cal = Calendar.current
+        if cal.isDateInToday(day) { return "Today" }
+        if cal.isDateInYesterday(day) { return "Yesterday" }
+        let sameYear = cal.isDate(day, equalTo: Date(), toGranularity: .year)
+        return sameYear ? day.formatted(.dateTime.weekday(.wide).day().month(.wide))
+                        : day.formatted(.dateTime.weekday(.wide).day().month(.wide).year())
+    }
+}
+
+/// An open stack: its frames on rows of their own, inside one shared, slightly lighter panel headed with what the
+/// burst is, so they read as one burst and not as loose photos. The panel reaches into the grid's margins, so
+/// the frames stay on the grid's columns.
+struct StackGroup<Content: View>: View {
+    @EnvironmentObject var model: CullModel
+    let frames: [String]
+    let onClose: () -> Void
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Image(systemName: "square.stack.3d.down.right.fill").foregroundStyle(.secondary)
+                Text("Burst").fontWeight(.semibold)
+                Text(detail).foregroundStyle(.secondary).monospacedDigit()
+                Spacer(minLength: 8)
+                Button(action: onClose) {
+                    Label("Stack", systemImage: "rectangle.compress.vertical")
+                }
+                .buttonStyle(.accessoryBar)
+                .help("Put the frames back into one stack (S)")
+            }
+            .font(.system(size: 12))
+            .padding(.horizontal, 2)
+            content
+        }
+        .padding(.vertical, 8)
+        .background {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color.white.opacity(0.05))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
+                .padding(.horizontal, -8)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Burst of \(frames.count) photos")
+    }
+
+    /// "6 photos · 14:32:07 – 14:32:12 · 2 to remove · 1 pick"
+    private var detail: String {
+        var parts = ["\(frames.count) photos"]
+        let dates = frames.compactMap { model.photo($0)?.date }
+        if let a = dates.min(), let b = dates.max() {
+            let t = Date.FormatStyle(date: .omitted, time: .standard)
+            parts.append(a == b ? a.formatted(t) : "\(a.formatted(t)) – \(b.formatted(t))")
+        }
+        let s = Stacks.summary(frames: frames, cover: "", marks: model.marks)
+        if s.removing > 0 { parts.append("\(s.removing) to remove") }
+        if s.picks > 0 { parts.append("\(s.picks) pick\(s.picks == 1 ? "" : "s")") }
+        return parts.joined(separator: " · ")
     }
 }
 
@@ -1745,10 +1915,53 @@ struct KeyHelp: View {
     }
 }
 
-/// Where each filter's count is shown. The footer is the default; "segments" puts the number in the segment's name.
-/// "sidebar" lists the filters in a source list with grey counts, as Mail and Notes count a mailbox's or folder's items.
-/// Kept switchable (defaults write local.fuji-cull filterCountStyle segments|sidebar) while the design is being decided.
-enum CountStyle: String { case footer, segments, sidebar }
+/// Where the filters and their counts are. "bar" is the default: a filter bar over the grid. The earlier designs are
+/// kept switchable (defaults write local.fuji-cull filterStyle footer|segments|sidebar): "footer" and "segments" put
+/// a segmented control in the toolbar, with the counts in the footer or in the segments; "sidebar" lists the filters
+/// in a source list with grey counts, as Mail and Notes count a mailbox's or folder's items.
+enum CountStyle: String { case bar, footer, segments, sidebar }
+
+/// The filter bar over the grid, as the Finder puts its search scope bar over the files it narrows: All, Unmarked,
+/// Picks and To Remove narrow what is shown by mark, they don't switch to another view, so they sit with the
+/// photos, each with its count, rather than in the toolbar where Photos keeps its Years / Months / Days views.
+/// Accessory-bar buttons, the system's own style for a scope bar; the one in effect is the one held down.
+/// On the right, how the grid is laid out: by day, and bursts stacked.
+struct FilterBar: View {
+    @EnvironmentObject var model: CullModel
+
+    var body: some View {
+        HStack(spacing: 2) {
+            Text("Show").foregroundStyle(.secondary).padding(.trailing, 6)
+            ForEach(Array(Filter.allCases.enumerated()), id: \.element) { i, f in
+                Toggle(isOn: Binding(get: { model.filter == f }, set: { if $0 { model.filter = f } })) {
+                    HStack(spacing: 5) {
+                        Text(f.short)
+                        Text(model.count(f).formatted()).foregroundStyle(.secondary).monospacedDigit()
+                    }
+                }
+                .help("Show \(f.phrase(model.count(f))) (⌘\(i + 1))")
+            }
+            Spacer(minLength: 12)
+            Toggle(isOn: Binding(get: { model.groupByDay }, set: { v in withAnimation(Motion.stack) { model.groupByDay = v } })) {
+                Label("Days", systemImage: "calendar")
+            }
+            .help("Group the photos by the day they were taken")
+            Toggle(isOn: Binding(get: { model.stackBursts }, set: { v in withAnimation(Motion.stack) { model.stackBursts = v } })) {
+                Label("Stacks", systemImage: "square.stack.3d.down.right")
+            }
+            .help(model.filter == .all || model.filter == .unmarked
+                  ? "Show each burst as one stack (S opens the selected one)"
+                  : "Show each burst as one stack (in All and Unmarked; Picks and To Remove list every photo)")
+        }
+        .toggleStyle(.button)
+        .buttonStyle(.accessoryBar)
+        .font(.system(size: 12))
+        .lineLimit(1)
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(alignment: .bottom) { Divider() }
+    }
+}
 
 /// The counts, as the Finder's status bar gives "6 items": plain text in the window's footer, the filter being shown
 /// in the primary colour and the others secondary. Numbers use tabular digits so they don't jiggle as they change.
@@ -1816,8 +2029,8 @@ struct FilterSegments: NSViewRepresentable {
 struct ContentView: View {
     @EnvironmentObject var model: CullModel
     @FocusState private var focused: Bool
-    @AppStorage("filterCountStyle") private var countStyleRaw = CountStyle.footer.rawValue
-    private var countStyle: CountStyle { CountStyle(rawValue: countStyleRaw) ?? .footer }
+    @AppStorage("filterStyle") private var countStyleRaw = CountStyle.bar.rawValue
+    private var countStyle: CountStyle { CountStyle(rawValue: countStyleRaw) ?? .bar }
 
     var body: some View {
         Group {
@@ -1852,6 +2065,7 @@ struct ContentView: View {
 
     private var detail: some View {
         VStack(spacing: 0) {
+            if countStyle == .bar, model.folder != nil, !model.loupe { FilterBar() }
             if model.folder == nil {
                 VStack(spacing: 12) {
                     Text("Choose the folder your photos are imported to.").foregroundStyle(.secondary)
@@ -1896,7 +2110,8 @@ struct ContentView: View {
             }
             SyncTitleItem(folder: model.folder, summary: model.syncSummary)
             ToolbarItem(id: "filter", placement: .principal) {
-                if countStyle != .sidebar { filterControl }   // the sidebar is the filter control in that style
+                // In the default style the filters are the bar over the grid; the sidebar is the control in that one.
+                if countStyle == .footer || countStyle == .segments { filterControl }
             }
             ToolbarItem(id: "trash", placement: .primaryAction) {
                 Button { model.prepareTrash() } label: { Label("Move to Trash", systemImage: "trash") }
@@ -1940,6 +2155,9 @@ struct ContentView: View {
         HStack(spacing: 12) {
             if countStyle == .footer {
                 if counts { FilterCounts().fixedSize() } else { FilterCounts(onlyShown: true).fixedSize() }
+            } else if countStyle == .bar, counts, let line = shownLine {
+                // The counts are in the bar; the footer says what the grid holds, as the Finder's "24 items".
+                Text(line).font(.system(size: 11).monospacedDigit()).foregroundStyle(.white.opacity(0.6)).fixedSize()
             }
             Text(model.status).lineLimit(1).truncationMode(.tail).font(.system(size: 11))
                 .foregroundStyle(.white.opacity(0.8))
@@ -1960,6 +2178,18 @@ struct ContentView: View {
             tips: Filter.allCases.enumerated().map { i, f in "\(f.rawValue): \(f.phrase(model.count(f))) (⌘\(i + 1))" })
         .fixedSize()
         .accessibilityLabel("Show")
+    }
+
+    /// "24 photos in 3 days · 2 stacks", for the footer: what the grid shows, as the Finder's status bar counts items.
+    private var shownLine: String? {
+        let n = model.visible.count
+        guard n > 0 else { return nil }
+        var parts = [model.filter == .all ? "\(n.formatted()) photo\(n == 1 ? "" : "s")" : "\(n.formatted()) of \(model.count(.all).formatted())"]
+        let days = Set(model.visible.map { Calendar.current.startOfDay(for: $0.date) }).count
+        if days > 1 { parts[0] += " over \(days) days" }
+        let stacks = model.entries.filter { if case .stack = $0 { return true }; return false }.count
+        if stacks > 0 { parts.append("\(stacks) stack\(stacks == 1 ? "" : "s")") }
+        return parts.joined(separator: " · ")
     }
 
     /// Under the folder's name: the Nextcloud state (the counts are in the footer), as Mail puts a mailbox's state
@@ -1997,8 +2227,8 @@ struct ContentView: View {
         switch press.key {
         case .leftArrow: model.move(-1)
         case .rightArrow: model.move(1)
-        case .upArrow: model.move(model.loupe ? -1 : -model.columns)
-        case .downArrow: model.move(model.loupe ? 1 : model.columns)
+        case .upArrow: model.moveRow(-1)
+        case .downArrow: model.moveRow(1)
         case .space, .return: model.loupe.toggle()
         case .escape: if model.actualSize { model.actualSize = false } else { model.loupe = false }
         case .tab where model.loupe: model.toggleRAW()
@@ -2014,7 +2244,7 @@ struct ContentView: View {
             case "g": model.showFocus.toggle()
             case "i": model.showInfo.toggle()
             case "z": if model.loupe { model.toggleZoom() } else { model.loupe = true; model.actualSize = true }
-            case "s": model.toggleStack()
+            case "s": withAnimation(Motion.stack) { model.toggleStack() }
             default: return .ignored
             }
         }
@@ -2050,10 +2280,11 @@ struct FujiCullApp: App {
                 Divider()
                 Button("Fit Photos to Window") { model.refit += 1 }.keyboardShortcut("k", modifiers: [.command, .option])
                 Divider()
+                Toggle("Group by Day", isOn: Binding(get: { model.groupByDay }, set: { model.groupByDay = $0 }))
                 Toggle("Stack Bursts", isOn: Binding(get: { model.stackBursts }, set: { model.stackBursts = $0 }))
-                Button("Expand All Stacks") { model.openAllStacks(true) }
+                Button("Expand All Stacks") { withAnimation(Motion.stack) { model.openAllStacks(true) } }
                     .keyboardShortcut(.rightArrow, modifiers: [.command, .option]).disabled(!model.stackBursts)
-                Button("Collapse All Stacks") { model.openAllStacks(false) }
+                Button("Collapse All Stacks") { withAnimation(Motion.stack) { model.openAllStacks(false) } }
                     .keyboardShortcut(.leftArrow, modifiers: [.command, .option]).disabled(!model.stackBursts)
                 Divider()
             }
@@ -2064,7 +2295,7 @@ struct FujiCullApp: App {
                 Button("Keep RAW Only") { model.mark(.rawOnly) }
                 Button("Clear Mark") { model.mark(nil) }
                 Divider()
-                Button("Open or Close Stack") { model.toggleStack() }.disabled(!model.stackBursts || model.loupe)
+                Button("Open or Close Stack") { withAnimation(Motion.stack) { model.toggleStack() } }.disabled(!model.stackBursts || model.loupe)
                 Divider()
                 Button("Open in Affinity") { model.openInAffinity() }
                 Button("Show Details") { model.showInfo.toggle() }.keyboardShortcut("i")
@@ -2166,13 +2397,14 @@ enum SelfSnapshot {
                     report += "item \(item.itemIdentifier.rawValue) label=\"\(item.label)\" palette=\"\(item.paletteLabel)\" badge=\(badge)\n"
                 }
             }
-            let originalStyle = UserDefaults.standard.string(forKey: "filterCountStyle")
-            let shots: [(NSToolbar.DisplayMode, CountStyle)] = [(.iconOnly, .footer), (.iconOnly, .segments),
-                                                                (.iconOnly, .sidebar), (.iconAndLabel, .footer)]
+            let originalStyle = UserDefaults.standard.string(forKey: "filterStyle")
+            let shots: [(NSToolbar.DisplayMode, CountStyle)] = env["FUJI_CULL_SNAPSHOT_ALL_STYLES"] == "1"
+                ? [(.iconOnly, .bar), (.iconOnly, .footer), (.iconOnly, .segments), (.iconOnly, .sidebar), (.iconAndLabel, .bar)]
+                : [(.iconOnly, .bar)]
             @MainActor func shoot(_ i: Int) {
                 guard i < shots.count, let tb = window.toolbar else { finish(); return }
                 tb.displayMode = shots[i].0
-                UserDefaults.standard.set(shots[i].1.rawValue, forKey: "filterCountStyle")
+                UserDefaults.standard.set(shots[i].1.rawValue, forKey: "filterStyle")
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                     let file = "\(base)-counts-in-\(shots[i].1.rawValue)-\(name(shots[i].0)).png"
                     report += write(window, to: file) ? "wrote \(file) (\(lastMethod))\n" : "could not draw \(file)\n"
@@ -2181,7 +2413,7 @@ enum SelfSnapshot {
             }
             @MainActor func finish() {
                 if let original { window.toolbar?.displayMode = original }
-                UserDefaults.standard.set(originalStyle, forKey: "filterCountStyle")
+                UserDefaults.standard.set(originalStyle, forKey: "filterStyle")
                 if window.toolbar == nil { report += write(window, to: base + ".png") ? "wrote \(base).png\n" : "" }
                 guard env["FUJI_CULL_SNAPSHOT_TRASH"] == "1" else { done(); return }
                 NotificationCenter.default.post(name: trashDialog, object: nil)

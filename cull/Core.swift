@@ -635,6 +635,91 @@ enum Stacks {
     }
 }
 
+/// How the grid lays its entries out, as Photos lays out its Days view: a section per day (when wanted), rows of
+/// `cols` entries, and an open stack on rows of its own inside one group, so its frames read as one burst and don't
+/// flow in among the photos either side. Only layout: what is shown and selected comes from the entries.
+enum GridLayout {
+    enum Item: Identifiable, Equatable {
+        case row([Stacks.Entry])
+        /// An open stack's frames, on rows of their own.
+        case stack(key: String, rows: [[Stacks.Entry]])
+
+        var id: String {
+            switch self {
+            case .row(let e): return "row:" + (e.first?.id ?? "")
+            case .stack(let k, _): return "stack:" + k
+            }
+        }
+        /// The rows as they are on screen, as photo ids (a closed stack is its cover).
+        var rows: [[String]] {
+            switch self {
+            case .row(let e): return [e.map(\.id)]
+            case .stack(_, let r): return r.map { $0.map(\.id) }
+            }
+        }
+    }
+
+    struct Section: Identifiable, Equatable {
+        let id: String
+        /// The day it holds, or nil when the grid isn't split by day.
+        let day: Date?
+        var items: [Item]
+        /// How many photos it holds, frames of closed stacks included.
+        var count: Int
+    }
+
+    /// `dayOf` gives an entry's day (start of the day); nil keeps everything in one section. Entries come in date
+    /// order, so a day's entries are together.
+    static func sections(_ entries: [Stacks.Entry], cols: Int, dayOf: ((Stacks.Entry) -> Date)? = nil) -> [Section] {
+        let cols = max(1, cols)
+        var out: [Section] = []
+        var i = 0
+        while i < entries.count {
+            let day = dayOf?(entries[i])
+            var j = i + 1
+            while j < entries.count, dayOf?(entries[j]) == day { j += 1 }
+            let part = Array(entries[i..<j])
+            var id = day.map { "day:\(Int($0.timeIntervalSince1970))" } ?? "all"
+            if out.contains(where: { $0.id == id }) { id += "#\(out.count)" }
+            out.append(Section(id: id, day: day, items: items(part, cols: cols), count: part.reduce(0) { $0 + $1.photos.count }))
+            i = j
+        }
+        return out
+    }
+
+    private static func items(_ part: [Stacks.Entry], cols: Int) -> [Item] {
+        var items: [Item] = [], row: [Stacks.Entry] = []
+        var k = 0
+        while k < part.count {
+            if case .frame(_, _, _, let key) = part[k] {
+                if !row.isEmpty { items.append(.row(row)); row = [] }
+                var frames: [Stacks.Entry] = []
+                while k < part.count, case .frame(_, _, _, let kk) = part[k], kk == key { frames.append(part[k]); k += 1 }
+                items.append(.stack(key: key, rows: stride(from: 0, to: frames.count, by: cols).map {
+                    Array(frames[$0..<min($0 + cols, frames.count)])
+                }))
+                continue
+            }
+            row.append(part[k]); k += 1
+            if row.count == cols { items.append(.row(row)); row = [] }
+        }
+        if !row.isEmpty { items.append(.row(row)) }
+        return items
+    }
+
+    /// Every row on screen, top to bottom, for the up and down arrows.
+    static func rows(_ sections: [Section]) -> [[String]] { sections.flatMap { $0.items.flatMap(\.rows) } }
+
+    /// The photo above (`by` -1) or below (+1) `id`: same column in the next row, or that row's last photo when it
+    /// is shorter, as the Finder's icon view moves. Nil at the top or bottom.
+    static func step(from id: String, rows: [[String]], by: Int) -> String? {
+        guard let r = rows.firstIndex(where: { $0.contains(id) }), let c = rows[r].firstIndex(of: id) else { return nil }
+        let t = r + by
+        guard rows.indices.contains(t), !rows[t].isEmpty else { return nil }
+        return rows[t][min(c, rows[t].count - 1)]
+    }
+}
+
 // MARK: - Focus point
 
 /// Where the camera focused, normalised to 0...1 in the upright image; `size` is the AF area's, when recorded.
@@ -747,9 +832,15 @@ struct SyncSummary: Equatable {
         if total == 0 { return "No photos" }
         if local == total { return "Not in Nextcloud" }
         if errors > 0 { return "\(errors) upload error\(errors == 1 ? "" : "s")" }
-        if pending > 0 { return "Uploading \(pending.formatted()) file\(pending == 1 ? "" : "s")" }
+        if pending > 0, let percent { return "\(uploaded.formatted()) of \(inCloud.formatted()) uploaded · \(percent)%" }
         return "Uploaded"
     }
+
+    /// The files Nextcloud keeps for this folder (everything but files only on this Mac).
+    var inCloud: Int { total - local }
+
+    /// The share uploaded as a whole percent, rounded down so it never says 100% while a file is still going up.
+    var percent: Int? { progress.map { Int(($0 * 100).rounded(.down)) } }
 
     /// How far the uploads are, while some are still going (and none failed): the share of the folder's Nextcloud
     /// files that are up, for a progress pie as the Finder draws one beside a file being copied.
