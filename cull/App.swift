@@ -1889,11 +1889,12 @@ struct ContentView: View {
         // A customisable toolbar: right-click it for Icon and Text / Icon Only / Text Only, as in the Finder or Mail.
         // Icon Only is the default, as in Apple's own apps on macOS 26; the person's choice is kept after that.
         .toolbar(id: "cull") {
-            SyncTitleItem(folder: model.folder, summary: model.syncSummary)
+            // Folder button first, then the title, as the Finder puts its navigation buttons before the title.
             ToolbarItem(id: "folder", placement: .navigation) {
                 Button { model.chooseFolder() } label: { Label("Folder", systemImage: "folder") }
                     .help("Choose the folder to cull (⌘O)")
             }
+            SyncTitleItem(folder: model.folder, summary: model.syncSummary)
             ToolbarItem(id: "filter", placement: .principal) {
                 if countStyle != .sidebar { filterControl }   // the sidebar is the filter control in that style
             }
