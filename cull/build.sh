@@ -54,5 +54,15 @@ if xcrun --find actool >/dev/null 2>&1; then
         echo "(layered icon not compiled, see build/actool.log; using the flat icon)"
     fi
 fi
-codesign --force -s - "$APP" 2>/dev/null || true
+# Sign with a stable identity when there is one, so macOS keeps the app's privacy permissions (cloud folders, Finder)
+# across rebuilds. FUJI_CULL_SIGN_IDENTITY picks one; otherwise the first "Apple Development" certificate in the
+# keychain (Xcode > Settings > Accounts > Manage Certificates > + > Apple Development); otherwise ad-hoc, which macOS
+# treats as a new app after every build.
+IDENTITY="${FUJI_CULL_SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Apple Development: [^"]*\)".*/\1/p' | head -n 1)}"
+if [ -n "$IDENTITY" ] && codesign --force --timestamp=none -s "$IDENTITY" "$APP" 2>"$OUT/codesign.log"; then
+    echo "signed as $IDENTITY"
+else
+    [ -n "$IDENTITY" ] && echo "(could not sign as $IDENTITY, see build/codesign.log; signing ad-hoc)"
+    codesign --force -s - "$APP" 2>/dev/null || true
+fi
 echo "Built $APP"

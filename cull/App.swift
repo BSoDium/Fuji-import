@@ -345,10 +345,14 @@ final class CullModel: ObservableObject {
         panel.canChooseFiles = false
         panel.directoryURL = folder ?? ImporterState.destination()
         panel.prompt = "Cull"
-        if panel.runModal() == .OK, let url = panel.url { open(url) }
+        if panel.runModal() == .OK, let url = panel.url {
+            FolderAccess.remember(url)
+            open(url)
+        }
     }
 
     func open(_ url: URL, remember: Bool = true) {
+        FolderAccess.begin(url)
         folder = url
         session = Session(folder: url, saved: store.load(for: url))
         if remember { UserDefaults.standard.set(url.path, forKey: Self.lastFolderKey) }
@@ -664,6 +668,14 @@ final class CullModel: ObservableObject {
 
     func prepareTrash() {
         guard let s = session else { return }
+        // A cloud folder (Nextcloud, iCloud…) that was never picked in the Open dialog: macOS may refuse moves there
+        // until the user picks it once. Ask now, before the dialog, rather than fail half-way.
+        if FolderAccess.needsGrant(s.folder) {
+            guard FolderAccess.ask(for: s.folder) else {
+                status = "Nothing moved: Fuji Cull needs you to allow access to \(s.folder.lastPathComponent) once."
+                return
+            }
+        }
         reload()        // the importer may have finished (or started) uploads since
         let plan = s.plan(cloud: { CullModel.cloudState($0) })
         if plan.items.isEmpty {
@@ -2061,10 +2073,67 @@ struct TrashSheet: View {
     }
 }
 
+/// Access to the photo folder that survives relaunches and rebuilds. A folder the user picks in the Open dialog
+/// counts, for macOS, as the user's own choice, which is what moving files in a cloud (File Provider) folder such as
+/// Nextcloud can need; the bookmark keeps that choice. Folders outside ~/Library/CloudStorage need nothing.
+enum FolderAccess {
+    private static func key(_ url: URL) -> String { "folderBookmark:" + url.standardizedFileURL.path }
+    private static var active: URL?
+
+    static func isCloud(_ url: URL) -> Bool { url.standardizedFileURL.path.contains("/Library/CloudStorage/") }
+
+    static func needsGrant(_ url: URL) -> Bool {
+        guard isCloud(url), ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT"] == nil else { return false }
+        return UserDefaults.standard.data(forKey: key(url)) == nil
+    }
+
+    /// Saves the user's choice of `url` (just picked in an NSOpenPanel) and starts using it.
+    static func remember(_ url: URL) {
+        let data = (try? url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil))
+            ?? (try? url.bookmarkData())
+        if let data { UserDefaults.standard.set(data, forKey: key(url)) }
+        begin(url)
+    }
+
+    /// Resolves the saved choice for `url`, if any, and keeps it in use while the folder is open.
+    static func begin(_ url: URL) {
+        active?.stopAccessingSecurityScopedResource(); active = nil
+        guard let data = UserDefaults.standard.data(forKey: key(url)) else { return }
+        var stale = false
+        guard let resolved = (try? URL(resolvingBookmarkData: data, options: .withSecurityScope, relativeTo: nil, bookmarkDataIsStale: &stale))
+            ?? (try? URL(resolvingBookmarkData: data, options: [], relativeTo: nil, bookmarkDataIsStale: &stale)) else {
+            UserDefaults.standard.removeObject(forKey: key(url)); return
+        }
+        if resolved.startAccessingSecurityScopedResource() { active = resolved }
+        if stale, let fresh = try? resolved.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil) {
+            UserDefaults.standard.set(fresh, forKey: key(url))
+        }
+    }
+
+    /// Asks the user to confirm the folder in the Open dialog, already pointing at it. True if they allowed it.
+    @MainActor static func ask(for url: URL) -> Bool {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = url.deletingLastPathComponent()
+        panel.nameFieldStringValue = url.lastPathComponent
+        panel.message = "To move photos to the Trash in \(url.lastPathComponent), macOS needs you to allow it once. Select the folder and click Allow."
+        panel.prompt = "Allow"
+        guard panel.runModal() == .OK, let picked = panel.url else { return false }
+        guard picked.standardizedFileURL.path == url.standardizedFileURL.path else { return false }
+        remember(picked)
+        return true
+    }
+
+    static func forget(_ url: URL) { UserDefaults.standard.removeObject(forKey: key(url)) }
+}
+
 /// Shown when macOS refused to move a file for lack of permission. Fuji Cull is signed on this Mac only (ad-hoc),
 /// so macOS treats each new build as a new app: an earlier approval for the cloud folder may not cover this one.
 /// Nothing was moved past the refusal and every mark is kept; this says how to give access back.
 struct TrashPermissionSheet: View {
+    @EnvironmentObject var model: CullModel
     @Environment(\.dismiss) private var dismiss
     let denial: TrashDenial
     @State private var copied = false
@@ -2118,6 +2187,13 @@ struct TrashPermissionSheet: View {
 
             HStack {
                 Button("Quit Fuji Cull") { NSApp.terminate(nil) }
+                if let f = model.folder, FolderAccess.isCloud(f) {
+                    Button("Allow Folder Again…") {
+                        FolderAccess.forget(f)
+                        if FolderAccess.ask(for: f) { dismiss() }
+                    }
+                    .help("Select the photo folder once more in the Open dialog, so macOS records it as your choice.")
+                }
                 Spacer()
                 Button("Close", role: .cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction)
