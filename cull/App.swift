@@ -2483,9 +2483,16 @@ enum SelfSnapshot {
         return (try? png.write(to: URL(fileURLWithPath: path))) != nil
     }
 
+    /// Whether the login window is over the screen (the Mac is locked): then only self-drawing gives a picture.
+    private static var screenLocked: Bool {
+        guard let d = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+        return (d["CGSSessionScreenIsLocked"] as? Bool) == true || ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT_SELFDRAW"] == "1"
+    }
+
     private static func write(_ window: NSWindow, to path: String) -> Bool {
         typealias Capture = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
-        if let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage") {   // RTLD_DEFAULT
+        // With the screen locked the window server hands back a blank image: draw the window ourselves then.
+        if !screenLocked, let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage") {   // RTLD_DEFAULT
             let capture = unsafeBitCast(sym, to: Capture.self)
             // option 8 = this window only; image options 1 | 8 = without its shadow, at full resolution
             if let image = capture(.null, 8, UInt32(window.windowNumber), 1 | 8)?.takeRetainedValue(),
