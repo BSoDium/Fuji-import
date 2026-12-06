@@ -529,6 +529,83 @@ struct TrashLog {
     }
 }
 
+// MARK: - Sorted and new
+
+/// Which photos of a folder were sorted in an earlier pass, and which of the new ones were already looked at in this
+/// one. A photo is new until a pass that looked at it ends (a finished move to the Trash, or Mark All as Sorted), so
+/// the photos of the next card stand apart from the ones already gone through.
+struct ReviewState: Codable, Equatable {
+    /// Sorted in an earlier pass.
+    var sorted: Set<String> = []
+    /// New photos looked at (selected, or under a closed stack that was selected) in this pass.
+    var seen: Set<String> = []
+}
+
+struct ReviewStore {
+    let url: URL
+
+    static var standard: ReviewStore { ReviewStore(url: AppSupport.dir.appendingPathComponent("sorted.json")) }
+
+    private func read() -> [String: ReviewState] {
+        guard let data = try? Data(contentsOf: url),
+              let all = try? JSONDecoder().decode([String: ReviewState].self, from: data) else { return [:] }
+        return all
+    }
+
+    /// Nil when the folder was never recorded (the first time, see Review.baseline).
+    func load(for folder: URL) -> ReviewState? { read()[folder.standardizedFileURL.path] }
+
+    func save(_ state: ReviewState, for folder: URL) throws {
+        var all = read()
+        all[folder.standardizedFileURL.path] = state
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.sortedKeys]
+        try enc.encode(all).write(to: url, options: .atomic)
+    }
+}
+
+enum Review {
+    /// The first time a folder is opened with this: photos taken up to the last move to the Trash from it, or up to
+    /// the newest marked photo, count as sorted (photos are gone through in time order); the rest are new.
+    static func baseline(photos: [Photo], marks: [String: Mark], lastMove: Date?) -> Set<String> {
+        let lastMarked = photos.filter { marks[$0.id] != nil }.map(\.date).max()
+        guard let cutoff = [lastMove, lastMarked].compactMap({ $0 }).max() else { return [] }
+        return Set(photos.filter { $0.date <= cutoff }.map(\.id))
+    }
+
+    /// The time of the last move to the Trash of a file in `folder`, from the trash log.
+    static func lastMove(in log: TrashLog, folder: URL) -> Date? {
+        guard let text = try? String(contentsOf: log.url, encoding: .utf8) else { return nil }
+        let prefix = folder.standardizedFileURL.path + "/"
+        let iso = ISO8601DateFormatter()
+        var last: Date?
+        for line in text.split(separator: "\n") {
+            guard let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: String],
+                  obj["original"]?.hasPrefix(prefix) == true, let t = obj["time"].flatMap(iso.date) else { continue }
+            if last.map({ t > $0 }) ?? true { last = t }
+        }
+        return last
+    }
+
+    /// The end of a pass: what was looked at or marked joins the sorted photos; photos no longer in the folder are
+    /// forgotten. New photos nobody looked at stay new.
+    static func finish(_ s: ReviewState, photos: [String], marked: Set<String>) -> ReviewState {
+        let present = Set(photos)
+        return ReviewState(sorted: s.sorted.union(s.seen).union(marked).intersection(present), seen: [])
+    }
+
+    /// How far the new photos are gone through: looked at or marked, of all new ones.
+    static func progress(photos: [String], state s: ReviewState, marks: [String: Mark]) -> (done: Int, total: Int) {
+        var done = 0, total = 0
+        for id in photos where !s.sorted.contains(id) {
+            total += 1
+            if s.seen.contains(id) || marks[id] != nil { done += 1 }
+        }
+        return (done, total)
+    }
+}
+
 // MARK: - Sharpness hint
 
 enum Sharpness {
@@ -731,7 +808,11 @@ enum GridLayout {
         var items: [Item]
         /// How many photos it holds, frames of closed stacks included.
         var count: Int
+        /// Which part of a grid split into new and sorted photos it belongs to (nil when the grid isn't split).
+        var part: Part? = nil
     }
+
+    enum Part: Equatable { case new, sorted }
 
     /// `dayOf` gives an entry's day (start of the day); nil keeps everything in one section. Entries come in date
     /// order, so a day's entries are together.

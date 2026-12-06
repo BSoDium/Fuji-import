@@ -741,6 +741,44 @@ test("sharpest spot: the fallback for cameras that don't record a focus point") 
     check(Sharpness.sharpestSpot(gray: [UInt8](repeating: 90, count: 64 * 64), width: 64, height: 64) == nil, "flat: none")
 }
 
+test("new and sorted photos: first-time baseline, progress, end of a pass, saved per folder") {
+    let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+    func p(_ s: String, _ dt: Double) -> Photo { Photo(id: s.lowercased(), stem: s, jpeg: URL(fileURLWithPath: "/x/\(s).JPG"), raw: nil, date: t0.addingTimeInterval(dt)) }
+    let photos = [p("A", 0), p("B", 10), p("C", 20), p("D", 30), p("E", 40)]
+    // Nothing known: everything is new.
+    check(Review.baseline(photos: photos, marks: [:], lastMove: nil).isEmpty, "no marks, no moves: all new")
+    // Up to the newest marked photo, or the last move, whichever is later.
+    check(Review.baseline(photos: photos, marks: ["b": .reject], lastMove: nil) == ["a", "b"], "up to the last mark")
+    check(Review.baseline(photos: photos, marks: ["b": .reject], lastMove: t0.addingTimeInterval(25)) == ["a", "b", "c"], "up to the last move")
+    // Progress counts new photos looked at or marked.
+    var st = ReviewState(sorted: ["a", "b"], seen: ["c"])
+    let pr = Review.progress(photos: photos.map(\.id), state: st, marks: ["e": .pick, "a": .reject])
+    check(pr.done == 2 && pr.total == 3, "c seen, e marked, d not: \(pr)")
+    // End of a pass: seen and marked join the sorted; gone photos are forgotten; unseen stay new.
+    st = Review.finish(st, photos: ["a", "c", "d", "e"], marked: ["e", "b"])
+    check(st.sorted == ["a", "c", "e"] && st.seen.isEmpty, "finished: \(st.sorted.sorted())")
+    // Saved per folder, nil when never saved.
+    let dir = tempDir("review")
+    let store = ReviewStore(url: dir.appendingPathComponent("sorted.json"))
+    let f1 = URL(fileURLWithPath: "/photos/one"), f2 = URL(fileURLWithPath: "/photos/two")
+    check(store.load(for: f1) == nil, "never saved")
+    try store.save(st, for: f1)
+    try store.save(ReviewState(sorted: ["z"], seen: ["y"]), for: f2)
+    check(store.load(for: f1) == st && store.load(for: f2)?.seen == ["y"], "both folders kept")
+}
+
+test("the last move to the Trash from a folder, from the trash log") {
+    let dir = tempDir("log")
+    let log = TrashLog(url: dir.appendingPathComponent("trash-log.jsonl"))
+    let folder = URL(fileURLWithPath: "/photos/one")
+    check(Review.lastMove(in: log, folder: folder) == nil, "no log")
+    let t1 = Date(timeIntervalSince1970: 1_700_000_000), t2 = t1.addingTimeInterval(3600)
+    try log.append([Trashed(original: folder.appendingPathComponent("A.JPG"), inTrash: nil)], date: t1)
+    try log.append([Trashed(original: URL(fileURLWithPath: "/photos/other/B.JPG"), inTrash: nil)], date: t2)
+    try log.append([Trashed(original: URL(fileURLWithPath: "/photos/one-more/C.JPG"), inTrash: nil)], date: t2)
+    check(Review.lastMove(in: log, folder: folder) == t1, "only this folder's files: \(String(describing: Review.lastMove(in: log, folder: folder)))")
+}
+
 try? fm.removeItem(at: runRoot)
 print("\n\(passed) checks passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

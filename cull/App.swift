@@ -209,6 +209,49 @@ final class MarkSaver: @unchecked Sendable {
     func flush() { queue.sync {} }
 }
 
+/// Writes which photos are sorted and seen (sorted.json) off the main thread, the latest state of a folder winning.
+final class ReviewSaver: @unchecked Sendable {
+    static let shared = ReviewSaver()
+    private let queue = DispatchQueue(label: "local.fuji-cull.sorted", qos: .utility)
+    private let lock = NSLock()
+    private var pending: [String: (store: ReviewStore, state: ReviewState, folder: URL)] = [:]
+
+    func save(_ state: ReviewState, for folder: URL, in store: ReviewStore) {
+        let key = store.url.path + "\n" + folder.standardizedFileURL.path
+        lock.withLock { pending[key] = (store, state, folder) }
+        queue.async { [self] in
+            guard let job = lock.withLock({ pending.removeValue(forKey: key) }) else { return }
+            try? job.store.save(job.state, for: job.folder)
+        }
+    }
+
+    func flush() { queue.sync {} }
+}
+
+/// How photos that came in since the last pass stand apart from the ones already sorted. "sections" (the default)
+/// puts the new ones first under a New heading, the sorted ones after them, folded; "divider" keeps time order and
+/// draws a New line where the new ones start, as Messages and Slack mark where unread messages begin.
+enum NewStyle: String, CaseIterable, Identifiable {
+    case sections, divider, off
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .sections: return "New Photos First"
+        case .divider: return "New Photos Line"
+        case .off: return "Don't Separate New Photos"
+        }
+    }
+}
+
+/// One part of the grid: the new photos, the sorted ones, or everything when the grid isn't split.
+struct GridPart {
+    let part: GridLayout.Part?
+    let entries: [Stacks.Entry]
+    /// Photos in it, frames of closed stacks included, also while it's folded.
+    let count: Int
+    let folded: Bool
+}
+
 @MainActor
 final class CullModel: ObservableObject {
     @Published private(set) var folder: URL?
@@ -228,6 +271,7 @@ final class CullModel: ObservableObject {
     @Published var selection: String? {
         didSet {
             guard selection != oldValue else { return }
+            if !autoSelecting { markSeen() }
             showRAW = false
             if !focusStatus.isEmpty, status == focusStatus { status = "" }   // what F said was about the previous photo
             if !stackStatus.isEmpty, status == stackStatus { status = "" }
@@ -293,6 +337,20 @@ final class CullModel: ObservableObject {
     @Published var openStacks: Set<String> = [] { didSet { layoutRevision &+= 1 } }
     private(set) var bursts: [[String]] = [] { didSet { layoutRevision &+= 1 } }
     private var burstOf: [String: [String]] = [:]
+    /// Photos sorted in an earlier pass (see ReviewState); the rest are new.
+    @Published private(set) var sortedIDs: Set<String> = [] { didSet { layoutRevision &+= 1 } }
+    /// New photos looked at in this pass. Not part of the layout: looking at a photo never moves it.
+    @Published private(set) var seen: Set<String> = []
+    private var reviewStore = ReviewStore.standard
+    /// Set while the app picks a photo by itself (opening a folder, a filter), which isn't looking at it.
+    private var autoSelecting = false
+    @Published var newStyle = NewStyle(rawValue: UserDefaults.standard.string(forKey: "newStyle") ?? "") ?? .sections {
+        didSet { layoutRevision &+= 1; UserDefaults.standard.set(newStyle.rawValue, forKey: "newStyle"); keepSelectionVisible() }
+    }
+    /// In "sections", whether the sorted photos are shown under the new ones or folded into their heading.
+    @Published var showSorted = UserDefaults.standard.bool(forKey: "showSorted") {
+        didSet { layoutRevision &+= 1; UserDefaults.standard.set(showSorted, forKey: "showSorted"); keepSelectionVisible() }
+    }
     @Published var status = ""
     /// Where moving to the Trash is: one sheet that goes from checking, to the confirmation, to the progress of the
     /// move (or the explanation of a refusal). Checking and moving run off the main thread, so the window never freezes.
@@ -380,35 +438,88 @@ final class CullModel: ObservableObject {
 
     var selected: Photo? { selection.flatMap(photo) }
 
-    /// What the grid shows: photos, closed stacks and the frames of open ones.
+    /// What the grid shows: photos, closed stacks and the frames of open ones, part after part.
     var entries: [Stacks.Entry] {
         if let c = entriesCache, c.rev == layoutRevision { return c.value }
-        let shown = visible.map(\.id)
-        let value: [Stacks.Entry]
-        if stackBursts, filter == .all || filter == .unmarked {
-            value = Stacks.entries(shown: shown, bursts: bursts, open: openStacks, scores: sharpness)
-        } else {
-            value = shown.map { .photo($0) }
-        }
+        let value = parts.flatMap(\.entries)
         entriesCache = (layoutRevision, value)
         return value
     }
+
+    /// Whether the grid is split into new and sorted photos: only in All and Unmarked (Picks and To Remove are lists
+    /// of what was decided), and only when there are both.
+    private var splits: Bool { newStyle != .off && (filter == .all || filter == .unmarked) }
+
+    /// The grid's parts: the new photos and the sorted ones, in the order of the chosen style, or one part.
+    var parts: [GridPart] {
+        if let c = partsCache, c.rev == layoutRevision { return c.value }
+        let shown = visible.map(\.id)
+        func entries(_ ids: [String]) -> [Stacks.Entry] {
+            guard stackBursts, filter == .all || filter == .unmarked else { return ids.map { .photo($0) } }
+            return Stacks.entries(shown: ids, bursts: bursts, open: openStacks, scores: sharpness)
+        }
+        let value: [GridPart]
+        let new = shown.filter { !sortedIDs.contains($0) }, old = shown.filter { sortedIDs.contains($0) }
+        if !splits || new.isEmpty || old.isEmpty {
+            value = [GridPart(part: nil, entries: entries(shown), count: shown.count, folded: false)]
+        } else if newStyle == .divider {
+            value = [GridPart(part: .sorted, entries: entries(old), count: old.count, folded: false),
+                     GridPart(part: .new, entries: entries(new), count: new.count, folded: false)]
+        } else {
+            value = [GridPart(part: .new, entries: entries(new), count: new.count, folded: false),
+                     GridPart(part: .sorted, entries: showSorted ? entries(old) : [], count: old.count, folded: !showSorted)]
+        }
+        partsCache = (layoutRevision, value)
+        return value
+    }
+    private var partsCache: (rev: Int, value: [GridPart])?
+
+    /// Every photo shown, in grid order, frame by frame: what the loupe steps through.
+    var shownIDs: [String] {
+        if let c = shownCache, c.rev == layoutRevision { return c.value }
+        let value = parts.flatMap { $0.entries.flatMap(\.photos) }
+        shownCache = (layoutRevision, value)
+        return value
+    }
+    private var shownCache: (rev: Int, value: [String])?
+
+    /// How far the new photos are gone through: looked at or marked, of all new ones (whatever the filter).
+    var sortProgress: (done: Int, total: Int) {
+        if let c = progressCache, c.rev == layoutRevision, c.seen == seen.count { return c.value }
+        let value = Review.progress(photos: photos.map(\.id), state: ReviewState(sorted: sortedIDs, seen: seen), marks: marks)
+        progressCache = (layoutRevision, seen.count, value)
+        return value
+    }
+    private var progressCache: (rev: Int, seen: Int, value: (done: Int, total: Int))?
 
     /// The grid as laid out on screen for `columns` columns: days, rows, open stacks on rows of their own.
     var sections: [GridLayout.Section] { sections(cols: columns) }
 
     func sections(cols: Int) -> [GridLayout.Section] {
         if let c = sectionsCache, c.rev == layoutRevision, c.cols == cols { return c.value }
-        let entries = entries
-        let value: [GridLayout.Section]
-        if groupByDay {
-            let cal = Calendar.current
-            var day: [String: Date] = [:]
-            for e in entries { let id = e.photos.first ?? e.id; day[id] = cal.startOfDay(for: photo(id)?.date ?? .distantPast) }
-            let days = day
-            value = GridLayout.sections(entries, cols: cols) { e in days[e.photos.first ?? e.id] ?? .distantPast }
-        } else {
-            value = GridLayout.sections(entries, cols: cols)
+        let cal = Calendar.current
+        var value: [GridLayout.Section] = []
+        for part in parts {
+            var secs: [GridLayout.Section]
+            if part.folded {
+                secs = [GridLayout.Section(id: "folded", day: nil, items: [], count: part.count)]
+            } else if groupByDay {
+                var day: [String: Date] = [:]
+                for e in part.entries { let id = e.photos.first ?? e.id; day[id] = cal.startOfDay(for: photo(id)?.date ?? .distantPast) }
+                let days = day
+                secs = GridLayout.sections(part.entries, cols: cols) { e in days[e.photos.first ?? e.id] ?? .distantPast }
+            } else {
+                secs = GridLayout.sections(part.entries, cols: cols)
+            }
+            if let p = part.part {
+                let prefix = p == .new ? "new:" : "sorted:"
+                secs = secs.map { s in
+                    var s = GridLayout.Section(id: prefix + s.id, day: s.day, items: s.items, count: s.count)
+                    s.part = p
+                    return s
+                }
+            }
+            value += secs
         }
         sectionsCache = (layoutRevision, cols, value)
         return value
@@ -416,7 +527,7 @@ final class CullModel: ObservableObject {
 
     /// The photos the arrow keys step through: the grid's entries (a closed stack is one step), or in the loupe
     /// every photo shown, frame by frame, so a burst can be compared at 100%.
-    var navigationIDs: [String] { loupe ? visible.map(\.id) : entries.map(\.id) }
+    var navigationIDs: [String] { loupe ? shownIDs : entries.map(\.id) }
 
     /// The grid entry the selection is in: itself, or the closed stack hiding it.
     var selectedEntry: Stacks.Entry? {
@@ -462,8 +573,72 @@ final class CullModel: ObservableObject {
         openStacks = []
         session = Session(folder: url, saved: store.load(for: url))
         if remember { UserDefaults.standard.set(url.path, forKey: Self.lastFolderKey) }
+        sortedIDs = []; seen = []
         reload()
-        selection = visible.first?.id
+        loadReview()
+        selectStart()
+    }
+
+    /// Where a folder opens: on the first new photo nobody looked at yet, else the first photo.
+    private func selectStart() {
+        let ids = shownIDs
+        let start = ids.first { !sortedIDs.contains($0) && !seen.contains($0) && marks[$0] == nil } ?? ids.first
+        autoSelecting = true
+        selection = start.flatMap { id in entries.first { $0.photos.contains(id) }?.id ?? id }
+        autoSelecting = false
+    }
+
+    // MARK: New and sorted
+
+    private func loadReview() {
+        guard let f = folder else { return }
+        if let st = reviewStore.load(for: f) {
+            sortedIDs = st.sorted; seen = st.seen
+        } else {
+            sortedIDs = Review.baseline(photos: photos, marks: marks, lastMove: Review.lastMove(in: trashLog, folder: f))
+            seen = []
+            saveReview()
+        }
+    }
+
+    private func saveReview() {
+        guard let f = folder else { return }
+        ReviewSaver.shared.save(ReviewState(sorted: sortedIDs, seen: seen), for: f, in: reviewStore)
+    }
+
+    /// The selected photo was looked at; a selected closed stack counts for all its frames (passing over a stack
+    /// is a decision about the whole burst).
+    private func markSeen() {
+        guard let sel = selection, !sortedIDs.contains(sel) else { return }
+        var ids = [sel]
+        if !loupe, case .stack(_, let frames, _)? = selectedEntry { ids = frames }
+        let add = ids.filter { !sortedIDs.contains($0) && !seen.contains($0) }
+        guard !add.isEmpty else { return }
+        seen.formUnion(add)
+        saveReview()
+    }
+
+    /// Mark All as Sorted: every photo here joins the sorted ones; the next new photos are the next card's.
+    func markAllSorted() {
+        sortedIDs = Set(photos.map(\.id)); seen = []
+        saveReview()
+        keepSelectionVisible()
+        status = "Everything here is sorted. Photos imported from now on show as new."
+    }
+
+    /// Mark All as New: start sorting this folder from the beginning.
+    func markAllNew() {
+        sortedIDs = []; seen = []
+        saveReview()
+        keepSelectionVisible()
+        status = "Every photo here is new again."
+    }
+
+    /// The end of a pass (a finished move to the Trash): what was looked at or marked is sorted now.
+    private func finishPass(marked: Set<String>) {
+        let st = Review.finish(ReviewState(sorted: sortedIDs, seen: seen), photos: photos.map(\.id), marked: marked)
+        sortedIDs = st.sorted; seen = st.seen
+        saveReview()
     }
 
     /// Re-lists the folder (new imports, files changed in Finder) and the importer's waiting uploads.
@@ -561,9 +736,10 @@ final class CullModel: ObservableObject {
     // MARK: Navigation
 
     private func keepSelectionVisible() {
-        let v = visible
-        if let sel = selection, v.contains(where: { $0.id == sel }) { revealSelection(); return }
+        if let sel = selection, shownIDs.contains(sel) { revealSelection(); return }
+        autoSelecting = true
         selection = navigationIDs.first
+        autoSelecting = false
     }
 
     /// Up and down in the grid: the photo in the same column of the row above or below, as laid out on screen
@@ -605,6 +781,21 @@ final class CullModel: ObservableObject {
     private func revealSelection() {
         guard !loupe, let sel = selection, case .stack(let cover, _, let key)? = selectedEntry, cover != sel else { return }
         openStacks.insert(key)
+    }
+
+    /// The shown frames of the burst `id` is in, when it is in one of two or more: the loupe's strip.
+    func burstFrames(of id: String) -> [String]? {
+        guard let b = burstOf[id], b.count >= 2 else { return nil }
+        let shown = Set(shownIDs)
+        let frames = b.filter { shown.contains($0) }
+        return frames.count >= 2 ? frames : nil
+    }
+
+    /// Where the selection is among the photos shown: "214 of 1,500".
+    var position: (index: Int, total: Int)? {
+        guard let sel = selection else { return nil }
+        let ids = shownIDs
+        return ids.firstIndex(of: sel).map { ($0 + 1, ids.count) }
     }
 
     /// Opens the selected stack, or closes the stack the selected frame is in (S).
@@ -879,6 +1070,30 @@ final class CullModel: ObservableObject {
         }
     }
 
+    /// For the self-snapshots of the new photos (demo only): the style asked for, the first third of the new photos
+    /// looked at, the selection on the next one.
+    func snapshotNew(_ style: String) {
+        guard isDemo, let st = NewStyle(rawValue: style) else { return }
+        newStyle = st
+        let new = shownIDs.filter { !sortedIDs.contains($0) }
+        seen = Set(new.prefix(new.count / 3))
+        autoSelecting = true
+        selection = new.dropFirst(new.count / 3).first.flatMap { id in entries.first { $0.photos.contains(id) }?.id ?? id }
+        autoSelecting = false
+    }
+
+    /// For the self-snapshot of the loupe's burst strip (demo only): the third frame of a burst of five or more,
+    /// one other frame marked for removal and one picked.
+    func snapshotLoupeBurst() {
+        guard isDemo, let s = session, let b = bursts.first(where: { $0.count >= 5 && !sortedIDs.contains($0[0]) })
+                ?? bursts.first(where: { $0.count >= 5 }) else { return }
+        _ = s.setMark(.reject, for: b[1])
+        _ = s.setMark(.pick, for: b[3])
+        syncMarks()
+        loupe = true
+        selection = b[2]
+    }
+
     /// A refusal as macOS gives it, for the demo and the snapshots: the permission dialog without a real refusal.
     func showDemoDenial() {
         let e = NSError(domain: NSCocoaErrorDomain, code: NSFileWriteNoPermissionError,
@@ -908,6 +1123,7 @@ final class CullModel: ObservableObject {
     private func startMoving(_ confirmed: Plan) {
         guard let s = session, !trashBusy else { return }
         MarkSaver.shared.flush()        // the marks on disk are the ones being acted on
+        markedBeforeMove = Set(marks.keys)
         stopFlag.reset()
         trashStep = .moving(done: 0, total: confirmed.fileCount, stopping: false)
         let box = SessionBox(s), trasher = self.trasher, log = self.trashLog, stop = self.stopFlag
@@ -932,6 +1148,9 @@ final class CullModel: ObservableObject {
             await MainActor.run { self.moved(r, plan: plan, dropped: dropped, logError: le, readError: nil, session: s) }
         }
     }
+
+    /// The photos marked when the move started: they were decided on, so the pass that ends with the move sorted them.
+    private var markedBeforeMove: Set<String> = []
 
     /// The Stop button: the file being moved finishes, the rest stays marked.
     func stopMoving() {
@@ -980,6 +1199,7 @@ final class CullModel: ObservableObject {
         }
         status = msg
         sync()
+        if r.denied == nil, !r.stopped, r.failed.isEmpty { finishPass(marked: markedBeforeMove) }
         keepSelectionVisible()
         if let d = r.denied { lastDenial = d; trashStep = .denied(d) } else if !r.moved.isEmpty { lastDenial = nil }
     }
@@ -1017,11 +1237,24 @@ final class CullModel: ObservableObject {
 
     private func enterDemo() {
         store = Demo.marks
+        reviewStore = Demo.review
         trasher = DemoTrash()
         trashLog = Demo.trashLog
         isDemo = true
         Demo.state.upload = demoUpload
+        let firstTime = Demo.review.load(for: Demo.library) == nil
         open(Demo.library, remember: false)
+        if firstTime {
+            // A library as it is after a few cards: the first days sorted earlier, the last two days' photos new.
+            let days = Set(photos.map { Calendar.current.startOfDay(for: $0.date) }).sorted()
+            if days.count > 2 {
+                let cutoff = days[days.count - 2]
+                sortedIDs = Set(photos.filter { $0.date < cutoff }.map(\.id))
+                saveReview()
+                keepSelectionVisible()
+                selectStart()
+            }
+        }
         status = "Demo library: generated photos. Help ▸ Demo shows upload states, the permission dialogs and more."
     }
 
@@ -1042,7 +1275,9 @@ final class CullModel: ObservableObject {
     private func leaveDemoServices() {
         guard isDemo else { return }
         MarkSaver.shared.flush()
+        ReviewSaver.shared.flush()
         store = .standard
+        reviewStore = .standard
         trasher = SystemTrash()
         trashLog = .standard
         isDemo = false
@@ -1459,11 +1694,15 @@ struct GridPane: View {
             let cols = max(1, Int((width - 2 * gap + gap) / (tile + gap)))
             let tileWidth = max(100, floor((width - 2 * gap - CGFloat(cols - 1) * gap) / CGFloat(cols)))
             let sections = model.sections(cols: cols)
+            let leads = Self.leads(sections)
             ScrollViewReader { proxy in
                 let sideways = width > geo.size.width + 0.5
                 ScrollView(sideways ? [.vertical, .horizontal] : .vertical) {
                     LazyVStack(alignment: .leading, spacing: gap) {
                         ForEach(sections) { section in
+                            if leads.contains(section.id), let part = model.parts.first(where: { $0.part == section.part }) {
+                                partHeader(part).id("part:" + section.id)
+                            }
                             if let day = section.day {
                                 DayHeader(day: day, count: section.count).id(section.id)
                             }
@@ -1472,7 +1711,7 @@ struct GridPane: View {
                                 case .row(let entries):
                                     row(entries, tileWidth: tileWidth).id(item.id)
                                 case .stack(let key, let rows):
-                                    StackGroup(frames: rows.flatMap { $0 }.map(\.id), onClose: { toggle(key) }) {
+                                    StackGroup(frames: rows.flatMap { $0 }.map(\.id), selection: model.selection, onClose: { toggle(key) }) {
                                         VStack(alignment: .leading, spacing: gap) {
                                             ForEach(rows, id: \.first?.id) { r in
                                                 row(r, tileWidth: tileWidth).id("stackrow:" + (r.first?.id ?? ""))
@@ -1501,6 +1740,24 @@ struct GridPane: View {
                 .onAppear { model.columns = cols; if let a = anchor(in: sections) { proxy.scrollTo(a, anchor: .center) } }
                 .onChange(of: cols) { _, c in model.columns = c }
             }
+        }
+    }
+
+    /// The first section of each part of a split grid, where the part's heading goes.
+    private static func leads(_ sections: [GridLayout.Section]) -> Set<String> {
+        var out = Set<String>(), last: GridLayout.Part?
+        for s in sections where s.part != nil {
+            if s.part != last { out.insert(s.id); last = s.part }
+        }
+        return out
+    }
+
+    @ViewBuilder private func partHeader(_ part: GridPart) -> some View {
+        switch (part.part, model.newStyle) {
+        case (.new?, .divider): NewLine(count: part.count)
+        case (.new?, _): NewHeader(count: part.count)
+        case (.sorted?, .sections): SortedHeader(count: part.count, folded: part.folded)
+        default: EmptyView()     // in the divider style the sorted photos come first, under no heading
         }
     }
 
@@ -1596,20 +1853,143 @@ struct DayHeader: View {
     }
 }
 
+// MARK: New and sorted photos
+
+/// How far the new photos are gone through: "112 of 300 sorted" and a slim bar. Looked at (selected) or marked
+/// counts; the bar fills as you walk through the new photos with the arrows.
+struct SortProgress: View {
+    @EnvironmentObject var model: CullModel
+    var width: CGFloat = 90
+
+    var body: some View {
+        let p = model.sortProgress
+        if p.total > 0 {
+            HStack(spacing: 8) {
+                ProgressView(value: Double(p.done), total: Double(p.total))
+                    .progressViewStyle(.linear).controlSize(.small).frame(width: width)
+                Text(p.done == p.total ? "All \(p.total.formatted()) new sorted" : "\(p.done.formatted()) of \(p.total.formatted()) new sorted")
+                    .monospacedDigit().foregroundStyle(.secondary)
+            }
+            .help("New photos you've looked at or marked, of all photos imported since you last sorted. They join the sorted ones when you move the marked photos to the Trash.")
+        }
+    }
+}
+
+/// The new photos' heading, first in the grid ("sections" style), as Mail heads unread mail: what they are, how far
+/// you are, and the way to say you're done.
+struct NewHeader: View {
+    @EnvironmentObject var model: CullModel
+    let count: Int
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 10) {
+            Circle().fill(Color.accentColor).frame(width: 9, height: 9)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("New").font(.system(size: 20, weight: .bold))
+                Text("\(count.formatted()) photo\(count == 1 ? "" : "s") imported since you last sorted")
+                    .font(.system(size: 12)).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 12)
+            Button("Mark All as Sorted") { model.markAllSorted() }
+                .controlSize(.small)
+                .help("You're done with these: they join the sorted photos, and only the next card's photos show as new")
+        }
+        .padding(.horizontal, 2).padding(.top, 2)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// The sorted photos' heading under the new ones ("sections" style): folded by default, a click shows them.
+struct SortedHeader: View {
+    @EnvironmentObject var model: CullModel
+    let count: Int
+    let folded: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Divider().padding(.top, 10)
+            Button { withAnimation(Motion.stack) { model.showSorted.toggle() } } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(folded ? 0 : 90))
+                    Text("Sorted Earlier").font(.system(size: 15, weight: .semibold))
+                    Text("\(count.formatted()) photo\(count == 1 ? "" : "s")").font(.system(size: 12)).foregroundStyle(.secondary)
+                        .monospacedDigit()
+                    Spacer()
+                    Text(folded ? "Show" : "Hide").font(.system(size: 12)).foregroundStyle(.tint)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 2)
+        }
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// The new photos' line ("divider" style): time order is kept, and a wavy accent line marks where the photos you
+/// haven't sorted yet begin, as Messages marks where unread messages start.
+struct NewLine: View {
+    @EnvironmentObject var model: CullModel
+    let count: Int
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Wave().stroke(Color.accentColor, style: StrokeStyle(lineWidth: 1.5, lineCap: .round)).frame(width: 28, height: 6)
+            Text("New · \(count.formatted()) photo\(count == 1 ? "" : "s")")
+                .font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
+                .padding(.horizontal, 9).padding(.vertical, 3)
+                .background(Capsule().fill(Color.accentColor))
+                .fixedSize()
+            Wave().stroke(Color.accentColor, style: StrokeStyle(lineWidth: 1.5, lineCap: .round)).frame(height: 6)
+            Button("Mark All as Sorted") { model.markAllSorted() }.controlSize(.small).fixedSize()
+        }
+        .padding(.vertical, 6)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("New photos start here: \(count)")
+    }
+}
+
+/// A gentle wave across the rect, for the New line.
+struct Wave: Shape {
+    var wavelength: CGFloat = 10
+    func path(in r: CGRect) -> Path {
+        var p = Path()
+        let a = r.height / 2, mid = r.midY
+        p.move(to: CGPoint(x: r.minX, y: mid))
+        var x = r.minX
+        while x <= r.maxX {
+            p.addLine(to: CGPoint(x: x, y: mid + a * sin((x - r.minX) / wavelength * 2 * .pi)))
+            x += 1
+        }
+        return p
+    }
+}
+
 /// An open stack: its frames on rows of their own, inside one shared, slightly lighter panel headed with what the
 /// burst is, so they read as one burst and not as loose photos. The panel reaches into the grid's margins, so
 /// the frames stay on the grid's columns.
 struct StackGroup<Content: View>: View {
     @EnvironmentObject var model: CullModel
     let frames: [String]
+    /// The selected photo: when it is one of the frames, the panel is outlined in the accent colour and its heading
+    /// says which frame, so it is clear that the arrows are walking inside this burst.
+    let selection: String?
     let onClose: () -> Void
+    private var current: Int? { selection.flatMap { frames.firstIndex(of: $0) } }
     @ViewBuilder let content: Content
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Image(systemName: "square.stack.3d.down.right.fill").foregroundStyle(.secondary)
+                Image(systemName: "square.stack.3d.down.right.fill")
+                    .foregroundStyle(current == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tint))
                 Text("Burst").fontWeight(.semibold)
+                if let i = current {
+                    Text("frame \(i + 1) of \(frames.count)").fontWeight(.medium).foregroundStyle(.tint).monospacedDigit()
+                }
                 Text(detail).foregroundStyle(.secondary).monospacedDigit()
                 Spacer(minLength: 8)
                 Button(action: onClose) {
@@ -1625,8 +2005,10 @@ struct StackGroup<Content: View>: View {
         .padding(.vertical, 8)
         .background {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.primary.opacity(0.05))
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.1), lineWidth: 1))
+                .fill(current == nil ? AnyShapeStyle(Color.primary.opacity(0.05)) : AnyShapeStyle(Color.accentColor.opacity(0.08)))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(current == nil ? Color.primary.opacity(0.1) : Color.accentColor.opacity(0.7),
+                                  lineWidth: current == nil ? 1 : 1.5))
                 .padding(.horizontal, -8)
         }
         .accessibilityElement(children: .contain)
@@ -1793,28 +2175,44 @@ final class ImageCanvas: NSView {
 
     /// The camera's focus point, drawn as a frame on the photo: the AF area's size if recorded, else a small square.
     var focus: FocusArea? { didSet { needsLayout = true } }
-    private lazy var marker: CALayer = {
-        let m = CALayer()
-        m.borderColor = NSColor.white.cgColor
-        m.borderWidth = 2
-        m.shadowColor = NSColor.black.cgColor
-        m.shadowOpacity = 0.8
-        m.shadowRadius = 2
-        m.shadowOffset = .zero
-        layer?.addSublayer(m)
-        return m
+    /// Screen points per canvas point (the scroll view's magnification). The frame is drawn in screen points, so it
+    /// keeps the same weight whatever the zoom: drawn in the photo's own units it was a 2 pt line shrunk to a fraction
+    /// of a pixel in the fitted view of a 6240-pixel photo, nearly invisible on a large non-Retina display.
+    var magnification: CGFloat = 1 { didSet { if magnification != oldValue { needsLayout = true } } }
+    /// White frame between two dark hairlines, so it stands out on light and dark parts of a photo alike.
+    private lazy var markers: (outer: CALayer, white: CALayer, inner: CALayer) = {
+        func ring(_ color: NSColor) -> CALayer {
+            let l = CALayer()
+            l.borderColor = color.cgColor
+            l.actions = ["bounds": NSNull(), "position": NSNull(), "borderWidth": NSNull()]
+            layer?.addSublayer(l)
+            return l
+        }
+        return (ring(NSColor.black.withAlphaComponent(0.55)), ring(.white), ring(NSColor.black.withAlphaComponent(0.55)))
     }()
 
     override func layout() {
         super.layout()
         CATransaction.begin(); CATransaction.setDisableActions(true)
+        let rings = [markers.outer, markers.white, markers.inner]
         if let f = focus, bounds.width > 0 {
+            let m = max(magnification, 0.01)
             let side = max(bounds.width, bounds.height) * 0.035
-            let w = f.size.map { $0.width * bounds.width } ?? side, h = f.size.map { $0.height * bounds.height } ?? side
-            marker.frame = CGRect(x: f.center.x * bounds.width - w / 2, y: f.center.y * bounds.height - h / 2, width: w, height: h)
-            marker.isHidden = false
+            // At least 26 screen points across, so a small AF point is still seen in the fitted view.
+            let minSide = 26 / m
+            let w = max(minSide, f.size.map { $0.width * bounds.width } ?? side)
+            let h = max(minSide, f.size.map { $0.height * bounds.height } ?? side)
+            // Whole screen points, so each line falls on whole pixels on a 1x display too.
+            func snap(_ v: CGFloat) -> CGFloat { (v * m).rounded() / m }
+            let frame = CGRect(x: snap(f.center.x * bounds.width - w / 2), y: snap(f.center.y * bounds.height - h / 2),
+                               width: snap(w), height: snap(h))
+            let dark: CGFloat = 1 / m, white: CGFloat = 2 / m
+            markers.outer.frame = frame.insetBy(dx: -dark, dy: -dark); markers.outer.borderWidth = dark
+            markers.white.frame = frame; markers.white.borderWidth = white
+            markers.inner.frame = frame.insetBy(dx: white, dy: white); markers.inner.borderWidth = dark
+            rings.forEach { $0.isHidden = false }
         } else {
-            marker.isHidden = true
+            rings.forEach { $0.isHidden = true }
         }
         CATransaction.commit()
     }
@@ -1878,6 +2276,11 @@ struct ZoomView: NSViewRepresentable {
         @objc func frameChanged(_ n: Notification) {
             guard let sv = n.object as? NSScrollView, actual == false, let doc = sv.documentView else { return }
             sv.magnify(toFit: doc.frame)
+            (doc as? ImageCanvas)?.magnification = sv.magnification
+        }
+        @objc func magnified(_ n: Notification) {
+            guard let sv = n.object as? NSScrollView else { return }
+            (sv.documentView as? ImageCanvas)?.magnification = sv.magnification
         }
     }
 
@@ -1900,6 +2303,8 @@ struct ZoomView: NSViewRepresentable {
                                                name: NSView.boundsDidChangeNotification, object: sv.contentView)
         NotificationCenter.default.addObserver(context.coordinator, selector: #selector(Coordinator.frameChanged(_:)),
                                                name: NSView.frameDidChangeNotification, object: sv)
+        NotificationCenter.default.addObserver(context.coordinator, selector: #selector(Coordinator.magnified(_:)),
+                                               name: NSScrollView.didEndLiveMagnifyNotification, object: sv)
         return sv
     }
 
@@ -1935,6 +2340,7 @@ struct ZoomView: NSViewRepresentable {
                 sv.magnify(toFit: canvas.frame)
             }
         }
+        canvas.magnification = sv.magnification
     }
 }
 
@@ -1958,6 +2364,9 @@ struct LoupePane: View {
                     if let m = model.marks[p.id] { MarkLabel(mark: m).scaleEffect(1.2, anchor: .topLeading).padding(14) }
                 }
                 .overlay(alignment: .topTrailing) { modeLabel(p).padding(12) }
+                if let frames = model.burstFrames(of: p.id) {
+                    BurstStrip(frames: frames, current: p.id)
+                }
                 HStack(spacing: 10) {
                     Text(p.stem).font(.system(size: 12, design: .monospaced))
                     HalvesBadges(photo: p, mark: model.marks[p.id])
@@ -1971,6 +2380,11 @@ struct LoupePane: View {
                             .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                     Spacer()
+                    SortProgress(width: 70).font(.caption)
+                    if let pos = model.position {
+                        Text("\(pos.index.formatted()) of \(pos.total.formatted())").font(.caption).monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
                     Text(p.date.formatted(date: .abbreviated, time: .standard)).font(.caption).foregroundStyle(.secondary)
                 }
                 .padding(.horizontal, 12).padding(.vertical, 8)
@@ -2027,6 +2441,84 @@ struct LoupePane: View {
                 model.status = "\(r.lastPathComponent) couldn't be developed by macOS."
             }
         }
+    }
+}
+
+/// The loupe's strip for a burst: every frame of it side by side under the photo, the one shown outlined, with its
+/// mark, so frames can be compared at a glance and stepped through with ← → (or clicked), while the photo above
+/// stays at the same zoom and spot. It also says plainly that you're inside a burst, and where.
+struct BurstStrip: View {
+    @EnvironmentObject var model: CullModel
+    let frames: [String]
+    let current: String
+
+    var body: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Label("Burst", systemImage: "square.stack.3d.down.right.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                Text("frame \((frames.firstIndex(of: current) ?? 0) + 1) of \(frames.count)")
+                    .font(.system(size: 11)).monospacedDigit().foregroundStyle(.secondary)
+                Text("← → compare").font(.system(size: 10)).foregroundStyle(.tertiary)
+            }
+            .frame(width: 104, alignment: .leading)
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(frames, id: \.self) { id in
+                            if let p = model.photo(id) { thumb(p).id(id) }
+                        }
+                    }
+                    .padding(.vertical, 8).padding(.horizontal, 2)
+                }
+                .onAppear { proxy.scrollTo(current, anchor: .center) }
+                .onChange(of: current) { _, c in withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(c, anchor: .center) } }
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 84)
+        .foregroundStyle(.white.opacity(0.9))
+        .background(Color(white: 0.07))
+        .overlay(alignment: .top) { Rectangle().fill(.white.opacity(0.08)).frame(height: 1) }
+    }
+
+    private func thumb(_ p: Photo) -> some View {
+        let selected = p.id == current
+        let mark = model.marks[p.id]
+        return PreviewImage(url: p.previewURL, maxPixels: 256)
+            .frame(width: 90, height: 60)
+            .background(Color.black)
+            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .opacity(mark?.removes == true ? 0.45 : 1)
+            .overlay(alignment: .topLeading) {
+                if let mark { markDot(mark).padding(3) }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if model.hints[p.id] == .sharpest {
+                    Image(systemName: "scope").font(.system(size: 9, weight: .bold)).foregroundStyle(.green).padding(3)
+                        .help("The sharpest frame of the burst")
+                }
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .strokeBorder(selected ? Color.accentColor : .white.opacity(0.15), lineWidth: selected ? 2.5 : 1)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { model.selection = p.id }
+            .help(p.stem + (mark.map { " · " + $0.label } ?? ""))
+    }
+
+    private func markDot(_ m: Mark) -> some View {
+        let (icon, color): (String, Color) = {
+            switch m {
+            case .pick: return ("star.fill", .yellow)
+            case .reject: return ("trash.fill", .red)
+            case .jpegOnly: return ("photo.fill", .orange)
+            case .rawOnly: return ("camera.aperture", .orange)
+            }
+        }()
+        return Image(systemName: icon).font(.system(size: 8, weight: .bold)).foregroundStyle(.white)
+            .frame(width: 16, height: 16).background(Circle().fill(color))
     }
 }
 
@@ -2698,46 +3190,52 @@ struct KeyHelp: View {
 /// in a source list with grey counts, as Mail and Notes count a mailbox's or folder's items.
 enum CountStyle: String { case bar, footer, segments, sidebar }
 
-/// The filter bar over the grid, as the Finder puts its search scope bar over the files it narrows: All, Unmarked,
-/// Picks and To Remove narrow what is shown by mark, they don't switch to another view, so they sit with the
-/// photos, each with its count, rather than in the toolbar where Photos keeps its Years / Months / Days views.
-/// Accessory-bar buttons, the system's own style for a scope bar; the one in effect is the one held down.
-/// On the right, how the grid is laid out: by day, and bursts stacked.
+/// The bar over the grid. On the left, which photos are shown: one segmented control, since All, Unmarked, Picks
+/// and To Remove are one choice out of four, each segment with its count (a row of separate buttons next to the
+/// Days and Stacks switches read as more of the same kind). In the middle, how far the new photos are sorted. On the
+/// right, how the grid is laid out, in one View menu, as the Finder's View Options and Photos' View menu: those are
+/// set once, not switched while sorting, so they don't need a button each.
 struct FilterBar: View {
     @EnvironmentObject var model: CullModel
-    /// The space between two buttons of the bar. "Show" is set off from the first button by the same visible gap
-    /// as two buttons' labels are from each other (the button's own inset plus this), so it reads as part of the row.
-    private let spacing: CGFloat = 4
-    private let buttonInset: CGFloat = 7
 
     var body: some View {
-        HStack(spacing: spacing) {
-            Text("Show").foregroundStyle(.secondary).padding(.trailing, buttonInset)
-            ForEach(Array(Filter.allCases.enumerated()), id: \.element) { i, f in
-                Toggle(isOn: Binding(get: { model.filter == f }, set: { if $0 { model.filter = f } })) {
-                    BarLabel(f.short, count: model.count(f))
-                }
-                .help("Show \(f.phrase(model.count(f))) (⌘\(i + 1))")
-            }
+        HStack(spacing: 12) {
+            FilterSegments(
+                selection: $model.filter,
+                titles: Filter.allCases.map { f in "\(f.short)  \(model.count(f).formatted())" },
+                tips: Filter.allCases.enumerated().map { i, f in "Show \(f.phrase(model.count(f))) (⌘\(i + 1))" })
+            .fixedSize()
+            .accessibilityLabel("Show")
             Spacer(minLength: 12)
-            Toggle(isOn: Binding(get: { model.groupByDay }, set: { v in withAnimation(Motion.stack) { model.groupByDay = v } })) {
-                BarLabel("Days", symbol: "calendar")
-            }
-            .help("Group the photos by the day they were taken")
-            Toggle(isOn: Binding(get: { model.stackBursts }, set: { v in withAnimation(Motion.stack) { model.stackBursts = v } })) {
-                BarLabel("Stacks", symbol: "square.stack.3d.down.right")
-            }
-            .help(model.filter == .all || model.filter == .unmarked
-                  ? "Show each burst as one stack (S opens the selected one)"
-                  : "Show each burst as one stack (in All and Unmarked; Picks and To Remove list every photo)")
+            SortProgress().font(.system(size: 12)).fixedSize()
+            Spacer(minLength: 12)
+            viewMenu
         }
-        .toggleStyle(.button)
-        .buttonStyle(.accessoryBar)
         .font(.system(size: 12))
         .lineLimit(1)
         .padding(.horizontal, 10).padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
         .overlay(alignment: .bottom) { Divider() }
+    }
+
+    private var viewMenu: some View {
+        Menu {
+            Toggle("Group by Day", isOn: Binding(get: { model.groupByDay }, set: { v in withAnimation(Motion.stack) { model.groupByDay = v } }))
+            Toggle("Stack Bursts", isOn: Binding(get: { model.stackBursts }, set: { v in withAnimation(Motion.stack) { model.stackBursts = v } }))
+            Divider()
+            Picker("New Photos", selection: $model.newStyle) {
+                ForEach(NewStyle.allCases) { s in Text(s.title).tag(s) }
+            }
+            .pickerStyle(.inline)
+            Toggle("Show Sorted Earlier", isOn: Binding(get: { model.showSorted }, set: { v in withAnimation(Motion.stack) { model.showSorted = v } }))
+                .disabled(model.newStyle != .sections)
+        } label: {
+            BarLabel("View", symbol: "rectangle.grid.2x2")
+        }
+        .menuStyle(.button)
+        .buttonStyle(.accessoryBar)
+        .fixedSize()
+        .help("Group by day, stack bursts, and how new photos are set apart")
     }
 }
 
@@ -2930,10 +3428,20 @@ struct ContentView: View {
             }
             TrailingSpacer()
             // .automatic, not .primaryAction: on macOS the primary action sits at the leading edge, right after the title.
+            // The one action that applies the marks, so it says what it does and how many, in words, rather than an
+            // icon only: red once something is marked for removal, as a destructive default action is.
             ToolbarItem(id: "trash", placement: .automatic) {
-                Button { model.prepareTrash() } label: { Label("Move to Trash", systemImage: "trash") }
-                    .disabled(model.count(.removing) == 0)
-                    .help("Move the \(model.count(.removing)) photos marked for removal to the Trash (⌘⌫)")
+                let n = model.count(.removing)
+                Button { model.prepareTrash() } label: {
+                    Label(n == 0 ? "Move to Trash" : "Move \(n.formatted()) to Trash", systemImage: "trash")
+                        .labelStyle(.titleAndIcon)
+                        .monospacedDigit()
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(n == 0 ? .secondary : .red)
+                .disabled(n == 0)
+                .help(n == 0 ? "Mark photos with X, J or R, then move them to the Trash here (⌘⌫)"
+                             : "Move the \(n) photo\(n == 1 ? "" : "s") marked for removal to the Trash (⌘⌫)")
             }
             ToolbarItem(id: "details", placement: .automatic) {
                 Button { model.showInfo.toggle() } label: { Label("Details", systemImage: "info.circle") }
@@ -3101,6 +3609,11 @@ struct FujiCullApp: App {
                 Divider()
                 Toggle("Group by Day", isOn: Binding(get: { model.groupByDay }, set: { model.groupByDay = $0 }))
                 Toggle("Stack Bursts", isOn: Binding(get: { model.stackBursts }, set: { model.stackBursts = $0 }))
+                Picker("New Photos", selection: Binding(get: { model.newStyle }, set: { model.newStyle = $0 })) {
+                    ForEach(NewStyle.allCases) { s in Text(s.title).tag(s) }
+                }
+                Toggle("Show Sorted Earlier", isOn: Binding(get: { model.showSorted }, set: { model.showSorted = $0 }))
+                    .disabled(model.newStyle != .sections)
                 Button("Expand All Stacks") { withAnimation(Motion.stack) { model.openAllStacks(true) } }
                     .keyboardShortcut(.rightArrow, modifiers: [.command, .option]).disabled(!model.stackBursts)
                 Button("Collapse All Stacks") { withAnimation(Motion.stack) { model.openAllStacks(false) } }
@@ -3119,6 +3632,9 @@ struct FujiCullApp: App {
                 Button("Open in Affinity") { model.openInAffinity() }
                 Button("Show Details") { model.showInfo.toggle() }.keyboardShortcut("i")
                 Button("Show in Finder") { model.showInFinder() }.keyboardShortcut("r", modifiers: [.command, .shift])
+                Divider()
+                Button("Mark All as Sorted") { model.markAllSorted() }.disabled(model.folder == nil)
+                Button("Mark All as New") { model.markAllNew() }.disabled(model.folder == nil)
                 Divider()
                 Button("Move Marked to Trash…") { model.prepareTrash() }.keyboardShortcut(.delete, modifiers: .command)
             }
@@ -3206,7 +3722,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     /// Marks are written on a queue of their own: the last change is on disk before the app goes.
-    func applicationWillTerminate(_ notification: Notification) { MarkSaver.shared.flush() }
+    func applicationWillTerminate(_ notification: Notification) { MarkSaver.shared.flush(); ReviewSaver.shared.flush() }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let path = ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT"] {
@@ -3320,6 +3836,10 @@ enum SelfSnapshot {
             window.setFrame(f, display: true)
             if env["FUJI_CULL_SNAPSHOT_INFO"] == "1" { NotificationCenter.default.post(name: details, object: nil) }
             if let st = env["FUJI_CULL_SNAPSHOT_STACK"] { NotificationCenter.default.post(name: stacks, object: st) }
+            // FUJI_CULL_SNAPSHOT_NEW=sections|divider (demo only): that style, a third of the new photos looked at.
+            // FUJI_CULL_SNAPSHOT_LOUPE=burst (demo only): the loupe on a frame of a burst, with its strip.
+            if let ns = env["FUJI_CULL_SNAPSHOT_NEW"] { CullModel.current?.snapshotNew(ns) }
+            if env["FUJI_CULL_SNAPSHOT_LOUPE"] == "burst" { CullModel.current?.snapshotLoupeBurst() }
             var report = "window: \(Int(window.frame.width))x\(Int(window.frame.height)) title: \(window.title) subtitle: \(window.subtitle)\n"
             let original = window.toolbar?.displayMode
             if let tb = window.toolbar {
