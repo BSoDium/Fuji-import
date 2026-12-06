@@ -2113,12 +2113,13 @@ struct ContentView: View {
                 // In the default style the filters are the bar over the grid; the sidebar is the control in that one.
                 if countStyle == .footer || countStyle == .segments { filterControl }
             }
-            ToolbarItem(id: "trash", placement: .primaryAction) {
+            // .automatic, not .primaryAction: on macOS the primary action sits at the leading edge, right after the title.
+            ToolbarItem(id: "trash", placement: .automatic) {
                 Button { model.prepareTrash() } label: { Label("Move to Trash", systemImage: "trash") }
                     .disabled(model.count(.removing) == 0)
                     .help("Move the \(model.count(.removing)) photos marked for removal to the Trash (⌘⌫)")
             }
-            ToolbarItem(id: "details", placement: .primaryAction) {
+            ToolbarItem(id: "details", placement: .automatic) {
                 Button { model.showInfo.toggle() } label: { Label("Details", systemImage: "info.circle") }
                     .help("Shooting details and file state (I)")
             }
@@ -2486,8 +2487,11 @@ enum SelfSnapshot {
         return (try? png.write(to: URL(fileURLWithPath: path))) != nil
     }
 
+    /// Whether this run draws its snapshot in-process: then views avoid what cacheDisplay can't draw (Liquid Glass).
+    nonisolated static let drawsItself: Bool = ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT"] != nil && screenLocked
+
     /// Whether the login window is over the screen (the Mac is locked): then only self-drawing gives a picture.
-    private static var screenLocked: Bool {
+    nonisolated private static var screenLocked: Bool {
         guard let d = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
         return (d["CGSSessionScreenIsLocked"] as? Bool) == true || ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT_SELFDRAW"] == "1"
     }
