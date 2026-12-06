@@ -7,7 +7,7 @@ Runs on macOS and Linux with no setup: /usr/bin/python3 tests/test_importer.py
 Nextcloud is played by a stand-in for the upload-status tool: each file's upload state is whatever the test sets,
 and a file that is not there is "missing", as with the real tool.
 """
-import contextlib, hashlib, warnings, importlib, io, json, os, shutil, sys, tempfile, time, unittest
+import contextlib, hashlib, unittest.mock, warnings, importlib, io, json, os, shutil, sys, tempfile, time, unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -998,6 +998,94 @@ class SafeMeansConfirmed(Importer):
         self.run_app()                                  # the 5-minute run, card still inserted
         self.assertEqual(self.state(), "safe")
         self.assertIn("is safe to format", self.log())
+
+class Eject(Importer):
+    """A safe card is ejected; when it can't be, the headline says so and Fuji Import tries again later."""
+
+    def setUp(self):
+        super().setUp()
+        self.notes = []
+        self.f.notify = lambda headline, detail="", kind="start", card=None: self.notes.append((headline, detail))
+        self.f.EJECT_WAIT = 0
+        self.mount = self.card("EJ").parent.parent
+        self.rec = {"id": "card-1", "mount": str(self.mount), "photos": 1, "last": "DSCF0001.JPG",
+                    "last_shot": T0, "size": 32e9}
+        self.f.card_info = lambda mount, cfg: {"id": "card-1"}
+        self.f.card_name = lambda rec: "32 GB card"
+        self.runs = []
+        os.environ["FUJI_IMPORT_LOCKED"] = "0"
+        self.addCleanup(os.environ.pop, "FUJI_IMPORT_LOCKED", None)
+
+    def diskutil(self, *answers):
+        """diskutil eject answers these (returncode, stderr) in turn; other commands run for real."""
+        real, queue = self.f.subprocess.run, list(answers)
+
+        def run(cmd, *a, **k):
+            if cmd[:2] == ["diskutil", "eject"]:
+                self.runs.append(cmd)
+                code, err = queue.pop(0) if queue else (0, "")
+                return self.f.subprocess.CompletedProcess(cmd, code, "", err)
+            return real(cmd, *a, **k)
+        patch = unittest.mock.patch.object(self.f.subprocess, "run", run)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_holder_in_words(self):
+        h = self.f.eject_holder
+        self.assertEqual(h("Unmount was dissented by PID 412 (/System/Library/CoreServices/loginwindow.app/"
+                           "Contents/MacOS/loginwindow)"), "macOS refused to release it")
+        self.assertEqual(h("dissented by PID 88 (/System/Library/Frameworks/CoreServices.framework/mds_stores)"),
+                         "Spotlight is using it")
+        self.assertEqual(h("dissented by PID 9 (/Applications/Lightroom.app/Contents/MacOS/Lightroom)"),
+                         "Lightroom is using it")
+        self.assertIsNone(h("Volume EJ on disk4s1 failed to unmount"))
+
+    def test_ejected_says_take_it_out(self):
+        self.diskutil((0, ""))
+        self.f.announce_safe(self.rec, self.f.eject(self.rec, {}))
+        self.assertEqual(self.notes[-1][0], "✅ Your 32 GB card is safe to format")
+        self.assertIn("ejected: you can take it out", self.notes[-1][1])
+        self.assertFalse(self.rec["eject_pending"])
+
+    def test_held_card_retried_then_named_in_headline(self):
+        msg = "Unmount was dissented by PID 412 (/System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow)"
+        self.diskutil(*[(1, msg)] * self.f.EJECT_TRIES)
+        self.f.announce_safe(self.rec, self.f.eject(self.rec, {}))
+        self.assertEqual(len(self.runs), self.f.EJECT_TRIES)
+        headline, detail = self.notes[-1]
+        self.assertIn("still mounted", headline)
+        self.assertIn("macOS refused to release it", detail)
+        self.assertIn("Eject it in the Finder", detail)
+        self.assertTrue(self.rec["eject_pending"])
+
+    def test_second_try_succeeds(self):
+        self.diskutil((1, "dissented by PID 88 (/x/mds_stores)"), (0, ""))
+        self.assertIs(self.f.eject(self.rec, {}), True)
+        self.assertEqual(len(self.runs), 2)
+
+    def test_locked_screen_waits_for_unlock(self):
+        self.diskutil()
+        os.environ["FUJI_IMPORT_LOCKED"] = "1"
+        self.f.announce_safe(self.rec, self.f.eject(self.rec, {}))
+        self.assertEqual(self.runs, [])                     # not even tried: macOS would refuse
+        self.assertIn("still mounted", self.notes[-1][0])
+        self.assertIn("unlock", self.notes[-1][1])
+        self.assertTrue(self.rec["eject_pending"])
+        os.environ["FUJI_IMPORT_LOCKED"] = "0"              # unlocked: the next check ejects it and says so
+        self.f.retry_eject(self.rec, {})
+        self.assertEqual(len(self.runs), 1)
+        self.assertFalse(self.rec["eject_pending"])
+        self.assertIn("you can take it out", self.notes[-1][1])
+        self.assertNotIn("still mounted", self.notes[-1][0])
+
+    def test_card_gone_says_nothing_about_ejecting(self):
+        self.diskutil()
+        shutil.rmtree(self.mount)
+        self.f.announce_safe(self.rec, self.f.eject(self.rec, {}))
+        self.assertEqual(self.notes[-1][0], "✅ Your 32 GB card is safe to format")
+        self.assertNotIn("eject", self.notes[-1][1].lower())
+        self.assertEqual(self.runs, [])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
