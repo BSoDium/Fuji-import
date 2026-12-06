@@ -282,6 +282,19 @@ test("only what was confirmed is moved") {
     check(!exists(d.appendingPathComponent("B.JPG")) && !exists(d.appendingPathComponent("B.RAF")), "B moved")
 }
 
+test("a confirmed photo that is no longer marked or present is reported, not silently skipped") {
+    let d = tempDir()
+    touch(d, "A.JPG"); touch(d, "A.RAF"); touch(d, "B.JPG"); touch(d, "B.RAF")
+    let s = try session(d)
+    s.setMark(.reject, for: "a"); s.setMark(.reject, for: "b")
+    let confirmed = s.plan()
+    s.setMark(nil, for: "a")                              // unmarked while the dialog was open
+    let p = s.plan().limited(to: confirmed)
+    check(p.items.map(\.photoID) == ["b"] && p.dropped(from: confirmed) == ["a"], "A dropped: \(p.dropped(from: confirmed))")
+    check(s.plan().limited(to: confirmed).dropped(from: confirmed).count == 1, "stable")
+    check(confirmed.dropped(from: confirmed).isEmpty, "nothing dropped from itself")
+}
+
 test("unreadable or unexpected pending.json blocks everything") {
     for raw in ["{not json", "{\"files\": []}", "[{\"nofiles\": 1}]"] {
         let d = tempDir()
@@ -556,6 +569,11 @@ test("sync summary: text and worst state") {
     check(SyncSummary.worst([.uploaded, .waiting]) == .waiting, "pending over uploaded")
     check(SyncSummary.worst([.uploading, .error("x")]) == .error("x"), "error over pending")
     check(SyncSummary.worst([]) == nil, "none")
+    check(SyncSummary([.uploaded]).symbol == "checkmark.icloud" && SyncSummary([.uploaded]).short == "Uploaded", "up symbol")
+    check(SyncSummary([.uploaded, .waiting]).symbol == "icloud.and.arrow.up"
+          && SyncSummary([.uploaded, .waiting]).short == "Uploading 1 of 2", "pending symbol")
+    check(SyncSummary([.error("quota")]).symbol == "exclamationmark.icloud", "error symbol")
+    check(SyncSummary([.local]).symbol == "icloud.slash" && SyncSummary([]).symbol == nil, "local, none")
 }
 
 test("shooting details are written as photographers read them") {

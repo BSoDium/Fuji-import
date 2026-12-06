@@ -191,6 +191,13 @@ extension Plan {
         }
         return out
     }
+
+    /// The confirmed photos that are neither moved nor held back by `self` (the plan made at the moment of moving):
+    /// their mark was cleared, or their files left the folder, between the dialog and the move.
+    func dropped(from confirmed: Plan) -> [String] {
+        let here = Set(items.map(\.photoID) + blocked.map(\.photoID))
+        return confirmed.items.map(\.photoID).filter { !here.contains($0) }
+    }
 }
 
 struct Trashed: Equatable {
@@ -632,6 +639,32 @@ struct SyncSummary: Equatable {
         if errors > 0 { return "Nextcloud: \(errors) upload error\(errors == 1 ? "" : "s")" }
         if pending > 0 { return "Nextcloud: uploading \(pending) of \(total)" }
         return "Nextcloud: all uploaded"
+    }
+
+    /// The state as the Finder and iCloud Drive show it: an SF Symbol, a few words for under the folder's name,
+    /// and the whole sentence for its tooltip.
+    var symbol: String? {
+        if total == 0 { return nil }
+        if local == total { return "icloud.slash" }
+        if errors > 0 { return "exclamationmark.icloud" }
+        if pending > 0 { return "icloud.and.arrow.up" }
+        return "checkmark.icloud"
+    }
+
+    var short: String {
+        if total == 0 { return "No photos" }
+        if local == total { return "Not in Nextcloud" }
+        if errors > 0 { return "\(errors) upload error\(errors == 1 ? "" : "s")" }
+        if pending > 0 { return "Uploading \(pending) of \(total)" }
+        return "Uploaded"
+    }
+
+    var detail: String {
+        if total == 0 { return "No photos in this folder" }
+        if local == total { return "This folder isn't in Nextcloud: nothing here is uploaded" }
+        if errors > 0 { return "Nextcloud couldn't upload \(errors) file\(errors == 1 ? "" : "s")" + (firstError.map { ": \($0)" } ?? "") }
+        if pending > 0 { return "Nextcloud is still uploading \(pending) of \(total) files. They can't go to the Trash until it has them." }
+        return "Nextcloud has all \(total) files"
     }
 
     /// The photo's worst state: an error, then a pending upload, else its files' common state.

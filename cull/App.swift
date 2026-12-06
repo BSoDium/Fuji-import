@@ -425,8 +425,11 @@ final class CullModel: ObservableObject {
         prepareTrash()
     }
 
-    func confirmTrash() {
-        guard let s = session, let confirmed = pendingPlan else { return }
+    /// `confirmed` is the plan the dialog showed, handed over by its button: never read back from `pendingPlan`,
+    /// which closing the dialog clears (SwiftUI may clear it before the button's action runs, and then nothing
+    /// was moved: the bug seen on 2026-12-05).
+    func confirmTrash(_ confirmed: Plan) {
+        guard let s = session else { return }
         pendingPlan = nil
         // Re-check the folder and the uploads at the moment of moving. If that fails, move nothing.
         do { try s.reload() } catch {
@@ -435,6 +438,7 @@ final class CullModel: ObservableObject {
             return
         }
         let plan = s.plan(cloud: { CullModel.cloudState($0) }).limited(to: confirmed)
+        let dropped = plan.dropped(from: confirmed).filter { id in !s.clearedAsChanged.contains { $0.lowercased() == id } }
         let r = s.apply(plan, trasher: trasher)
         var msg = "Moved \(r.moved.count) file\(r.moved.count == 1 ? "" : "s") to the Trash (⌘Z puts them back until you quit)."
         do { try TrashLog.standard.append(r.moved) } catch {
@@ -446,6 +450,9 @@ final class CullModel: ObservableObject {
         if !plan.blocked.isEmpty {
             let n = plan.blocked.count
             msg += " \(n) left marked (\(plan.blocked[0].reason)\(n > 1 ? ", …" : ""))."
+        }
+        if !dropped.isEmpty {
+            msg += " \(dropped.count) not moved: no longer marked, or no longer in the folder."
         }
         if !s.clearedAsChanged.isEmpty {
             let n = s.clearedAsChanged.count
@@ -561,10 +568,13 @@ struct GlassChip: View {
     struct Stain {
         let glass: Double
         let fill: Double
-        static let standard = Stain(glass: 0.5, fill: 0.22)
-        /// Yellow and orange are light, low-contrast hues: over foliage the standard stain turns them olive and
-        /// khaki, so they get a little more colour to stay recognisably yellow and orange.
-        static let warm = Stain(glass: 0.58, fill: 0.28)
+        static let standard = Stain(glass: 0.4, fill: 0.16)
+        /// Orange is a light, low-contrast hue: over foliage the standard stain turns it khaki, so it gets a little
+        /// more colour to stay recognisably orange.
+        static let warm = Stain(glass: 0.5, fill: 0.22)
+        /// Yellow is the lightest hue of all: stained any deeper, its own pale label stops reading on it (seen on
+        /// real photos), so the glass only takes a hint of it and the star and label carry the colour.
+        static let faint = Stain(glass: 0.26, fill: 0.08)
     }
     let text: String
     let symbol: String
@@ -613,7 +623,7 @@ struct MarkLabel: View {
             case .rawOnly: return ("camera.aperture", .orange)
             }
         }()
-        GlassChip(text: mark.label, symbol: icon, tint: color, stain: mark == .pick ? .warm : .standard)
+        GlassChip(text: mark.label, symbol: icon, tint: color, stain: mark == .pick ? .faint : .standard)
     }
 }
 
@@ -700,8 +710,10 @@ struct GridPane: View {
                                  cloud: model.cloud[p.id])
                                 .id(p.id)
                                 .task { model.requestSharpness(p) }
+                                // Select on the first click at once, as the Finder does: a plain single-tap gesture
+                                // next to a double-tap one waits out the double-click interval before it fires.
                                 .onTapGesture(count: 2) { model.selection = p.id; model.loupe = true }
-                                .onTapGesture { model.selection = p.id }
+                                .simultaneousGesture(TapGesture().onEnded { model.selection = p.id })
                         }
                     }
                     .padding(gap)
@@ -1255,6 +1267,167 @@ struct InfoPanel: View {
     }
 }
 
+/// The folder's name with its Nextcloud state under it, as a symbol and a few words, as the Finder and iCloud Drive
+/// show a file's cloud state. On macOS 26 and later this replaces the window's own title in the toolbar (the window
+/// keeps its title for the Window menu and Mission Control); before that, the state is the plain-text subtitle.
+struct TitleWithSyncState: ViewModifier {
+    let folder: URL?
+    let summary: SyncSummary
+    let fallback: String
+
+    func body(content: Content) -> some View {
+        if #available(macOS 26, *), folder != nil {
+            content
+                .navigationTitle(folder?.lastPathComponent ?? "Fuji Cull")
+                .toolbar(removing: .title)
+                .toolbar {
+                    ToolbarItem(placement: .navigation) { title }
+                        .sharedBackgroundVisibility(.hidden)
+                }
+        } else {
+            content
+                .navigationTitle(folder?.lastPathComponent ?? "Fuji Cull")
+                .navigationSubtitle(folder == nil ? "" : fallback)
+        }
+    }
+
+    private var title: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(folder?.lastPathComponent ?? "")
+                .font(.system(size: 15, weight: .semibold))
+                .lineLimit(1).truncationMode(.middle)
+            if let symbol = summary.symbol {
+                HStack(spacing: 4) {
+                    Image(systemName: symbol)
+                        .symbolRenderingMode(.hierarchical)
+                        .foregroundStyle(summary.errors > 0 ? AnyShapeStyle(Color.red) : AnyShapeStyle(.secondary))
+                    Text(summary.short).foregroundStyle(.secondary)
+                }
+                .font(.system(size: 11))
+                .lineLimit(1)
+            }
+        }
+        .fixedSize()
+        .padding(.horizontal, 4)
+        .help(summary.detail)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// The confirmation before anything goes to the Trash: which photos, as thumbnails with what goes from each, the
+/// totals, and what stays and why. Cancel is the safe default (Escape); moving takes a click or ⌘⌫ again.
+struct TrashSheet: View {
+    @EnvironmentObject var model: CullModel
+    @Environment(\.dismiss) private var dismiss
+    let plan: Plan
+
+    private func count(_ m: Mark) -> Int { plan.items.filter { $0.mark == m }.count }
+    private var bytes: Int64 {
+        plan.items.reduce(0) { sum, item in
+            let p = model.photos.first { $0.id == item.photoID }
+            return sum + item.files.reduce(0) { s, url in
+                s + (Int64(p?.stamps[url.lastPathComponent]?.split(separator: ":").first ?? "") ?? 0)
+            }
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "trash")
+                    .font(.system(size: 26, weight: .regular))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 36)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Move \(plan.fileCount) file\(plan.fileCount == 1 ? "" : "s") to the Trash?")
+                        .font(.system(size: 15, weight: .semibold))
+                    Text("From \(plan.items.count) photo\(plan.items.count == 1 ? "" : "s") · "
+                         + ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))
+                        .font(.system(size: 12)).foregroundStyle(.secondary).monospacedDigit()
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                row(count(.reject), "photo", "JPEG and RAW", symbol: "trash", tint: .red)
+                row(count(.jpegOnly), "RAW file", "keeping the JPEG", symbol: "camera.aperture", tint: .orange)
+                row(count(.rawOnly), "JPEG", "keeping the RAW", symbol: "photo", tint: .orange)
+            }
+
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 96, maximum: 120), spacing: 8)], spacing: 8) {
+                    ForEach(plan.items.sorted { $0.photoID < $1.photoID }, id: \.photoID) { item in
+                        thumb(item)
+                    }
+                }
+                .padding(8)
+            }
+            .frame(height: plan.items.count > 4 ? 200 : 104)
+            .background(Color.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.white.opacity(0.08)))
+
+            VStack(alignment: .leading, spacing: 6) {
+                if !plan.blocked.isEmpty {
+                    let n = plan.blocked.count
+                    Label("\(n) marked photo\(n == 1 ? " stays" : "s stay") for now: \(plan.blocked[0].reason).",
+                          systemImage: "exclamationmark.icloud")
+                        .foregroundStyle(.orange)
+                }
+                Label("⌘Z puts them back until you quit. After that, Fuji Cull's trash log lists them, and Nextcloud keeps its own trash.",
+                      systemImage: "arrow.uturn.backward")
+                    .foregroundStyle(.secondary)
+            }
+            .font(.system(size: 11))
+            .fixedSize(horizontal: false, vertical: true)
+
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Move to Trash", role: .destructive) {
+                    let p = plan          // the plan shown here, handed over before the sheet closes
+                    dismiss()
+                    model.confirmTrash(p)
+                }
+                .keyboardShortcut(.delete, modifiers: .command)
+            }
+            .controlSize(.large)
+        }
+        .padding(20)
+        .frame(width: 460)
+    }
+
+    @ViewBuilder private func row(_ n: Int, _ noun: String, _ what: String, symbol: String, tint: Color) -> some View {
+        if n > 0 {
+            Label {
+                Text("\(n) \(noun)\(n == 1 ? "" : "s")").fontWeight(.medium) + Text("  \(what)").foregroundStyle(.secondary)
+            } icon: {
+                Image(systemName: symbol).foregroundStyle(tint).frame(width: 18)
+            }
+            .font(.system(size: 12))
+        }
+    }
+
+    private func thumb(_ item: PlanItem) -> some View {
+        let p = model.photos.first { $0.id == item.photoID }
+        return VStack(spacing: 4) {
+            ZStack {
+                Color.black.opacity(0.3)
+                PreviewImage(url: p?.previewURL, maxPixels: 240)
+                    .opacity(item.mark == .reject ? 0.45 : 1)
+            }
+            .aspectRatio(3 / 2, contentMode: .fit)
+            .clipShape(RoundedRectangle(cornerRadius: 4))
+            .overlay(alignment: .bottomTrailing) {
+                if let p { HalvesBadges(photo: p, mark: item.mark).padding(3) }
+            }
+            Text(p?.stem ?? item.photoID)
+                .font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
+                .lineLimit(1).truncationMode(.middle)
+        }
+        .help(item.files.map(\.lastPathComponent).sorted().joined(separator: ", "))
+    }
+}
+
 struct KeyHelp: View {
     var loupe = false
     var compact = false   // marks only, for when the details panel leaves too little width
@@ -1288,8 +1461,9 @@ enum CountStyle: String { case footer, segments, sidebar }
 /// in the primary colour and the others secondary. Numbers use tabular digits so they don't jiggle as they change.
 struct FilterCounts: View {
     @EnvironmentObject var model: CullModel
+    var onlyShown = false     // just the filter being shown, when the window is too narrow for all four
     var body: some View {
-        Filter.allCases.enumerated().reduce(Text("")) { text, e in
+        (onlyShown ? [model.filter] : Filter.allCases).enumerated().reduce(Text("")) { text, e in
             let (i, f) = e
             let part = Text(f.phrase(model.count(f)))
                 .foregroundStyle(model.filter == f ? Color.white.opacity(0.92) : Color.white.opacity(0.5))
@@ -1398,24 +1572,23 @@ struct ContentView: View {
             } else {
                 GridPane()
             }
-            HStack(spacing: 12) {
-                if countStyle == .footer { FilterCounts().fixedSize() }
-                Text(model.status).lineLimit(1).truncationMode(.tail).font(.system(size: 11))
-                    .foregroundStyle(.white.opacity(0.8))
-                Spacer(minLength: 12)
-                ViewThatFits(in: .horizontal) {   // never squeezed: a long status truncates, then the help shortens
-                    KeyHelp(loupe: model.loupe).fixedSize()
-                    KeyHelp(loupe: model.loupe, compact: true).fixedSize()
-                }
+            // The footer never grows past the window (with the details panel open the grid scrolls, the footer
+            // doesn't): the first of these that fits is shown, giving up the key help, then the short key help, then
+            // the other filters' counts. The status line always truncates rather than pushing anything out.
+            ViewThatFits(in: .horizontal) {
+                footer(counts: true, keys: .full)
+                footer(counts: true, keys: .compact)
+                footer(counts: true, keys: nil)
+                footer(counts: false, keys: nil)
             }
             .padding(.horizontal, 12).padding(.vertical, 7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .clipped()
             .background(Color(white: 0.08))
         }
         .background(Color(white: 0.1))
         .frame(minWidth: 360)   // the grid column's own minimum; with the details panel open it scrolls rather than reflows
         .preferredColorScheme(.dark)
-        .navigationTitle(model.folder?.lastPathComponent ?? "Fuji Cull")
-        .navigationSubtitle(model.folder == nil ? "" : subtitle)
         .inspector(isPresented: $model.showInfo) {
             InfoPanel().inspectorColumnWidth(min: 240, ideal: 290, max: 380)
         }
@@ -1449,15 +1622,33 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: SelfSnapshot.trashDialog)) { _ in
             model.snapshotTrashDialog()
         }
+        .onReceive(NotificationCenter.default.publisher(for: SelfSnapshot.details)) { _ in
+            model.showInfo = true
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             model.reload()
         }
-        .alert("Move \(model.pendingPlan?.fileCount ?? 0) files to the Trash?",
-               isPresented: Binding(get: { model.pendingPlan != nil }, set: { if !$0 { model.pendingPlan = nil } })) {
-            Button("Move to Trash", role: .destructive) { model.confirmTrash() }
-            Button("Cancel", role: .cancel) { model.pendingPlan = nil }
-        } message: {
-            Text(trashSummary(model.pendingPlan))
+        .sheet(isPresented: Binding(get: { model.pendingPlan != nil }, set: { if !$0 { model.pendingPlan = nil } })) {
+            if let plan = model.pendingPlan { TrashSheet(plan: plan) }
+        }
+        .modifier(TitleWithSyncState(folder: model.folder, summary: model.syncSummary, fallback: subtitle))
+    }
+
+    private enum KeyHelpSize { case full, compact }
+
+    /// One layout of the footer. The status asks for little width when the layouts are compared (its ideal width is
+    /// small), so a long message truncates instead of costing the key help; once a layout is chosen it takes the rest.
+    private func footer(counts: Bool, keys: KeyHelpSize?) -> some View {
+        HStack(spacing: 12) {
+            if countStyle == .footer {
+                if counts { FilterCounts().fixedSize() } else { FilterCounts(onlyShown: true).fixedSize() }
+            }
+            Text(model.status).lineLimit(1).truncationMode(.tail).font(.system(size: 11))
+                .foregroundStyle(.white.opacity(0.8))
+                .frame(minWidth: 0, idealWidth: keys == nil ? 0 : 60, maxWidth: .infinity, alignment: .leading)
+            if let keys {
+                KeyHelp(loupe: model.loupe, compact: keys == .compact).fixedSize()
+            }
         }
     }
 
@@ -1498,23 +1689,6 @@ struct ContentView: View {
         case .picks: return "Press P on a photo to pick it."
         case .removing: return "Press X, J or R on a photo to mark what to remove."
         }
-    }
-
-    private func trashSummary(_ plan: Plan?) -> String {
-        guard let plan else { return "" }
-        let c = { (m: Mark) in plan.items.filter { $0.mark == m }.count }
-        var parts: [String] = []
-        if c(.reject) > 0 { parts.append("\(c(.reject)) photo\(c(.reject) == 1 ? "" : "s") deleted (JPEG and RAW)") }
-        if c(.jpegOnly) > 0 { parts.append("\(c(.jpegOnly)) RAW file\(c(.jpegOnly) == 1 ? "" : "s") (keeping the JPEG)") }
-        if c(.rawOnly) > 0 { parts.append("\(c(.rawOnly)) JPEG\(c(.rawOnly) == 1 ? "" : "s") (keeping the RAW)") }
-        var s = parts.joined(separator: ", ") + ":\n\n" + plan.fileList()
-        s += "\n\n⌘Z puts them back until you quit. After that, drag them back from the Trash (Fuji Cull keeps a list "
-            + "in trash-log.jsonl); Nextcloud also keeps deleted files in its own trash."
-        if !plan.blocked.isEmpty {
-            s += "\n\n\(plan.blocked.count) marked photo\(plan.blocked.count == 1 ? " isn't" : "s aren't") on Nextcloud yet "
-                + "and will be left for now."
-        }
-        return s
     }
 
     private func handle(_ press: KeyPress) -> KeyPress.Result {
@@ -1639,6 +1813,11 @@ enum SelfSnapshot {
                 try? "no window\n".write(toFile: base + ".txt", atomically: true, encoding: .utf8)
                 return
             }
+            // FUJI_CULL_SNAPSHOT_WIDTH=900 sizes the window first; FUJI_CULL_SNAPSHOT_INFO=1 opens the details panel.
+            if let w = Double(env["FUJI_CULL_SNAPSHOT_WIDTH"] ?? "") {
+                var f = window.frame; f.size.width = w; window.setFrame(f, display: true)
+            }
+            if env["FUJI_CULL_SNAPSHOT_INFO"] == "1" { NotificationCenter.default.post(name: details, object: nil) }
             var report = "window: \(Int(window.frame.width))x\(Int(window.frame.height)) title: \(window.title) subtitle: \(window.subtitle)\n"
             let original = window.toolbar?.displayMode
             if let tb = window.toolbar {
@@ -1692,6 +1871,7 @@ enum SelfSnapshot {
     }
 
     static let trashDialog = Notification.Name("FujiCullSnapshotTrashDialog")
+    static let details = Notification.Name("FujiCullSnapshotDetails")
     private static var lastMethod = ""
 
     private static func name(_ m: NSToolbar.DisplayMode) -> String {
