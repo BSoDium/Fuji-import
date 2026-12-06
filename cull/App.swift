@@ -714,7 +714,8 @@ extension View {
     /// through. A status chip may stain the glass with its colour (the HIG's "colored or stained glass", kept for
     /// status), never an opaque fill. Before macOS 26, the thin material that glass replaced, washed with the colour.
     @ViewBuilder func glassChip<S: Shape>(in shape: S, tint: Color? = nil, stain: GlassChip.Stain = .standard) -> some View {
-        if #available(macOS 26, *) {
+        // Self-drawn snapshots (cacheDisplay) can't render Liquid Glass: it comes out as a white sheet. Use the material path there.
+        if #available(macOS 26, *), !SelfSnapshot.drawsItself {
             // Glass's own tint is absorbed by a busy photo underneath (even at 60% the chips stayed the photo's
             // colour), so the stain is also a translucent fill of the colour on the glass, under the label.
             self.background { if let tint { shape.fill(tint.opacity(stain.fill)) } }
