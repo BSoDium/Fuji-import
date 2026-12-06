@@ -3,6 +3,7 @@
 import AppKit
 import CoreImage
 import ImageIO
+import QuartzCore
 import SwiftUI
 
 // MARK: - Previews (JPEG only)
@@ -2522,6 +2523,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+/// For development: FUJI_CULL_SCROLL_BENCH=8 (with FUJI_CULL_SNAPSHOT) scrolls the grid down and back up at
+/// FUJI_CULL_SCROLL_SPEED points a second (a fast fling, 12000 unless asked) for that many seconds, stepping it from
+/// a 120 Hz timer, and reports how late the main thread let the steps run: what a fast scroll feels like as hitches.
+@MainActor
+enum ScrollBench {
+    static func run(window: NSWindow, seconds: Double, speed: Double, done: @escaping (String) -> Void) {
+        func scrollViews(_ v: NSView) -> [NSScrollView] { ((v as? NSScrollView).map { [$0] } ?? []) + v.subviews.flatMap(scrollViews) }
+        guard let content = window.contentView,
+              let sv = scrollViews(content).max(by: { ($0.documentView?.frame.height ?? 0) < ($1.documentView?.frame.height ?? 0) })
+        else { done("bench: no scroll view\n"); return }
+        final class Run: @unchecked Sendable {   // touched only on the main thread, from the timer
+            var gaps: [Double] = []
+            var last = CACurrentMediaTime()
+            var start = CACurrentMediaTime()
+            var direction = 1.0
+            var y = 0.0
+            var done: ((String) -> Void)?
+        }
+        let r = Run()
+        r.y = sv.contentView.bounds.origin.y
+        r.done = done
+        nonisolated(unsafe) let scroll = sv
+        let timer = Timer(timeInterval: 1.0 / 120, repeats: true) { t in
+            MainActor.assumeIsolated {
+                let sv = scroll
+                let now = CACurrentMediaTime()
+                let dt = now - r.last
+                r.gaps.append(dt)
+                r.last = now
+                let maxY = max(0, (sv.documentView?.frame.height ?? 0) - sv.contentView.bounds.height)
+                r.y += r.direction * speed * dt
+                if r.y >= maxY { r.y = maxY; r.direction = -1 } else if r.y <= 0 { r.y = 0; r.direction = 1 }
+                sv.contentView.scroll(to: NSPoint(x: sv.contentView.bounds.origin.x, y: r.y))
+                sv.reflectScrolledClipView(sv.contentView)
+                guard now - r.start >= seconds else { return }
+                t.invalidate()
+                let sorted = r.gaps.dropFirst().sorted()
+                func pct(_ p: Double) -> Double { sorted.isEmpty ? 0 : sorted[min(sorted.count - 1, Int(Double(sorted.count) * p))] * 1000 }
+                let hitches = sorted.filter { $0 > 1.0 / 30 }.count
+                let worst = (sorted.last ?? 0) * 1000
+                r.done?(String(format: "bench: %.1f s, %d steps, step gap p50 %.1f ms p95 %.1f ms p99 %.1f ms worst %.0f ms, %d hitches over 33 ms, document height %.0f pt\n",
+                               now - r.start, sorted.count, pct(0.5), pct(0.95), pct(0.99), worst, hitches, sv.documentView?.frame.height ?? 0))
+                r.done = nil
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+    }
+}
+
 /// For development: `FUJI_CULL_SNAPSHOT=/tmp/shot` makes the app draw its own window, toolbar included, into
 /// /tmp/shot-<mode>.png for each toolbar display mode (what the toolbar's right-click menu offers), and describe the
 /// toolbar in /tmp/shot.txt. An app may always draw its own views, so this needs no Screen Recording or
@@ -2594,6 +2644,13 @@ enum SelfSnapshot {
                 // was moved, and marks are already saved).
                 if env["FUJI_CULL_SNAPSHOT_TRASH"] == "1" { UserDefaults.standard.synchronize(); exit(0) }
                 NSApp.terminate(nil)
+            }
+            if let secs = Double(env["FUJI_CULL_SCROLL_BENCH"] ?? "") {
+                ScrollBench.run(window: window, seconds: secs, speed: Double(env["FUJI_CULL_SCROLL_SPEED"] ?? "") ?? 12000) { r in
+                    report += r
+                    done()
+                }
+                return
             }
             shoot(0)
         }
