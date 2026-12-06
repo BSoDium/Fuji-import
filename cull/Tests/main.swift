@@ -519,6 +519,66 @@ test("bursts and hints: sharpest and soft frames, only within a burst whose scor
     check(h["e"] == nil && h["f"] == nil, "incomplete burst gets no hint")
 }
 
+test("bursts chain: a long burst stays one, only a pause longer than the gap splits it") {
+    let t = Date(timeIntervalSince1970: 1_800_000_000)
+    func p(_ s: String, _ dt: Double) -> Photo { Photo(id: s.lowercased(), stem: s, jpeg: URL(fileURLWithPath: "/x/\(s).JPG"), raw: nil, date: t.addingTimeInterval(dt)) }
+    // 12 frames over 22 s, FAT-style 2 s steps with one 4 s pause, then a pause of 5 s.
+    var ps = (0..<10).map { p(String(format: "B%02d", $0), Double($0 * 2)) }
+    ps += [p("B10", 22), p("B11", 22), p("C", 27)]
+    check(Sharpness.bursts(ps, gap: 4) == [ps.dropLast().map(\.id), ["c"]], "default-like gap: one burst + lone")
+    check(Sharpness.bursts(ps, gap: 1).count == 12, "gap 1 s splits every 2 s step: \(Sharpness.bursts(ps, gap: 1).count)")
+    check(Sharpness.bursts(ps, gap: 5).count == 1, "gap 5 s takes in the 5 s pause too")
+    check(Sharpness.bursts(ps.reversed(), gap: 4) == Sharpness.bursts(ps, gap: 4), "order of the list doesn't matter")
+}
+
+test("stacks: one entry per burst, cover is the sharpest, every shown photo in exactly one entry") {
+    let bursts = [["a"], ["b", "c", "d"], ["e", "f"], ["g"]]
+    let shown = ["a", "b", "c", "d", "e", "f", "g"]
+    let e = Stacks.entries(shown: shown, bursts: bursts, open: [], scores: [:])
+    check(e == [.photo("a"), .stack(cover: "b", frames: ["b", "c", "d"], key: "b"),
+                .stack(cover: "e", frames: ["e", "f"], key: "e"), .photo("g")], "closed: \(e)")
+    check(e.flatMap(\.photos) == shown, "nothing lost or doubled")
+    // Cover moves to the sharpest only when every frame is measured.
+    let partial = Stacks.entries(shown: shown, bursts: bursts, open: [], scores: ["c": 9, "b": 3])
+    check(partial[1].id == "b", "partial scores: first frame")
+    let full = Stacks.entries(shown: shown, bursts: bursts, open: [], scores: ["b": 3, "c": 9, "d": 5])
+    check(full[1].id == "c" && full[1].photos == ["b", "c", "d"], "measured: sharpest covers \(full[1])")
+    // Open: frames in place, numbered.
+    let o = Stacks.entries(shown: shown, bursts: bursts, open: ["b"], scores: [:])
+    check(o == [.photo("a"), .frame("b", index: 0, count: 3, key: "b"), .frame("c", index: 1, count: 3, key: "b"),
+                .frame("d", index: 2, count: 3, key: "b"), .stack(cover: "e", frames: ["e", "f"], key: "e"), .photo("g")],
+          "open: \(o)")
+    check(o.flatMap(\.photos) == shown, "open: nothing lost")
+}
+
+test("stacks under a filter: only shown frames, a lone survivor is a plain photo, the key stays the burst's") {
+    let bursts = [["b", "c", "d"], ["e", "f"]]
+    let e = Stacks.entries(shown: ["c", "d", "f"], bursts: bursts, open: [], scores: [:])
+    check(e == [.stack(cover: "c", frames: ["c", "d"], key: "b"), .photo("f")], "\(e)")
+    let o = Stacks.entries(shown: ["c", "d", "f"], bursts: bursts, open: ["b"], scores: [:])
+    check(o.map(\.id) == ["c", "d", "f"], "open by burst key")
+}
+
+test("stacks never hide removal marks: the cover counts the other frames' marks") {
+    let marks: [String: Mark] = ["b": .reject, "c": .pick, "d": .jpegOnly, "e": .rawOnly]
+    check(Stacks.summary(frames: ["a", "b", "c", "d", "e"], cover: "a", marks: marks) == Stacks.Summary(removing: 3, picks: 1), "others")
+    check(Stacks.summary(frames: ["a", "b", "c"], cover: "b", marks: marks) == Stacks.Summary(removing: 0, picks: 1),
+          "the cover's own mark is on the cover, not in the count")
+    check(Stacks.summary(frames: ["x", "y"], cover: "x", marks: marks) == Stacks.Summary(), "none")
+}
+
+test("a mark set while stacked is on one frame only") {
+    let dir = tempDir()
+    let t = Date(timeIntervalSince1970: 1_800_000_000)
+    for i in 0..<4 { touch(dir, "DSCF000\(i).JPG", date: t.addingTimeInterval(Double(i))); touch(dir, "DSCF000\(i).RAF", date: t.addingTimeInterval(Double(i))) }
+    let s = Session(folder: dir)
+    try s.reload(importerHome: importerHome(pending: nil))
+    check(Sharpness.bursts(s.photos).count == 1, "one burst of 4")
+    check(s.setMark(.reject, for: "dscf0001"), "marked")
+    check(s.marks == ["dscf0001": .reject], "only that frame: \(s.marks)")
+    check(s.plan().items.map(\.photoID) == ["dscf0001"], "plan has only that frame: \(s.plan().items.map(\.photoID))")
+}
+
 test("focus point: normalised, rotated with the photo, ignored when missing or out of the image") {
     let d: [String: Any] = ["FocusPixel": [NSNumber(value: 1560), NSNumber(value: 1040)]]
     check(FocusPoint.normalised(makerFuji: d, width: 6240, height: 4160, orientation: 1) == CGPoint(x: 0.25, y: 0.25), "upright")

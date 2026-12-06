@@ -515,8 +515,10 @@ enum Sharpness {
         return tiles
     }
 
-    /// Photos taken within `gap` seconds of the one before form a burst (file times are whole seconds).
-    static func bursts(_ photos: [Photo], gap: TimeInterval = 2) -> [[String]] {
+    /// Photos taken within `gap` seconds of the one before form a burst. Chained: a burst lasts as long as the
+    /// shutter keeps firing, however long that is; only a pause longer than `gap` starts a new one. File times on
+    /// the card are FAT times (2 s steps), so a gap under ~3 s splits bursts that were never paused.
+    static func bursts(_ photos: [Photo], gap: TimeInterval = Stacks.defaultGap) -> [[String]] {
         var out: [[String]] = []
         var last: Date?
         for p in photos.sorted(by: { ($0.date, $0.stem) < ($1.date, $1.stem) }) {
@@ -529,9 +531,14 @@ enum Sharpness {
     enum Hint: Equatable { case sharpest, soft }
 
     /// Within each burst of two or more whose scores are all known: the sharpest frame, and frames well below it.
-    static func hints(photos: [Photo], scores: [String: Double], softBelow: Double = 0.55) -> [String: Hint] {
+    static func hints(photos: [Photo], scores: [String: Double], softBelow: Double = 0.55,
+                      gap: TimeInterval = Stacks.defaultGap) -> [String: Hint] {
+        hints(bursts: bursts(photos, gap: gap), scores: scores, softBelow: softBelow)
+    }
+
+    static func hints(bursts: [[String]], scores: [String: Double], softBelow: Double = 0.55) -> [String: Hint] {
         var out: [String: Hint] = [:]
-        for burst in bursts(photos) where burst.count >= 2 {
+        for burst in bursts where burst.count >= 2 {
             let s = burst.compactMap { scores[$0] }
             guard s.count == burst.count, let best = s.max(), best > 0 else { continue }
             for id in burst {
@@ -540,6 +547,91 @@ enum Sharpness {
             }
         }
         return out
+    }
+}
+
+// MARK: - Stacks
+
+/// Bursts drawn as one stack in the grid, as Photos and Lightroom stack them: one cover (the sharpest frame once
+/// they are measured), opened to see and mark the frames one by one. Only how the grid lays photos out: marks,
+/// plans and the Trash never look at stacks, and every mark stays on the one frame it was given to.
+enum Stacks {
+    static let gapKey = "burstGap"
+    static let enabledKey = "stackBursts"
+    static let defaultGap: TimeInterval = 4
+    static let gapRange: ClosedRange<Double> = 1...10
+
+    enum Entry: Equatable, Identifiable {
+        /// A photo outside any stack (or in a burst of which only it is shown).
+        case photo(String)
+        /// A closed stack: `frames` are the burst's shown frames in order, `cover` one of them; `key` names the burst.
+        case stack(cover: String, frames: [String], key: String)
+        /// One frame of an open stack, `index` counted from 0 among the burst's shown frames.
+        case frame(String, index: Int, count: Int, key: String)
+
+        /// The photo this entry stands for, and selects.
+        var id: String {
+            switch self {
+            case .photo(let i): return i
+            case .stack(let c, _, _): return c
+            case .frame(let i, _, _, _): return i
+            }
+        }
+        /// Every photo the entry stands for: one, or all the frames of a closed stack.
+        var photos: [String] {
+            if case .stack(_, let f, _) = self { return f }
+            return [id]
+        }
+    }
+
+    /// The key of a burst: its first frame, which doesn't change when frames are marked or measured.
+    static func key(_ burst: [String]) -> String { burst.first ?? "" }
+
+    /// The grid's entries for `shown` (photo ids, in grid order): each burst of two or more shown frames becomes
+    /// one stack where it starts, unless it is in `open`. The cover is the sharpest shown frame once every shown
+    /// frame is measured, else the first. Every shown photo is in exactly one entry.
+    static func entries(shown: [String], bursts: [[String]], open: Set<String>, scores: [String: Double]) -> [Entry] {
+        let shownSet = Set(shown)
+        var burstOf: [String: [String]] = [:]
+        for b in bursts where b.count >= 2 {
+            let visible = b.filter { shownSet.contains($0) }
+            guard visible.count >= 2 else { continue }
+            for id in visible { burstOf[id] = visible }
+        }
+        var out: [Entry] = []
+        var done = Set<String>()
+        for id in shown {
+            guard let frames = burstOf[id] else { out.append(.photo(id)); continue }
+            let key = key(bursts.first { $0.contains(id) } ?? frames)
+            if open.contains(key) {
+                out.append(.frame(id, index: frames.firstIndex(of: id) ?? 0, count: frames.count, key: key))
+            } else if !done.contains(key) {
+                done.insert(key)
+                out.append(.stack(cover: cover(frames, scores: scores), frames: frames, key: key))
+            }
+        }
+        return out
+    }
+
+    static func cover(_ frames: [String], scores: [String: Double]) -> String {
+        let s = frames.compactMap { scores[$0] }
+        guard s.count == frames.count, let best = s.max() else { return frames.first ?? "" }
+        return frames.first { scores[$0] == best } ?? frames[0]
+    }
+
+    /// What the frames of a closed stack other than its cover are marked with, for the cover to show: a stack never
+    /// hides that frames in it are marked for removal.
+    struct Summary: Equatable {
+        var removing = 0
+        var picks = 0
+    }
+
+    static func summary(frames: [String], cover: String, marks: [String: Mark]) -> Summary {
+        var s = Summary()
+        for id in frames where id != cover {
+            if marks[id]?.removes == true { s.removing += 1 } else if marks[id] == .pick { s.picks += 1 }
+        }
+        return s
     }
 }
 

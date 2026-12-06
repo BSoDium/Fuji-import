@@ -1,5 +1,6 @@
 // Fills a folder with made-up X-T4-style photos to try Fuji Cull on: JPEG+RAF pairs, a lone JPEG, a lone RAF and an
-// Affinity file beside a pair. The RAFs are placeholders (a RAF header and filler), never real RAW data.
+// Affinity file beside a pair, and two bursts (frames 1013-1018 with one 3 s pause, 1021-1023) whose frames are
+// blurred by different amounts, so the sharpest one can be found. The RAFs are placeholders (a RAF header and filler), never real RAW data.
 //   swift make_fixtures.swift FOLDER [COUNT]
 import AppKit
 import CoreGraphics
@@ -16,12 +17,12 @@ if let existing = try? fm.contentsOfDirectory(atPath: dir.path), !existing.filte
     print("\(dir.path) is not empty: choose an empty folder"); exit(1)
 }
 
-func jpeg(_ url: URL, frame: Int, portrait: Bool) {
+func jpeg(_ url: URL, frame: Int, portrait: Bool, hueFrame: Int? = nil, blur: Int = 1) {
     let (w, h) = portrait ? (1200, 1800) : (1800, 1200)
     let cs = CGColorSpace(name: CGColorSpace.sRGB)!
     let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: cs,
                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-    let hue = CGFloat(frame % 12) / 12
+    let hue = CGFloat((hueFrame ?? frame) % 12) / 12
     let a = NSColor(hue: hue, saturation: 0.55, brightness: 0.85, alpha: 1).cgColor
     let b = NSColor(hue: (hue + 0.12).truncatingRemainder(dividingBy: 1), saturation: 0.7, brightness: 0.35, alpha: 1).cgColor
     let grad = CGGradient(colorsSpace: cs, colors: [a, b] as CFArray, locations: [0, 1])!
@@ -34,8 +35,18 @@ func jpeg(_ url: URL, frame: Int, portrait: Bool) {
     NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
     label.draw(at: CGPoint(x: w / 2 - 190, y: h / 2 - 80))
     NSGraphicsContext.restoreGraphicsState()
+    var image = ctx.makeImage()!
+    if blur > 1 {   // out of focus: down to 1/blur and back up, smoothly
+        let small = CGContext(data: nil, width: w / blur, height: h / blur, bitsPerComponent: 8, bytesPerRow: 0, space: cs,
+                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        small.interpolationQuality = .high
+        small.draw(image, in: CGRect(x: 0, y: 0, width: w / blur, height: h / blur))
+        ctx.interpolationQuality = .high
+        ctx.draw(small.makeImage()!, in: CGRect(x: 0, y: 0, width: w, height: h))
+        image = ctx.makeImage()!
+    }
     let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil)!
-    CGImageDestinationAddImage(dest, ctx.makeImage()!, [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary)
+    CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary)
     CGImageDestinationFinalize(dest)
 }
 
@@ -49,9 +60,18 @@ let start = Date().addingTimeInterval(-3600)
 for i in 0..<count {
     let n = 1001 + i
     let stem = String(format: "DSCF%04d", n)
-    let t = start.addingTimeInterval(Double(i) * 7)
+    // Bursts: 1013-1018 a frame a second with a 3 s pause after 1015 (one burst at the default 4 s), and 1021-1023.
+    let burstOffsets: [Int: Double] = [12: 0, 13: 1, 14: 2, 15: 5, 16: 6, 17: 7, 20: 0, 21: 1, 22: 2]
+    let burstStart: [Int: Int] = [12: 12, 13: 12, 14: 12, 15: 12, 16: 12, 17: 12, 20: 20, 21: 20, 22: 20]
+    let blurs: [Int: Int] = [12: 6, 13: 3, 14: 1, 15: 4, 16: 8, 17: 3, 20: 2, 21: 5, 22: 1]
+    let t = start.addingTimeInterval(burstStart[i].map { Double($0) * 7 + burstOffsets[i]! } ?? Double(i) * 7)
     var made: [URL] = []
-    if i != 5 { let u = dir.appendingPathComponent("\(stem).JPG"); jpeg(u, frame: n, portrait: i % 7 == 3); made.append(u) }
+    if i != 5 {
+        let u = dir.appendingPathComponent("\(stem).JPG")
+        jpeg(u, frame: n, portrait: i % 7 == 3 && burstStart[i] == nil, hueFrame: burstStart[i].map { 1001 + $0 },
+             blur: blurs[i] ?? 1)
+        made.append(u)
+    }
     if i != 9 { let u = dir.appendingPathComponent("\(stem).RAF"); raf(u); made.append(u) }
     if i == 2 { let u = dir.appendingPathComponent("\(stem).afphoto"); try! Data("edit".utf8).write(to: u); made.append(u) }
     for u in made { try fm.setAttributes([.modificationDate: t], ofItemAtPath: u.path) }

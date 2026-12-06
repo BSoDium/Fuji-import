@@ -113,10 +113,15 @@ final class CullModel: ObservableObject {
             guard selection != oldValue else { return }
             showRAW = false
             if !focusStatus.isEmpty, status == focusStatus { status = "" }   // what F said was about the previous photo
+            if !stackStatus.isEmpty, status == stackStatus { status = "" }
+            describeStack()
         }
     }
     private var focusStatus = ""
-    @Published var loupe = false { didSet { if !loupe { actualSize = false; showRAW = false } } }
+    private var stackStatus = ""
+    @Published var loupe = false {
+        didSet { if !loupe { actualSize = false; showRAW = false; revealSelection() } }
+    }
     @Published var actualSize = false       // loupe at 100%
     @Published var showRAW = false          // loupe shows the developed RAW (downloads it); reset on every move
     var zoomCenter = CGPoint(x: 0.5, y: 0.5) // kept from photo to photo, to compare the same spot in a burst
@@ -140,6 +145,25 @@ final class CullModel: ObservableObject {
         return q
     }()
     @Published var filter: Filter = .all { didSet { keepSelectionVisible() } }
+    /// Bursts drawn as stacks in the grid (All and Unmarked; Picks and To Remove list every frame).
+    @Published var stackBursts = UserDefaults.standard.object(forKey: Stacks.enabledKey) as? Bool ?? true {
+        didSet { UserDefaults.standard.set(stackBursts, forKey: Stacks.enabledKey); keepSelectionVisible() }
+    }
+    /// The longest pause between two frames of one burst, in seconds.
+    @Published var burstGap: Double = {
+        let v = UserDefaults.standard.double(forKey: Stacks.gapKey)
+        return Stacks.gapRange.contains(v) ? v : Stacks.defaultGap
+    }() {
+        didSet {
+            UserDefaults.standard.set(burstGap, forKey: Stacks.gapKey)
+            keepingCover { regroup() }
+            keepSelectionVisible()
+        }
+    }
+    /// Open stacks, by burst key (the burst's first frame).
+    @Published var openStacks: Set<String> = []
+    private(set) var bursts: [[String]] = []
+    private var burstOf: [String: [String]] = [:]
     @Published var status = ""
     @Published var pendingPlan: Plan?
     @Published private(set) var canUndo = false
@@ -175,6 +199,25 @@ final class CullModel: ObservableObject {
     }
 
     var selected: Photo? { selection.flatMap { id in photos.first { $0.id == id } } }
+
+    /// What the grid shows: photos, closed stacks and the frames of open ones.
+    var entries: [Stacks.Entry] {
+        let shown = visible.map(\.id)
+        guard stackBursts, filter == .all || filter == .unmarked else { return shown.map { .photo($0) } }
+        return Stacks.entries(shown: shown, bursts: bursts, open: openStacks, scores: sharpness)
+    }
+
+    /// The photos the arrow keys step through: the grid's entries (a closed stack is one step), or in the loupe
+    /// every photo shown, frame by frame, so a burst can be compared at 100%.
+    var navigationIDs: [String] { loupe ? visible.map(\.id) : entries.map(\.id) }
+
+    /// The grid entry the selection is in: itself, or the closed stack hiding it.
+    var selectedEntry: Stacks.Entry? {
+        guard let sel = selection else { return nil }
+        return entries.first { $0.photos.contains(sel) }
+    }
+
+    func photo(_ id: String) -> Photo? { photos.first { $0.id == id } }
 
     func isUploading(_ p: Photo) -> Bool { session?.isUploading(p) ?? false }
 
@@ -263,9 +306,11 @@ final class CullModel: ObservableObject {
 
     private func sync() {
         guard let s = session else { return }
-        photos = s.photos
-        marks = s.marks
-        updateHints()
+        keepingCover {
+            photos = s.photos
+            marks = s.marks
+            regroup()
+        }
         canUndo = s.canUndo
         if let f = folder {
             do { try store.save(s.saved, for: f) } catch { status = "Marks couldn't be saved: \(error.localizedDescription)" }
@@ -276,15 +321,94 @@ final class CullModel: ObservableObject {
 
     private func keepSelectionVisible() {
         let v = visible
-        if let sel = selection, v.contains(where: { $0.id == sel }) { return }
-        selection = v.first?.id
+        if let sel = selection, v.contains(where: { $0.id == sel }) { revealSelection(); return }
+        selection = navigationIDs.first
     }
 
     func move(_ delta: Int) {
-        let v = visible
+        let v = navigationIDs
         guard !v.isEmpty else { return }
-        let i = selection.flatMap { id in v.firstIndex { $0.id == id } } ?? 0
-        selection = v[max(0, min(v.count - 1, i + delta))].id
+        let i = selection.flatMap { id in v.firstIndex(of: id) } ?? 0
+        selection = v[max(0, min(v.count - 1, i + delta))]
+    }
+
+    // MARK: Stacks
+
+    private func regroup() {
+        bursts = Sharpness.bursts(photos, gap: burstGap)
+        burstOf = [:]
+        for b in bursts { for id in b { burstOf[id] = b } }
+        hints = Sharpness.hints(bursts: bursts, scores: sharpness)
+    }
+
+    /// Keeps the selection on a closed stack's cover when the cover changes (the frames got measured, a frame was
+    /// marked out of the filter): the selected photo is always one on screen.
+    private func keepingCover(_ change: () -> Void) {
+        let before = loupe ? nil : selectedEntry
+        change()
+        guard case .stack(let old, _, let key)? = before, old == selection,
+              case .stack(let new, _, let k)? = selectedEntry, k == key, new != old else { return }
+        selection = new
+    }
+
+    /// In the grid, the selected photo is on screen: a frame inside a closed stack (after the loupe, or a filter)
+    /// opens its stack.
+    private func revealSelection() {
+        guard !loupe, let sel = selection, case .stack(let cover, _, let key)? = selectedEntry, cover != sel else { return }
+        openStacks.insert(key)
+    }
+
+    /// Opens the selected stack, or closes the stack the selected frame is in (S).
+    func toggleStack() {
+        guard !loupe, let entry = selectedEntry else { return }
+        switch entry {
+        case .photo(let id):
+            status = "\(photo(id)?.stem ?? id) isn't part of a burst."
+            NSSound.beep()
+        case .stack(let cover, let frames, let key):
+            openStacks.insert(key)
+            selection = cover
+            status = "Burst of \(frames.count) open: marks go on one frame at a time. S closes it."
+        case .frame(_, _, _, let key):
+            openStacks.remove(key)
+            if case .stack(let cover, let frames, _)? = selectedEntry {
+                selection = cover
+                status = "Burst of \(frames.count) closed" + Self.summaryText(Stacks.summary(frames: frames, cover: cover, marks: marks))
+                stackStatus = status
+            }
+        }
+    }
+
+    func toggleStack(_ key: String) {
+        guard let e = entries.first(where: {
+            if case .stack(_, _, let k) = $0 { return k == key }
+            if case .frame(_, _, _, let k) = $0 { return k == key }
+            return false
+        }) else { return }
+        selection = e.id
+        toggleStack()
+    }
+
+    func openAllStacks(_ open: Bool) {
+        openStacks = open ? Set(bursts.filter { $0.count >= 2 }.map(Stacks.key)) : []
+        keepingCover {}
+        if !open, case .stack(let cover, _, _)? = selectedEntry { selection = cover }
+    }
+
+    /// The footer line for a selected closed stack: how many frames it holds, and how many of the others are marked.
+    private func describeStack() {
+        guard !loupe, let sel = selection, case .stack(let cover, let frames, _)? = selectedEntry, cover == sel else { return }
+        let sharpest = hints[cover] == .sharpest ? ", the sharpest one on top" : ""
+        status = "Burst of \(frames.count) frames\(sharpest)"
+            + Self.summaryText(Stacks.summary(frames: frames, cover: cover, marks: marks)) + ". S opens it."
+        stackStatus = status
+    }
+
+    static func summaryText(_ s: Stacks.Summary) -> String {
+        var parts: [String] = []
+        if s.removing > 0 { parts.append("\(s.removing) other\(s.removing == 1 ? "" : "s") marked for removal") }
+        if s.picks > 0 { parts.append("\(s.picks) other\(s.picks == 1 ? "" : "s") picked") }
+        return parts.isEmpty ? "" : "; " + parts.joined(separator: ", ")
     }
 
     // MARK: Loupe
@@ -331,7 +455,7 @@ final class CullModel: ObservableObject {
     /// Measures sharpness for this photo and the rest of its burst (hints compare frames within a burst). Reads
     /// the JPEGs only, which the grid reads anyway.
     func requestSharpness(_ p: Photo) {
-        let burst = Sharpness.bursts(photos).first { $0.contains(p.id) } ?? [p.id]
+        let burst = burstOf[p.id] ?? [p.id]
         for id in burst where sharpness[id] == nil && !measuring.contains(id) {
             guard let url = photos.first(where: { $0.id == id })?.jpeg else { continue }
             measuring.insert(id)
@@ -340,17 +464,17 @@ final class CullModel: ObservableObject {
                 DispatchQueue.main.async {
                     guard let self else { return }
                     self.measuring.remove(id)
-                    if let v { self.sharpness[id] = v; self.updateHints() }
+                    if let v { self.keepingCover { self.sharpness[id] = v; self.updateHints() } }
                 }
             }
         }
     }
 
-    private func updateHints() { hints = Sharpness.hints(photos: photos, scores: sharpness) }
+    private func updateHints() { hints = Sharpness.hints(bursts: bursts, scores: sharpness) }
 
     /// The score as a share of the best in its burst, for the loupe.
     func relativeSharpness(_ p: Photo) -> Int? {
-        guard let v = sharpness[p.id], let burst = Sharpness.bursts(photos).first(where: { $0.contains(p.id) }),
+        guard let v = sharpness[p.id], let burst = burstOf[p.id],
               burst.count >= 2, let best = burst.compactMap({ sharpness[$0] }).max(), best > 0 else { return nil }
         return Int((v / best * 100).rounded())
     }
@@ -367,7 +491,10 @@ final class CullModel: ObservableObject {
     // MARK: Marks
 
     func mark(_ m: Mark?) {
+        revealSelection()       // never mark a frame that isn't on screen
         guard let s = session, let p = selected else { return }
+        var others = 0
+        if !loupe, case .stack(let cover, let frames, _)? = selectedEntry, cover == p.id { others = frames.count - 1 }
         let target = (m != nil && marks[p.id] == m) ? nil : m      // same key again clears it
         guard s.setMark(target, for: p.id) else {
             status = "\(p.stem) has no \(p.jpeg == nil ? "JPEG" : "RAW"): keeping one half needs both."
@@ -375,13 +502,16 @@ final class CullModel: ObservableObject {
             return
         }
         status = target.map { "\(p.stem): \($0.label)" } ?? "\(p.stem): mark cleared"
-        let wasVisible = visible
+        if others > 0 { status += " (this frame only, not the \(others) other\(others == 1 ? "" : "s") in its burst)" }
+        let wasShown = navigationIDs
         sync()
         // Move on after marking, as you would through a card. In a filter the photo may just have left the list.
-        if target != nil, let i = wasVisible.firstIndex(where: { $0.id == p.id }) {
-            let v = visible
-            if let next = wasVisible.dropFirst(i + 1).first(where: { n in v.contains { $0.id == n.id } }) {
-                selection = next.id
+        if target != nil, let i = wasShown.firstIndex(of: p.id) {
+            let v = Set(navigationIDs)
+            if let next = wasShown.dropFirst(i + 1).first(where: { v.contains($0) }) {
+                let keep = status
+                selection = next
+                status = keep
             } else {
                 keepSelectionVisible()
             }
@@ -410,6 +540,26 @@ final class CullModel: ObservableObject {
             return
         }
         pendingPlan = plan
+    }
+
+    /// For the self-snapshot of stacks only (FUJI_CULL_SNAPSHOT_STACK=open|closed, with FUJI_CULL_HOME set): marks
+    /// two frames of the first burst of three or more for removal, if nothing in it is marked yet, and shows that
+    /// burst open (its second frame selected) or closed (its cover selected).
+    func snapshotStacks(open: Bool) {
+        guard let s = session, ProcessInfo.processInfo.environment["FUJI_CULL_HOME"] != nil,
+              let burst = bursts.first(where: { $0.count >= 3 }) else { return }
+        if !burst.contains(where: { marks[$0] != nil }) {
+            _ = s.setMark(.reject, for: burst[1])
+            _ = s.setMark(.jpegOnly, for: burst[burst.count - 1])
+            sync()
+        }
+        if open {
+            openStacks.insert(Stacks.key(burst))
+            selection = burst[1]
+        } else {
+            openStacks.remove(Stacks.key(burst))
+            selection = Stacks.cover(burst, scores: sharpness)
+        }
     }
 
     /// For the self-snapshot of the Trash dialog only (FUJI_CULL_SNAPSHOT_TRASH=1, and only with FUJI_CULL_HOME
@@ -627,6 +777,37 @@ struct MarkLabel: View {
     }
 }
 
+/// How a tile belongs to a burst: the cover of a closed stack, or one frame of an open one.
+enum TileStack: Equatable {
+    case closed(count: Int, summary: Stacks.Summary)
+    case frame(index: Int, count: Int)
+}
+
+/// The count on a closed stack's cover, as Photos labels a stack: a click opens it.
+struct StackChip: View {
+    let count: Int
+    let summary: Stacks.Summary
+    let action: () -> Void
+    var body: some View {
+        HStack(spacing: 4) {
+            // A stack never hides that frames in it are marked: their marks are counted on the cover.
+            if summary.removing > 0 {
+                GlassChip(text: "\(summary.removing)", symbol: "trash.fill", tint: .red)
+                    .help("\(summary.removing) other frame\(summary.removing == 1 ? " is" : "s are") marked for removal")
+            }
+            if summary.picks > 0 {
+                GlassChip(text: "\(summary.picks)", symbol: "star.fill", tint: .yellow, stain: .faint)
+                    .help("\(summary.picks) other frame\(summary.picks == 1 ? " is" : "s are") picked")
+            }
+            Button(action: action) {
+                GlassChip(text: "\(count)", symbol: "square.stack.3d.down.right.fill", tint: .white, stain: .faint)
+            }
+            .buttonStyle(.plain)
+            .help("A burst of \(count) frames, shown as one. Click or press S to see every frame.")
+        }
+    }
+}
+
 struct Tile: View {
     let photo: Photo
     let mark: Mark?
@@ -634,8 +815,28 @@ struct Tile: View {
     let uploading: Bool
     var hint: Sharpness.Hint? = nil
     var cloud: CloudState? = nil
+    var stack: TileStack? = nil
+    var onStack: () -> Void = {}
+
+    private var isClosedStack: Bool { if case .closed? = stack { return true }; return false }
+    private var isOpenFrame: Bool { if case .frame? = stack { return true }; return false }
 
     var body: some View {
+        card
+            // A closed stack shows the edges of the frames under its cover, as a pile of prints.
+            .background {
+                if isClosedStack {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 6).fill(Color(white: 0.16)).offset(x: 6, y: -6)
+                            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.white.opacity(0.07), lineWidth: 1).offset(x: 6, y: -6))
+                        RoundedRectangle(cornerRadius: 6).fill(Color(white: 0.2)).offset(x: 3, y: -3)
+                            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.white.opacity(0.09), lineWidth: 1).offset(x: 3, y: -3))
+                    }
+                }
+            }
+    }
+
+    private var card: some View {
         VStack(spacing: 0) {
             ZStack {
                 Color.black.opacity(0.25)
@@ -650,6 +851,11 @@ struct Tile: View {
             }
             .overlay(alignment: .bottomLeading) {
                 if let hint { SharpnessBadge(hint: hint).padding(6) }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if case .closed(let n, let summary)? = stack {
+                    StackChip(count: n, summary: summary, action: onStack).padding(6)
+                }
             }
             .overlay(alignment: .topTrailing) {
                 if case .error(let m)? = cloud {
@@ -670,6 +876,18 @@ struct Tile: View {
                 }
             }
             HStack(spacing: 6) {
+                if case .frame(let i, let n)? = stack {
+                    Button(action: onStack) {
+                        HStack(spacing: 3) {
+                            Image(systemName: "square.stack.3d.down.right")
+                            Text("\(i + 1)/\(n)").monospacedDigit()
+                        }
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.6))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Frame \(i + 1) of a burst of \(n). Click or press S to stack the burst again.")
+                }
                 Text(photo.stem).font(.system(size: 11, design: .monospaced)).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 2)
                 if !photo.others.isEmpty {
@@ -681,7 +899,8 @@ struct Tile: View {
             .foregroundStyle(.white.opacity(0.85))
             .padding(.horizontal, 8).padding(.vertical, 6)
         }
-        .background(Color(white: 0.13))
+        // The frames of an open burst sit on a slightly lighter card, so the burst reads as one run in the grid.
+        .background(isOpenFrame ? Color(white: 0.17) : Color(white: 0.13))
         .clipShape(RoundedRectangle(cornerRadius: 6))
         .overlay(RoundedRectangle(cornerRadius: 6)
             .strokeBorder(selected ? Color.accentColor : Color.white.opacity(0.06), lineWidth: selected ? 2.5 : 1))
@@ -704,16 +923,20 @@ struct GridPane: View {
                 ScrollView(sideways ? [.vertical, .horizontal] : .vertical) {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 150), spacing: gap), count: cols),
                               spacing: gap) {
-                        ForEach(model.visible) { p in
+                        ForEach(model.entries) { entry in
+                            if let p = model.photo(entry.id) {
                             Tile(photo: p, mark: model.marks[p.id], selected: model.selection == p.id,
-                                 uploading: model.isUploading(p), hint: model.hints[p.id],
-                                 cloud: model.cloud[p.id])
+                                 uploading: entry.photos.contains { id in model.photo(id).map(model.isUploading) ?? false },
+                                 hint: model.hints[p.id],
+                                 cloud: SyncSummary.worst(entry.photos.compactMap { model.cloud[$0] }),
+                                 stack: tileStack(entry), onStack: { model.toggleStack(stackKey(entry)) })
                                 .id(p.id)
                                 .task { model.requestSharpness(p) }
                                 // Select on the first click at once, as the Finder does: a plain single-tap gesture
                                 // next to a double-tap one waits out the double-click interval before it fires.
                                 .onTapGesture(count: 2) { model.selection = p.id; model.loupe = true }
                                 .simultaneousGesture(TapGesture().onEnded { model.selection = p.id })
+                            }
                         }
                     }
                     .padding(gap)
@@ -731,6 +954,22 @@ struct GridPane: View {
                 .onAppear { model.columns = cols; if let id = model.selection { proxy.scrollTo(id, anchor: .center) } }
                 .onChange(of: cols) { _, c in model.columns = c }
             }
+        }
+    }
+
+    private func tileStack(_ e: Stacks.Entry) -> TileStack? {
+        switch e {
+        case .photo: return nil
+        case .stack(let cover, let frames, _):
+            return .closed(count: frames.count, summary: Stacks.summary(frames: frames, cover: cover, marks: model.marks))
+        case .frame(_, let i, let n, _): return .frame(index: i, count: n)
+        }
+    }
+
+    private func stackKey(_ e: Stacks.Entry) -> String {
+        switch e {
+        case .photo: return ""
+        case .stack(_, _, let k), .frame(_, _, _, let k): return k
         }
     }
 }
@@ -1452,7 +1691,7 @@ struct KeyHelp: View {
         let marks = [("P", "pick"), ("X", "delete both"), ("J", "keep JPEG"), ("R", "keep RAW"), ("U", "clear")]
         if compact { return marks + [("I", "details")] }
         return loupe ? marks + [("Z", "100%"), ("F", "focus point"), ("Tab", "RAW"), ("Esc", "grid")]
-                     : marks + [("Space", "look closer"), ("I", "details"), ("A", "Affinity"), ("⌘⌫", "to Trash"), ("⌘Z", "undo")]
+                     : marks + [("Space", "look closer"), ("S", "stack"), ("I", "details"), ("A", "Affinity"), ("⌘⌫", "to Trash"), ("⌘Z", "undo")]
     }
     var body: some View {
         HStack(spacing: 14) {
@@ -1643,6 +1882,9 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: SelfSnapshot.details)) { _ in
             model.showInfo = true
         }
+        .onReceive(NotificationCenter.default.publisher(for: SelfSnapshot.stacks)) { n in
+            model.snapshotStacks(open: (n.object as? String) == "open")
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             model.reload()
         }
@@ -1734,6 +1976,7 @@ struct ContentView: View {
             case "g": model.showFocus.toggle()
             case "i": model.showInfo.toggle()
             case "z": if model.loupe { model.toggleZoom() } else { model.loupe = true; model.actualSize = true }
+            case "s": model.toggleStack()
             default: return .ignored
             }
         }
@@ -1769,6 +2012,12 @@ struct FujiCullApp: App {
                 Divider()
                 Button("Fit Photos to Window") { model.refit += 1 }.keyboardShortcut("k", modifiers: [.command, .option])
                 Divider()
+                Toggle("Stack Bursts", isOn: Binding(get: { model.stackBursts }, set: { model.stackBursts = $0 }))
+                Button("Expand All Stacks") { model.openAllStacks(true) }
+                    .keyboardShortcut(.rightArrow, modifiers: [.command, .option]).disabled(!model.stackBursts)
+                Button("Collapse All Stacks") { model.openAllStacks(false) }
+                    .keyboardShortcut(.leftArrow, modifiers: [.command, .option]).disabled(!model.stackBursts)
+                Divider()
             }
             CommandMenu("Photo") {
                 Button("Pick") { model.mark(.pick) }
@@ -1777,6 +2026,8 @@ struct FujiCullApp: App {
                 Button("Keep RAW Only") { model.mark(.rawOnly) }
                 Button("Clear Mark") { model.mark(nil) }
                 Divider()
+                Button("Open or Close Stack") { model.toggleStack() }.disabled(!model.stackBursts || model.loupe)
+                Divider()
                 Button("Open in Affinity") { model.openInAffinity() }
                 Button("Show Details") { model.showInfo.toggle() }.keyboardShortcut("i")
                 Button("Show in Finder") { model.showInFinder() }.keyboardShortcut("r", modifiers: [.command, .shift])
@@ -1784,6 +2035,36 @@ struct FujiCullApp: App {
                 Button("Move Marked to Trash…") { model.prepareTrash() }.keyboardShortcut(.delete, modifiers: .command)
             }
         }
+        Settings {
+            SettingsView().environmentObject(model)
+        }
+    }
+}
+
+/// Fuji Cull ▸ Settings (⌘,): how bursts are grouped.
+struct SettingsView: View {
+    @EnvironmentObject var model: CullModel
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Stack bursts", isOn: $model.stackBursts)
+                Picker("Longest pause in a burst", selection: $model.burstGap) {
+                    ForEach(Array(stride(from: Stacks.gapRange.lowerBound, through: Stacks.gapRange.upperBound, by: 1)), id: \.self) { s in
+                        Text(s == Stacks.defaultGap ? "\(Int(s)) seconds (default)" : "\(Int(s)) second\(s == 1 ? "" : "s")").tag(s)
+                    }
+                }
+                .disabled(!model.stackBursts)
+            } footer: {
+                Text("Photos form one burst as long as each follows the one before within this time, however long the "
+                     + "burst lasts. Camera file times are in 2-second steps, so keep it at 3 seconds or more. "
+                     + "Stacks only change how the grid shows photos: every mark stays on the frame it was given to.")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .formStyle(.grouped)
+        .frame(width: 460)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -1836,6 +2117,7 @@ enum SelfSnapshot {
                 var f = window.frame; f.size.width = w; window.setFrame(f, display: true)
             }
             if env["FUJI_CULL_SNAPSHOT_INFO"] == "1" { NotificationCenter.default.post(name: details, object: nil) }
+            if let st = env["FUJI_CULL_SNAPSHOT_STACK"] { NotificationCenter.default.post(name: stacks, object: st) }
             var report = "window: \(Int(window.frame.width))x\(Int(window.frame.height)) title: \(window.title) subtitle: \(window.subtitle)\n"
             let original = window.toolbar?.displayMode
             if let tb = window.toolbar {
@@ -1890,6 +2172,7 @@ enum SelfSnapshot {
 
     static let trashDialog = Notification.Name("FujiCullSnapshotTrashDialog")
     static let details = Notification.Name("FujiCullSnapshotDetails")
+    static let stacks = Notification.Name("FujiCullSnapshotStacks")
     private static var lastMethod = ""
 
     private static func name(_ m: NSToolbar.DisplayMode) -> String {
