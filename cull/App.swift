@@ -1701,6 +1701,18 @@ struct TitleWithSyncState: ViewModifier {
 
 /// The folder name with its Nextcloud state underneath, as iCloud Drive shows it in the Finder: a symbol and a
 /// few words, the full story in the tooltip. macOS 26 only; earlier systems keep the plain title and subtitle.
+/// Pushes the actions that follow it to the trailing edge, as in the Finder, whether or not a centre item is shown.
+struct TrailingSpacer: CustomizableToolbarContent {
+    var body: some CustomizableToolbarContent {
+        if #available(macOS 26, *) {
+            ToolbarSpacer(.flexible)
+        } else {
+            ToolbarItem(id: "spacer", placement: .automatic) { Spacer() }
+                .customizationBehavior(.disabled)
+        }
+    }
+}
+
 struct SyncTitleItem: CustomizableToolbarContent {
     let folder: URL?
     let summary: SyncSummary
@@ -2114,6 +2126,7 @@ struct ContentView: View {
                 // In the default style the filters are the bar over the grid; the sidebar is the control in that one.
                 if countStyle == .footer || countStyle == .segments { filterControl }
             }
+            TrailingSpacer()
             // .automatic, not .primaryAction: on macOS the primary action sits at the leading edge, right after the title.
             ToolbarItem(id: "trash", placement: .automatic) {
                 Button { model.prepareTrash() } label: { Label("Move to Trash", systemImage: "trash") }
