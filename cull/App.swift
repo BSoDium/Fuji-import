@@ -1328,8 +1328,15 @@ final class CullModel: ObservableObject {
             if !s.setMark(Session.valid(m, for: p) ? m : .reject, for: p.id) { continue }
         }
         sync()
+        // Some photos to edit too: every one with an Affinity file next to it (edited), and every third pick.
+        var picks = 0
+        for p in s.photos {
+            if Review.isEdited(p) { toEdit.insert(p.id) }
+            else if marks[p.id] == .pick { picks += 1; if picks % 3 == 0 { toEdit.insert(p.id) } }
+        }
+        saveReview()
         keepSelectionVisible()
-        status = "Marked \(count(.removing).formatted()) to remove and \(count(.picks).formatted()) picks (demo)."
+        status = "Marked \(count(.removing).formatted()) to remove, \(count(.picks).formatted()) picks and \(count(.toEdit).formatted()) to edit (demo)."
     }
 
     func demoClearMarks() {
