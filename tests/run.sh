@@ -4,6 +4,8 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 T="${TMPDIR:-/tmp}/fuji-import-test"; rm -rf "$T"; mkdir -p "$T/home" "$T/vols" "$T/dest"
 export FUJI_IMPORT_HOME="$T/home" FUJI_IMPORT_VOLUMES="$T/vols" FUJI_IMPORT_QUIET=1 FUJI_IMPORT_UPLOAD_WAIT=0
+# Eject as if the screen were unlocked, whatever it is while the tests run (a locked Mac defers ejecting).
+export FUJI_IMPORT_LOCKED=0 FUJI_IMPORT_EJECT_WAIT=0.2
 swiftc -O upload_status.swift -o "$T/home/upload-status"
 echo '{"destination":"'"$T/dest"'","extensions":["jpg","raf"]}' > "$T/home/config.json"
 CARD="$T/vols/CARD"; PASS=0; FAIL=0
@@ -99,10 +101,10 @@ echo "8. Eject once safe to format"
 hdiutil detach -force -quiet "$CARD"; hdiutil attach -quiet -nobrowse -mountpoint "$CARD" "$T/card2.dmg" 2>/dev/null
 /usr/bin/python3 -c 'import sys; sys.argv=["x"]; sys.path.insert(0,"."); import fuji_import as f
 a = next(r for r in f.read_cards().values() if r["first"] == "100-0001"); print(repr(f.eject(a, f.load_config())))' > "$T/ej"
-[ "$(cat "$T/ej")" = "''" ] && [ -d "$CARD/DCIM" ] && ok "another card at the same place is not ejected" || bad "wrong card ejected"
+[ "$(cat "$T/ej")" = "None" ] && [ -d "$CARD/DCIM" ] && ok "another card at the same place is not ejected" || bad "wrong card ejected"
 hdiutil detach -force -quiet "$CARD"; hdiutil attach -quiet -nobrowse -mountpoint "$CARD" "$T/card.dmg" 2>/dev/null
 echo "one more" > "$CARD/DCIM/100_FUJI/DSCF0013.JPG"; run
-[ ! -d "$CARD/DCIM" ] && grep -q "safe to format. All your files have been backed up to Nextcloud. The card has been ejected." "$T/home/import.log" \
+[ ! -d "$CARD/DCIM" ] && grep -q "safe to format. It has been ejected: you can take it out. All your files have been backed up to Nextcloud." "$T/home/import.log" \
   && ok "card ejected after its upload was confirmed" || bad "card not ejected"
 
 
