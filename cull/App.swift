@@ -1554,12 +1554,9 @@ struct SyncTitleItem: CustomizableToolbarContent {
                 if let symbol = summary.symbol {
                     HStack(spacing: 4) {
                         if let progress = summary.progress {
-                            // While uploads run: a determinate pie, as the Finder shows beside a file being copied or
-                            // uploaded to iCloud Drive, so the line visibly moves instead of reading as a static count.
-                            ProgressView(value: progress)
-                                .progressViewStyle(.circular)
-                                .controlSize(.mini)
-                                .frame(width: 12, height: 12)
+                            // While uploads run: a thin determinate ring, as the Finder's sidebar draws beside iCloud
+                            // Drive, so the line visibly moves instead of reading as a static count.
+                            UploadRing(progress: progress)
                         } else {
                             Image(systemName: symbol)
                                 .symbolRenderingMode(.hierarchical)
@@ -1576,6 +1573,37 @@ struct SyncTitleItem: CustomizableToolbarContent {
             .help(summary.detail)
             .accessibilityElement(children: .combine)
         }
+    }
+}
+
+/// A hairline progress ring that sits in exactly the space an SF Symbol would at the current font: it is drawn
+/// over a hidden `circle` symbol, so its size, baseline and side bearings (hence the gap to the label) match the
+/// symbols the other sync states show. The stock mini circular ProgressView is a filled pie, too heavy next to 11 pt
+/// text. Line weight follows the font's regular stroke (about 1/10 of the point size); track at low contrast.
+struct UploadRing: View {
+    let progress: Double
+
+    var body: some View {
+        Image(systemName: "circle")
+            .hidden()
+            .overlay {
+                GeometryReader { g in
+                    let d = min(g.size.width, g.size.height) * 0.86
+                    let w = max(1, d * 0.12)
+                    ZStack {
+                        Circle().stroke(.quaternary, lineWidth: w)
+                        Circle()
+                            .trim(from: 0, to: max(0.02, min(1, progress)))
+                            .stroke(.secondary, style: StrokeStyle(lineWidth: w, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                    }
+                    .frame(width: d - w, height: d - w)
+                    .frame(width: g.size.width, height: g.size.height)
+                }
+            }
+            .animation(.easeInOut(duration: 0.35), value: progress)
+            .accessibilityLabel("Upload progress")
+            .accessibilityValue(Text(progress, format: .percent.precision(.fractionLength(0))))
     }
 }
 
