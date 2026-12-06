@@ -779,6 +779,20 @@ test("the last move to the Trash from a folder, from the trash log") {
     check(Review.lastMove(in: log, folder: folder) == t1, "only this folder's files: \(String(describing: Review.lastMove(in: log, folder: folder)))")
 }
 
+test("photos to edit: kept with the sorted state, edited once an edit file sits next to them") {
+    var p = Photo(id: "dscf1", stem: "DSCF1", jpeg: URL(fileURLWithPath: "/x/DSCF1.JPG"), raw: nil, date: Date())
+    check(!Review.isEdited(p), "nothing next to it")
+    p.others = [URL(fileURLWithPath: "/x/DSCF1.xmp")]
+    check(!Review.isEdited(p), "a sidecar isn't an edit")
+    p.others.append(URL(fileURLWithPath: "/x/DSCF1.afphoto"))
+    check(Review.isEdited(p), "Affinity document")
+    // A file saved before the edit list existed still reads.
+    let old = try JSONDecoder().decode(ReviewState.self, from: Data(#"{"sorted":["a"],"seen":["b"]}"#.utf8))
+    check(old.sorted == ["a"] && old.seen == ["b"] && old.toEdit.isEmpty, "older file")
+    let st = Review.finish(ReviewState(sorted: [], seen: ["a"], toEdit: ["a", "b"]), photos: ["a", "b"], marked: [])
+    check(st.toEdit == ["a", "b"], "the end of a pass keeps the photos to edit")
+}
+
 try? fm.removeItem(at: runRoot)
 print("\n\(passed) checks passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

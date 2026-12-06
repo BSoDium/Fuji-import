@@ -539,6 +539,19 @@ struct ReviewState: Codable, Equatable {
     var sorted: Set<String> = []
     /// New photos looked at (selected, or under a closed stack that was selected) in this pass.
     var seen: Set<String> = []
+    /// Photos to edit later (E), in the To Edit view; a photo is edited once an edit file sits next to it.
+    var toEdit: Set<String> = []
+
+    init(sorted: Set<String> = [], seen: Set<String> = [], toEdit: Set<String> = []) {
+        self.sorted = sorted; self.seen = seen; self.toEdit = toEdit
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sorted = try c.decodeIfPresent(Set<String>.self, forKey: .sorted) ?? []
+        seen = try c.decodeIfPresent(Set<String>.self, forKey: .seen) ?? []
+        toEdit = try c.decodeIfPresent(Set<String>.self, forKey: .toEdit) ?? []
+    }
 }
 
 struct ReviewStore {
@@ -592,8 +605,14 @@ enum Review {
     /// forgotten. New photos nobody looked at stay new.
     static func finish(_ s: ReviewState, photos: [String], marked: Set<String>) -> ReviewState {
         let present = Set(photos)
-        return ReviewState(sorted: s.sorted.union(s.seen).union(marked).intersection(present), seen: [])
+        return ReviewState(sorted: s.sorted.union(s.seen).union(marked).intersection(present), seen: [], toEdit: s.toEdit)
     }
+
+    /// File types an edit is saved as next to the photo (same name): Affinity's own documents, or a TIFF or PSD.
+    static let editTypes: Set<String> = ["afphoto", "afdesign", "tif", "tiff", "psd"]
+
+    /// Edited: an edit file with the photo's name sits next to it (DSCF1234.afphoto beside DSCF1234.JPG).
+    static func isEdited(_ p: Photo) -> Bool { p.others.contains { editTypes.contains($0.pathExtension.lowercased()) } }
 
     /// How far the new photos are gone through: looked at or marked, of all new ones.
     static func progress(photos: [String], state s: ReviewState, marks: [String: Mark]) -> (done: Int, total: Int) {

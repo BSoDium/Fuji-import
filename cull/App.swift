@@ -122,7 +122,7 @@ struct PreviewImage: View {
 // MARK: - Model
 
 enum Filter: String, CaseIterable, Identifiable {
-    case all = "All Photos", unmarked = "Unmarked", picks = "Picks", removing = "To Remove"
+    case all = "All Photos", unmarked = "Unmarked", picks = "Picks", removing = "To Remove", toEdit = "To Edit"
     var id: String { rawValue }
     /// The name on the toolbar's segmented control: short, so the four segments stay narrow and equal.
     var short: String { self == .all ? "All" : rawValue }
@@ -133,6 +133,7 @@ enum Filter: String, CaseIterable, Identifiable {
         case .unmarked: return "\(n) unmarked"
         case .picks: return "\(n) pick\(n == 1 ? "" : "s")"
         case .removing: return "\(n) to remove"
+        case .toEdit: return "\(n) to edit"
         }
     }
     var symbol: String {
@@ -141,6 +142,7 @@ enum Filter: String, CaseIterable, Identifiable {
         case .unmarked: return "circle.dashed"
         case .picks: return "star"
         case .removing: return "xmark.bin"
+        case .toEdit: return "pencil"
         }
     }
 }
@@ -341,6 +343,8 @@ final class CullModel: ObservableObject {
     @Published private(set) var sortedIDs: Set<String> = [] { didSet { layoutRevision &+= 1 } }
     /// New photos looked at in this pass. Not part of the layout: looking at a photo never moves it.
     @Published private(set) var seen: Set<String> = []
+    /// Photos to edit later (E): the To Edit view.
+    @Published private(set) var toEdit: Set<String> = [] { didSet { layoutRevision &+= 1 } }
     private var reviewStore = ReviewStore.standard
     /// Set while the app picks a photo by itself (opening a folder, a filter), which isn't looking at it.
     private var autoSelecting = false
@@ -410,6 +414,7 @@ final class CullModel: ObservableObject {
         case .unmarked: value = photos.filter { marks[$0.id] == nil }
         case .picks: value = photos.filter { marks[$0.id] == .pick }
         case .removing: value = photos.filter { marks[$0.id]?.removes == true }
+        case .toEdit: value = photos.filter { toEdit.contains($0.id) }
         }
         visibleCache = (layoutRevision, value)
         return value
@@ -545,7 +550,9 @@ final class CullModel: ObservableObject {
         if let c = countsCache, c.rev == layoutRevision { return c.value[f] ?? 0 }
         var picks = 0, removing = 0
         for m in marks.values { if m == .pick { picks += 1 } else if m.removes { removing += 1 } }
-        let value: [Filter: Int] = [.all: photos.count, .unmarked: photos.count - marks.count, .picks: picks, .removing: removing]
+        let editing = photos.reduce(0) { $0 + (toEdit.contains($1.id) ? 1 : 0) }
+        let value: [Filter: Int] = [.all: photos.count, .unmarked: photos.count - marks.count, .picks: picks, .removing: removing,
+                                    .toEdit: editing]
         countsCache = (layoutRevision, value)
         return value[f] ?? 0
     }
@@ -573,7 +580,7 @@ final class CullModel: ObservableObject {
         openStacks = []
         session = Session(folder: url, saved: store.load(for: url))
         if remember { UserDefaults.standard.set(url.path, forKey: Self.lastFolderKey) }
-        sortedIDs = []; seen = []
+        sortedIDs = []; seen = []; toEdit = []
         reload()
         loadReview()
         selectStart()
@@ -593,7 +600,7 @@ final class CullModel: ObservableObject {
     private func loadReview() {
         guard let f = folder else { return }
         if let st = reviewStore.load(for: f) {
-            sortedIDs = st.sorted; seen = st.seen
+            sortedIDs = st.sorted; seen = st.seen; toEdit = st.toEdit
         } else {
             sortedIDs = Review.baseline(photos: photos, marks: marks, lastMove: Review.lastMove(in: trashLog, folder: f))
             seen = []
@@ -603,7 +610,7 @@ final class CullModel: ObservableObject {
 
     private func saveReview() {
         guard let f = folder else { return }
-        ReviewSaver.shared.save(ReviewState(sorted: sortedIDs, seen: seen), for: f, in: reviewStore)
+        ReviewSaver.shared.save(ReviewState(sorted: sortedIDs, seen: seen, toEdit: toEdit), for: f, in: reviewStore)
     }
 
     /// The selected photo was looked at; a selected closed stack counts for all its frames (passing over a stack
@@ -616,6 +623,28 @@ final class CullModel: ObservableObject {
         guard !add.isEmpty else { return }
         seen.formUnion(add)
         saveReview()
+    }
+
+    /// E: adds the selected photo to the photos to edit later, or takes it off. Separate from the marks, so a pick can
+    /// also be one to edit.
+    func toggleEdit() {
+        guard let sel = selection, let p = photo(sel), !trashBusy else { return }
+        if toEdit.contains(sel) {
+            toEdit.remove(sel)
+            status = "\(p.stem) taken off the photos to edit."
+        } else {
+            toEdit.insert(sel)
+            status = "\(p.stem) added to the photos to edit (\(count(.toEdit)) in To Edit, ⌘5). A opens it in Affinity."
+        }
+        markSeen()
+        saveReview()
+        if filter == .toEdit { keepSelectionVisible() }
+    }
+
+    /// The photos to edit, and how many of them have an edit file next to them already.
+    var editProgress: (done: Int, total: Int) {
+        let queued = photos.filter { toEdit.contains($0.id) }
+        return (queued.filter(Review.isEdited).count, queued.count)
     }
 
     /// Mark All as Sorted: every photo here joins the sorted ones; the next new photos are the next card's.
@@ -636,7 +665,7 @@ final class CullModel: ObservableObject {
 
     /// The end of a pass (a finished move to the Trash): what was looked at or marked is sorted now.
     private func finishPass(marked: Set<String>) {
-        let st = Review.finish(ReviewState(sorted: sortedIDs, seen: seen), photos: photos.map(\.id), marked: marked)
+        let st = Review.finish(ReviewState(sorted: sortedIDs, seen: seen, toEdit: toEdit), photos: photos.map(\.id), marked: marked)
         sortedIDs = st.sorted; seen = st.seen
         saveReview()
     }
@@ -1572,6 +1601,8 @@ struct Tile: View, Equatable {
     var hint: Sharpness.Hint? = nil
     var cloud: CloudState? = nil
     var stack: TileStack? = nil
+    /// To edit later: nil, false (waiting) or true (an edit file sits next to it).
+    var edited: Bool? = nil
     var onStack: () -> Void = {}
 
     /// What the tile shows; the stack action is left out (it follows the entry, which `stack` and `photo` cover).
@@ -1579,14 +1610,33 @@ struct Tile: View, Equatable {
     /// own values didn't change are skipped instead of laid out again.
     nonisolated static func == (a: Tile, b: Tile) -> Bool {
         a.photo == b.photo && a.mark == b.mark && a.selected == b.selected && a.uploading == b.uploading
-            && a.hint == b.hint && a.cloud == b.cloud && a.stack == b.stack
+            && a.hint == b.hint && a.cloud == b.cloud && a.stack == b.stack && a.edited == b.edited
     }
 
     private var isClosedStack: Bool { if case .closed? = stack { return true }; return false }
     private var isOpenFrame: Bool { if case .frame? = stack { return true }; return false }
 
+    /// What VoiceOver says for the tile, as one element: the name, the files, the mark and every badge in words.
+    private var spoken: String {
+        var parts = [photo.stem, photo.hasPair ? "JPEG and RAW" : (photo.jpeg != nil ? "JPEG only" : "RAW only")]
+        if let mark { parts.append(mark.label) }
+        if let edited { parts.append(edited ? "edited" : "to edit") }
+        if case .closed(let n, let s)? = stack {
+            parts.append("stack of \(n)")
+            if s.removing > 0 { parts.append("\(s.removing) other\(s.removing == 1 ? "" : "s") to remove") }
+            if s.picks > 0 { parts.append("\(s.picks) other\(s.picks == 1 ? "" : "s") picked") }
+        }
+        if hint == .sharpest { parts.append("sharpest of its burst") } else if hint == .soft { parts.append("maybe soft") }
+        if case .error? = cloud { parts.append("upload failed") } else if uploading || cloud?.isPending == true { parts.append("still uploading") }
+        return parts.joined(separator: ", ")
+    }
+
     var body: some View {
         card
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(spoken)
+            .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+            .accessibilityHint("Space or Return looks closer")
             // A closed stack shows the edges of the frames under its cover, as a pile of prints.
             .background {
                 if isClosedStack {
@@ -1611,7 +1661,14 @@ struct Tile: View, Equatable {
             .aspectRatio(3 / 2, contentMode: .fit)    // the X-T4's shape: landscape photos fill the tile exactly
             .clipped()
             .overlay(alignment: .topLeading) {
-                if let mark { MarkLabel(mark: mark).padding(6) }
+                HStack(spacing: 4) {
+                    if let mark { MarkLabel(mark: mark) }
+                    if let edited {
+                        GlassChip(text: edited ? "Edited" : "To Edit", symbol: edited ? "checkmark" : "pencil",
+                                  tint: edited ? .green : .blue, stain: .faint)
+                    }
+                }
+                .padding(6)
             }
             .overlay(alignment: .bottomLeading) {
                 if let hint { SharpnessBadge(hint: hint).padding(6) }
@@ -1675,7 +1732,10 @@ struct Tile: View, Equatable {
 /// The timing of the grid's own motion.
 enum Motion {
     /// Opening or closing a stack: the frames are dealt out of the pile (and gathered back), the rows below make room.
-    static let stack = Animation.smooth(duration: 0.4)
+    /// None with Reduce Motion on (System Settings ▸ Accessibility ▸ Display): the grid changes at once.
+    static var stack: Animation? {
+        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .smooth(duration: 0.4)
+    }
 }
 
 struct GridPane: View {
@@ -1774,7 +1834,9 @@ struct GridPane: View {
                  uploading: entry.photos.contains { id in model.photo(id).map(model.isUploading) ?? false },
                  hint: model.hints[p.id],
                  cloud: SyncSummary.worst(entry.photos.compactMap { model.cloud[$0] }),
-                 stack: tileStack(entry), onStack: { toggle(stackKey(entry)) })
+                 stack: tileStack(entry),
+                 edited: model.toEdit.contains(p.id) ? Review.isEdited(p) : nil,
+                 onStack: { toggle(stackKey(entry)) })
                 .equatable()
                 // A closed stack holds its other frames' places under the cover: opening deals them out from here.
                 .background {
@@ -2506,6 +2568,9 @@ struct BurstStrip: View {
             .contentShape(Rectangle())
             .onTapGesture { model.selection = p.id }
             .help(p.stem + (mark.map { " · " + $0.label } ?? ""))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Frame \((frames.firstIndex(of: p.id) ?? 0) + 1) of \(frames.count), \(p.stem)" + (mark.map { ", " + $0.label } ?? ""))
+            .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     }
 
     private func markDot(_ m: Mark) -> some View {
@@ -3167,7 +3232,7 @@ struct KeyHelp: View {
         let marks = [("P", "pick"), ("X", "delete both"), ("J", "keep JPEG"), ("R", "keep RAW"), ("U", "clear")]
         if compact { return marks + [("I", "details")] }
         return loupe ? marks + [("Z", "100%"), ("F", "focus point"), ("Tab", "RAW"), ("Esc", "grid")]
-                     : marks + [("Space", "look closer"), ("S", "stack"), ("I", "details"), ("A", "Affinity"), ("⌘⌫", "to Trash"), ("⌘Z", "undo")]
+                     : marks + [("E", "to edit"), ("Space", "look closer"), ("S", "stack"), ("I", "details"), ("A", "Affinity"), ("⌘⌫", "to Trash"), ("⌘Z", "undo")]
     }
     var body: some View {
         HStack(spacing: 14) {
@@ -3207,7 +3272,13 @@ struct FilterBar: View {
             .fixedSize()
             .accessibilityLabel("Show")
             Spacer(minLength: 12)
-            SortProgress().font(.system(size: 12)).fixedSize()
+            if model.filter == .toEdit {
+                let e = model.editProgress
+                Text("\(e.done.formatted()) of \(e.total.formatted()) edited").monospacedDigit().foregroundStyle(.secondary)
+                    .help("A photo counts as edited once an Affinity, TIFF or PSD file with its name sits next to it")
+            } else {
+                SortProgress().font(.system(size: 12)).fixedSize()
+            }
             Spacer(minLength: 12)
             viewMenu
         }
@@ -3534,6 +3605,7 @@ struct ContentView: View {
         case .unmarked: return "Everything Is Marked"
         case .picks: return "No Picks Yet"
         case .removing: return "Nothing to Remove"
+        case .toEdit: return "Nothing to Edit"
         }
     }
 
@@ -3543,6 +3615,7 @@ struct ContentView: View {
         case .unmarked: return "Every photo has a mark."
         case .picks: return "Press P on a photo to pick it."
         case .removing: return "Press X, J or R on a photo to mark what to remove."
+        case .toEdit: return "Press E on a photo you want to edit later. It counts as edited once an Affinity file with its name sits next to it."
         }
     }
 
@@ -3566,7 +3639,8 @@ struct ContentView: View {
             case "j": model.mark(.jpegOnly)
             case "r": model.mark(.rawOnly)
             case "u", "0": model.mark(nil)
-            case "a", "e": model.openInAffinity()
+            case "a": model.openInAffinity()
+            case "e": model.toggleEdit()
             case "f": if model.loupe { model.zoomToFocus() } else { model.loupe = true; model.zoomToFocus() }
             case "g": model.showFocus.toggle()
             case "i": model.showInfo.toggle()
@@ -3629,6 +3703,7 @@ struct FujiCullApp: App {
                 Divider()
                 Button("Open or Close Stack") { withAnimation(Motion.stack) { model.toggleStack() } }.disabled(!model.stackBursts || model.loupe)
                 Divider()
+                Button("Add to or Remove from To Edit") { model.toggleEdit() }
                 Button("Open in Affinity") { model.openInAffinity() }
                 Button("Show Details") { model.showInfo.toggle() }.keyboardShortcut("i")
                 Button("Show in Finder") { model.showInFinder() }.keyboardShortcut("r", modifiers: [.command, .shift])
