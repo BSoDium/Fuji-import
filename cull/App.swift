@@ -2382,9 +2382,12 @@ enum SelfSnapshot {
                 return
             }
             // FUJI_CULL_SNAPSHOT_WIDTH=900 sizes the window first; FUJI_CULL_SNAPSHOT_INFO=1 opens the details panel.
-            if let w = Double(env["FUJI_CULL_SNAPSHOT_WIDTH"] ?? "") {
-                var f = window.frame; f.size.width = w; window.setFrame(f, display: true)
-            }
+            // Always sized (1360 x 900 unless asked): a run would otherwise get the size the last one left behind.
+            var f = window.frame
+            f.size.width = Double(env["FUJI_CULL_SNAPSHOT_WIDTH"] ?? "") ?? 1360
+            let h = Double(env["FUJI_CULL_SNAPSHOT_HEIGHT"] ?? "") ?? 900
+            f.origin.y += f.size.height - h; f.size.height = h
+            window.setFrame(f, display: true)
             if env["FUJI_CULL_SNAPSHOT_INFO"] == "1" { NotificationCenter.default.post(name: details, object: nil) }
             if let st = env["FUJI_CULL_SNAPSHOT_STACK"] { NotificationCenter.default.post(name: stacks, object: st) }
             var report = "window: \(Int(window.frame.width))x\(Int(window.frame.height)) title: \(window.title) subtitle: \(window.subtitle)\n"
@@ -2503,8 +2506,14 @@ enum SelfSnapshot {
             }
         }
         lastMethod = "self-drawn"
-        guard let view = window.contentView?.superview ?? window.contentView,
-              let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return false }
+        guard let view = window.contentView?.superview ?? window.contentView else { return false }
+        // At 2x, as a Retina screen shows it, even when the window's screen can't be asked (locked).
+        let scale: CGFloat = 2
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(view.bounds.width * scale),
+                                         pixelsHigh: Int(view.bounds.height * scale), bitsPerSample: 8,
+                                         samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                         colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return false }
+        rep.size = view.bounds.size
         view.cacheDisplay(in: view.bounds, to: rep)
         guard let png = rep.representation(using: .png, properties: [:]) else { return false }
         return (try? png.write(to: URL(fileURLWithPath: path))) != nil
