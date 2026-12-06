@@ -14,11 +14,26 @@ final class Previews: @unchecked Sendable {
     // thousands at a large thumbnail size can't grow without bound.
     init() { cache.countLimit = 600; cache.totalCostLimit = 512 << 20 }
 
+    /// Decodes run a few at a time (one per performance core is plenty for JPEG): a fast scroll asks for hundreds
+    /// of tiles, and running them all at once only makes every one of them late.
+    private let gate = DecodeGate(width: max(2, min(6, ProcessInfo.processInfo.activeProcessorCount / 2)))
+
+    private static func key(_ url: URL, _ maxPixels: Int) -> NSString { "\(url.path)#\(maxPixels)" as NSString }
+
+    /// The image if it is already decoded: a tile that scrolls back into view shows it in its first frame, with no
+    /// spinner and no task.
+    func cached(_ url: URL, maxPixels: Int) -> CGImage? { cache.object(forKey: Self.key(url, maxPixels)) }
+
     /// A downsampled image of the JPEG. Reading it downloads it if Nextcloud keeps it online only; the RAW is never
-    /// touched (Photo.previewURL is the JPEG or nothing).
+    /// touched (Photo.previewURL is the JPEG or nothing). A request whose tile has scrolled away before its turn
+    /// (the calling task is cancelled) is dropped without reading the file.
     func image(_ url: URL, maxPixels: Int) async -> CGImage? {
-        let key = "\(url.path)#\(maxPixels)" as NSString
+        let key = Self.key(url, maxPixels)
         if let hit = cache.object(forKey: key) { return hit }
+        guard await gate.enter() else { return nil }
+        defer { Task { await gate.leave() } }
+        if let hit = cache.object(forKey: key) { return hit }   // decoded by another tile while this one waited
+        if Task.isCancelled { return nil }
         let img: CGImage? = await Task.detached(priority: .userInitiated) {
             guard let src = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary)
             else { return nil }
@@ -35,6 +50,38 @@ final class Previews: @unchecked Sendable {
     }
 }
 
+/// At most `width` decodes at once. Waiting is cancellable: a waiter whose task is cancelled gives up its place
+/// (enter returns false), so tiles that flew past during a fast scroll never decode at all.
+actor DecodeGate {
+    private let width: Int
+    private var running = 0
+    private var waiting: [(id: UUID, resume: CheckedContinuation<Bool, Never>)] = []
+
+    init(width: Int) { self.width = width }
+
+    func enter() async -> Bool {
+        if Task.isCancelled { return false }
+        if running < width { running += 1; return true }
+        let id = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
+                if Task.isCancelled { c.resume(returning: false) } else { waiting.append((id, c)) }
+            }
+        } onCancel: {
+            Task { await self.cancel(id) }
+        }
+    }
+
+    func leave() {
+        // The most recent waiter first: during a scroll that is the tile now on screen, not one long gone.
+        if let next = waiting.popLast() { next.resume.resume(returning: true) } else { running -= 1 }
+    }
+
+    private func cancel(_ id: UUID) {
+        if let i = waiting.firstIndex(where: { $0.id == id }) { waiting.remove(at: i).resume.resume(returning: false) }
+    }
+}
+
 struct PreviewImage: View {
     let url: URL?
     let maxPixels: Int
@@ -42,8 +89,10 @@ struct PreviewImage: View {
     @State private var failed = false
 
     var body: some View {
+        // Already decoded (scrolling back): drawn at once rather than a frame later from the task.
+        let shown = image ?? url.flatMap { Previews.shared.cached($0, maxPixels: maxPixels) }
         ZStack {
-            if let image {
+            if let image = shown {
                 Image(decorative: image, scale: 1).resizable().interpolation(.high).aspectRatio(contentMode: .fit)
             } else if url == nil {
                 VStack(spacing: 6) {
@@ -60,8 +109,11 @@ struct PreviewImage: View {
         .task(id: "\(url?.path ?? "")#\(maxPixels)") {
             image = nil; failed = false
             guard let url else { return }
-            image = await Previews.shared.image(url, maxPixels: maxPixels)
-            failed = image == nil
+            if let hit = Previews.shared.cached(url, maxPixels: maxPixels) { image = hit; return }
+            let img = await Previews.shared.image(url, maxPixels: maxPixels)
+            if Task.isCancelled { return }      // scrolled away: not a failure, it loads when it comes back
+            image = img
+            failed = img == nil
         }
     }
 }
@@ -107,10 +159,18 @@ struct SystemTrash: Trasher {
 final class CullModel: ObservableObject {
     @Published private(set) var folder: URL?
     @Published private(set) var photos: [Photo] = [] {
-        didSet { index = Dictionary(photos.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a }) }
+        didSet {
+            index = Dictionary(photos.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
+            layoutRevision &+= 1
+        }
     }
     private var index: [String: Int] = [:]
-    @Published private(set) var marks: [String: Mark] = [:]
+    @Published private(set) var marks: [String: Mark] = [:] { didSet { layoutRevision &+= 1 } }
+    /// Bumped whenever anything the grid's layout depends on changes, so the layout is worked out once per change
+    /// and not on every redraw (the grid redraws while scrolling, as tiles load and hints arrive).
+    private var layoutRevision = 0
+    private var entriesCache: (rev: Int, value: [Stacks.Entry])?
+    private var sectionsCache: (rev: Int, cols: Int, value: [GridLayout.Section])?
     @Published var selection: String? {
         didSet {
             guard selection != oldValue else { return }
@@ -138,19 +198,27 @@ final class CullModel: ObservableObject {
     @Published private(set) var cloudRevision = 0
     private(set) var fileCloud: [URL: CloudState] = [:]
     private var cloudBusy = false
-    @Published private(set) var sharpness: [String: Double] = [:]
+    @Published private(set) var sharpness: [String: Double] = [:] { didSet { layoutRevision &+= 1 } }
     @Published private(set) var hints: [String: Sharpness.Hint] = [:]
     private var measuring = Set<String>()
+    /// Scores measured but not yet published: they are handed to the grid together, a few times a second, so a
+    /// fast scroll through bursts doesn't relayout the grid for every frame measured.
+    private var measured: [String: Double] = [:]
+    private var flushScheduled = false
     private let measureQueue: OperationQueue = {
         let q = OperationQueue()
         q.maxConcurrentOperationCount = 2
         q.qualityOfService = .utility
         return q
     }()
-    @Published var filter: Filter = .all { didSet { keepSelectionVisible() } }
+    @Published var filter: Filter = .all { didSet { layoutRevision &+= 1; keepSelectionVisible() } }
     /// Bursts drawn as stacks in the grid (All and Unmarked; Picks and To Remove list every frame).
     @Published var stackBursts = UserDefaults.standard.object(forKey: Stacks.enabledKey) as? Bool ?? true {
-        didSet { UserDefaults.standard.set(stackBursts, forKey: Stacks.enabledKey); keepSelectionVisible() }
+        didSet {
+            layoutRevision &+= 1
+            UserDefaults.standard.set(stackBursts, forKey: Stacks.enabledKey)
+            keepSelectionVisible()
+        }
     }
     /// The longest pause between two frames of one burst, in seconds.
     @Published var burstGap: Double = {
@@ -165,11 +233,11 @@ final class CullModel: ObservableObject {
     }
     /// The grid in sections by the day the photos were taken, as Photos' Days view.
     @Published var groupByDay = UserDefaults.standard.object(forKey: "groupByDay") as? Bool ?? true {
-        didSet { UserDefaults.standard.set(groupByDay, forKey: "groupByDay") }
+        didSet { layoutRevision &+= 1; UserDefaults.standard.set(groupByDay, forKey: "groupByDay") }
     }
     /// Open stacks, by burst key (the burst's first frame).
-    @Published var openStacks: Set<String> = []
-    private(set) var bursts: [[String]] = []
+    @Published var openStacks: Set<String> = [] { didSet { layoutRevision &+= 1 } }
+    private(set) var bursts: [[String]] = [] { didSet { layoutRevision &+= 1 } }
     private var burstOf: [String: [String]] = [:]
     @Published var status = ""
     @Published var pendingPlan: Plan?
@@ -205,26 +273,40 @@ final class CullModel: ObservableObject {
         }
     }
 
-    var selected: Photo? { selection.flatMap { id in photos.first { $0.id == id } } }
+    var selected: Photo? { selection.flatMap(photo) }
 
     /// What the grid shows: photos, closed stacks and the frames of open ones.
     var entries: [Stacks.Entry] {
+        if let c = entriesCache, c.rev == layoutRevision { return c.value }
         let shown = visible.map(\.id)
-        guard stackBursts, filter == .all || filter == .unmarked else { return shown.map { .photo($0) } }
-        return Stacks.entries(shown: shown, bursts: bursts, open: openStacks, scores: sharpness)
+        let value: [Stacks.Entry]
+        if stackBursts, filter == .all || filter == .unmarked {
+            value = Stacks.entries(shown: shown, bursts: bursts, open: openStacks, scores: sharpness)
+        } else {
+            value = shown.map { .photo($0) }
+        }
+        entriesCache = (layoutRevision, value)
+        return value
     }
 
     /// The grid as laid out on screen for `columns` columns: days, rows, open stacks on rows of their own.
     var sections: [GridLayout.Section] { sections(cols: columns) }
 
     func sections(cols: Int) -> [GridLayout.Section] {
+        if let c = sectionsCache, c.rev == layoutRevision, c.cols == cols { return c.value }
         let entries = entries
-        guard groupByDay else { return GridLayout.sections(entries, cols: cols) }
-        let cal = Calendar.current
-        var day: [String: Date] = [:]
-        for e in entries { let id = e.photos.first ?? e.id; day[id] = cal.startOfDay(for: photo(id)?.date ?? .distantPast) }
-        let days = day
-        return GridLayout.sections(entries, cols: cols) { e in days[e.photos.first ?? e.id] ?? .distantPast }
+        let value: [GridLayout.Section]
+        if groupByDay {
+            let cal = Calendar.current
+            var day: [String: Date] = [:]
+            for e in entries { let id = e.photos.first ?? e.id; day[id] = cal.startOfDay(for: photo(id)?.date ?? .distantPast) }
+            let days = day
+            value = GridLayout.sections(entries, cols: cols) { e in days[e.photos.first ?? e.id] ?? .distantPast }
+        } else {
+            value = GridLayout.sections(entries, cols: cols)
+        }
+        sectionsCache = (layoutRevision, cols, value)
+        return value
     }
 
     /// The photos the arrow keys step through: the grid's entries (a closed stack is one step), or in the loupe
@@ -482,18 +564,36 @@ final class CullModel: ObservableObject {
 
     /// Measures sharpness for this photo and the rest of its burst (hints compare frames within a burst). Reads
     /// the JPEGs only, which the grid reads anyway.
+    /// Only frames of a burst are measured: the scores are only ever compared within a burst (hints, the cover,
+    /// the loupe's relative figure), and each one decodes the JPEG at 1600 px.
     func requestSharpness(_ p: Photo) {
-        let burst = burstOf[p.id] ?? [p.id]
-        for id in burst where sharpness[id] == nil && !measuring.contains(id) {
-            guard let url = photos.first(where: { $0.id == id })?.jpeg else { continue }
+        guard let burst = burstOf[p.id], burst.count >= 2 else { return }
+        for id in burst where sharpness[id] == nil && measured[id] == nil && !measuring.contains(id) {
+            guard let url = photo(id)?.jpeg else { continue }
             measuring.insert(id)
             measureQueue.addOperation { [weak self] in
                 let v = FullImages.sharpness(url)
                 DispatchQueue.main.async {
                     guard let self else { return }
                     self.measuring.remove(id)
-                    if let v { self.keepingCover { self.sharpness[id] = v; self.updateHints() } }
+                    if let v { self.measured[id] = v; self.scheduleFlush() }
                 }
+            }
+        }
+    }
+
+    private func scheduleFlush() {
+        guard !flushScheduled else { return }
+        flushScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            guard let self else { return }
+            self.flushScheduled = false
+            let batch = self.measured
+            self.measured = [:]
+            guard !batch.isEmpty else { return }
+            self.keepingCover {
+                self.sharpness.merge(batch) { _, new in new }
+                self.updateHints()
             }
         }
     }
@@ -1763,8 +1863,11 @@ struct SyncTitleItem: CustomizableToolbarContent {
                             // Drive, so the line visibly moves instead of reading as a static count.
                             UploadRing(progress: progress)
                         } else {
+                            // Monochrome, in the label's own style: every stroke of the symbol (the check or arrow
+                            // inside the cloud too) then has the weight of the 11 pt text beside it. Hierarchical
+                            // rendering drew the inner mark at a fraction of the label's contrast, so it vanished.
                             Image(systemName: symbol)
-                                .symbolRenderingMode(.hierarchical)
+                                .symbolRenderingMode(.monochrome)
                                 .foregroundStyle(summary.errors > 0 ? AnyShapeStyle(Color.red) : AnyShapeStyle(.secondary))
                         }
                         Text(summary.short).foregroundStyle(.secondary).monospacedDigit()
@@ -1781,34 +1884,43 @@ struct SyncTitleItem: CustomizableToolbarContent {
     }
 }
 
-/// A hairline progress ring that sits in exactly the space an SF Symbol would at the current font: it is drawn
-/// over a hidden `circle` symbol, so its size, baseline and side bearings (hence the gap to the label) match the
-/// symbols the other sync states show. The stock mini circular ProgressView is a filled pie, too heavy next to 11 pt
-/// text. Line weight follows the font's regular stroke (about 1/10 of the point size); track at low contrast.
+/// The upload progress ring, drawn with the `circle` SF Symbol itself so its stroke is the symbol's own stroke at the
+/// current font, the same weight as the text beside it and as the cloud symbols the other states show (a ring stroked
+/// by hand at a fraction of the point size came out thinner than the text, nearly invisible at 11 pt). The track is
+/// the symbol in a quieter style; the done part is the same symbol in the label's style, revealed by a wedge that
+/// sweeps clockwise from 12 o'clock.
 struct UploadRing: View {
     let progress: Double
 
     var body: some View {
-        Image(systemName: "circle")
-            .hidden()
-            .overlay {
-                GeometryReader { g in
-                    let d = min(g.size.width, g.size.height) * 0.86
-                    let w = max(1, d * 0.12)
-                    ZStack {
-                        Circle().stroke(.quaternary, lineWidth: w)
-                        Circle()
-                            .trim(from: 0, to: max(0.02, min(1, progress)))
-                            .stroke(.secondary, style: StrokeStyle(lineWidth: w, lineCap: .round))
-                            .rotationEffect(.degrees(-90))
-                    }
-                    .frame(width: d - w, height: d - w)
-                    .frame(width: g.size.width, height: g.size.height)
-                }
-            }
-            .animation(.easeInOut(duration: 0.35), value: progress)
-            .accessibilityLabel("Upload progress")
-            .accessibilityValue(Text(progress, format: .percent.precision(.fractionLength(0))))
+        ZStack {
+            Image(systemName: "circle").foregroundStyle(.tertiary)
+            Image(systemName: "circle").foregroundStyle(.secondary)
+                .mask(Wedge(fraction: max(0.02, min(1, progress))))
+        }
+        .symbolRenderingMode(.monochrome)
+        .animation(.easeInOut(duration: 0.35), value: progress)
+        .accessibilityLabel("Upload progress")
+        .accessibilityValue(Text(progress, format: .percent.precision(.fractionLength(0))))
+    }
+}
+
+/// A pie slice from 12 o'clock, clockwise, `fraction` of a full turn; animatable, so the ring grows smoothly.
+struct Wedge: Shape {
+    var fraction: Double
+    var animatableData: Double {
+        get { fraction }
+        set { fraction = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let c = CGPoint(x: rect.midX, y: rect.midY)
+        let r = max(rect.width, rect.height)     // well past the symbol's edge
+        var p = Path()
+        p.move(to: c)
+        p.addArc(center: c, radius: r, startAngle: .degrees(-90), endAngle: .degrees(-90 + 360 * fraction), clockwise: false)
+        p.closeSubpath()
+        return p
     }
 }
 
@@ -2490,15 +2602,19 @@ enum SelfSnapshot {
     static let trashDialog = Notification.Name("FujiCullSnapshotTrashDialog")
     static let details = Notification.Name("FujiCullSnapshotDetails")
     static let stacks = Notification.Name("FujiCullSnapshotStacks")
-    /// FUJI_CULL_SNAPSHOT_SYNC=794/1205 (snapshot runs only): draw the title as if that many of that many files were
+    /// FUJI_CULL_SNAPSHOT_SYNC=794/1205 or 1205/1205 or 790/1205/4 or local (snapshot runs only): draw the title as if that many of that many files were
     /// up and the rest still uploading, to show the upload progress without a real Nextcloud folder.
     nonisolated static var syncOverride: SyncSummary? {
         let env = ProcessInfo.processInfo.environment
         guard env["FUJI_CULL_SNAPSHOT"] != nil, let v = env["FUJI_CULL_SNAPSHOT_SYNC"] else { return nil }
+        // "up/total" as above; "up/total/errors" makes that many of the rest fail; "local" is a folder outside Nextcloud.
+        if v == "local" { return SyncSummary([CloudState.local, .local]) }
         let parts = v.split(separator: "/").compactMap { Int($0) }
-        guard parts.count == 2, parts[0] <= parts[1] else { return nil }
+        guard parts.count >= 2, parts[0] <= parts[1] else { return nil }
+        let errors = parts.count > 2 ? min(parts[2], parts[1] - parts[0]) : 0
         return SyncSummary(Array(repeating: CloudState.uploaded, count: parts[0])
-                           + Array(repeating: CloudState.uploading, count: parts[1] - parts[0]))
+                           + Array(repeating: CloudState.error("snapshot"), count: errors)
+                           + Array(repeating: CloudState.uploading, count: parts[1] - parts[0] - errors))
     }
     private static var lastMethod = ""
 
