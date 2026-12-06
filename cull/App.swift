@@ -1272,45 +1272,62 @@ struct InfoPanel: View {
 /// keeps its title for the Window menu and Mission Control); before that, the state is the plain-text subtitle.
 struct TitleWithSyncState: ViewModifier {
     let folder: URL?
-    let summary: SyncSummary
     let fallback: String
 
     func body(content: Content) -> some View {
         if #available(macOS 26, *), folder != nil {
+            // The title itself is drawn by SyncTitleItem, inside the customisable toolbar: a second, plain
+            // .toolbar here would turn customisation off for the whole window.
             content
                 .navigationTitle(folder?.lastPathComponent ?? "Fuji Cull")
                 .toolbar(removing: .title)
-                .toolbar {
-                    ToolbarItem(placement: .navigation) { title }
-                        .sharedBackgroundVisibility(.hidden)
-                }
         } else {
             content
                 .navigationTitle(folder?.lastPathComponent ?? "Fuji Cull")
                 .navigationSubtitle(folder == nil ? "" : fallback)
         }
     }
+}
 
-    private var title: some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(folder?.lastPathComponent ?? "")
-                .font(.system(size: 15, weight: .semibold))
-                .lineLimit(1).truncationMode(.middle)
-            if let symbol = summary.symbol {
-                HStack(spacing: 4) {
-                    Image(systemName: symbol)
-                        .symbolRenderingMode(.hierarchical)
-                        .foregroundStyle(summary.errors > 0 ? AnyShapeStyle(Color.red) : AnyShapeStyle(.secondary))
-                    Text(summary.short).foregroundStyle(.secondary)
-                }
-                .font(.system(size: 11))
-                .lineLimit(1)
-            }
+/// The folder name with its Nextcloud state underneath, as iCloud Drive shows it in the Finder: a symbol and a
+/// few words, the full story in the tooltip. macOS 26 only; earlier systems keep the plain title and subtitle.
+struct SyncTitleItem: CustomizableToolbarContent {
+    let folder: URL?
+    let summary: SyncSummary
+
+    var body: some CustomizableToolbarContent {
+        if #available(macOS 26, *) {
+            ToolbarItem(id: "title", placement: .navigation) { label }
+                .customizationBehavior(.disabled)
+                .sharedBackgroundVisibility(.hidden)
+        } else {
+            ToolbarItem(id: "title", placement: .navigation) { EmptyView() }
+                .customizationBehavior(.disabled)
         }
-        .fixedSize()
-        .padding(.horizontal, 4)
-        .help(summary.detail)
-        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private var label: some View {
+        if let folder {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(folder.lastPathComponent)
+                    .font(.system(size: 15, weight: .semibold))
+                    .lineLimit(1).truncationMode(.middle)
+                if let symbol = summary.symbol {
+                    HStack(spacing: 4) {
+                        Image(systemName: symbol)
+                            .symbolRenderingMode(.hierarchical)
+                            .foregroundStyle(summary.errors > 0 ? AnyShapeStyle(Color.red) : AnyShapeStyle(.secondary))
+                        Text(summary.short).foregroundStyle(.secondary)
+                    }
+                    .font(.system(size: 11))
+                    .lineLimit(1)
+                }
+            }
+            .fixedSize()
+            .padding(.horizontal, 4)
+            .help(summary.detail)
+            .accessibilityElement(children: .combine)
+        }
     }
 }
 
@@ -1361,7 +1378,7 @@ struct TrashSheet: View {
                 }
                 .padding(8)
             }
-            .frame(height: plan.items.count > 4 ? 200 : 104)
+            .frame(height: plan.items.count > 4 ? 226 : 120)   // one or two full rows of 120 pt thumbnails with names
             .background(Color.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.white.opacity(0.08)))
 
@@ -1596,6 +1613,7 @@ struct ContentView: View {
         // A customisable toolbar: right-click it for Icon and Text / Icon Only / Text Only, as in the Finder or Mail.
         // Icon Only is the default, as in Apple's own apps on macOS 26; the person's choice is kept after that.
         .toolbar(id: "cull") {
+            SyncTitleItem(folder: model.folder, summary: model.syncSummary)
             ToolbarItem(id: "folder", placement: .navigation) {
                 Button { model.chooseFolder() } label: { Label("Folder", systemImage: "folder") }
                     .help("Choose the folder to cull (⌘O)")
@@ -1631,7 +1649,7 @@ struct ContentView: View {
         .sheet(isPresented: Binding(get: { model.pendingPlan != nil }, set: { if !$0 { model.pendingPlan = nil } })) {
             if let plan = model.pendingPlan { TrashSheet(plan: plan) }
         }
-        .modifier(TitleWithSyncState(folder: model.folder, summary: model.syncSummary, fallback: subtitle))
+        .modifier(TitleWithSyncState(folder: model.folder, fallback: subtitle))
     }
 
     private enum KeyHelpSize { case full, compact }
