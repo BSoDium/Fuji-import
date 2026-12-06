@@ -226,23 +226,25 @@ test("macOS refusing permission stops the move; everything keeps its mark, the e
     check(TrashDenial.isPermission(posix) && !TrashDenial.isPermission(CocoaError(.fileWriteUnknown)), "classifier")
 }
 
-test("progress counts every file; Stop ends the move, what wasn't tried keeps its mark, undo puts back the rest") {
+test("progress counts every file; Stop ends after the photo in hand, what wasn't tried keeps its mark, undo puts back the rest") {
     let d = tempDir()
     for n in ["A", "B", "C", "D"] { touch(d, "\(n).JPG"); touch(d, "\(n).RAF") }
     let s = try session(d), trash = FakeTrash()
     for id in ["a", "b", "c", "d"] { s.setMark(.reject, for: id) }
     var seen: [(Int, Int)] = []
-    let r = s.apply(s.plan(), trasher: trash, progress: { seen.append(($0, $1)) }, stop: { seen.count >= 3 })
+    var told: [String] = []
+    let r = s.apply(s.plan(), trasher: trash, progress: { seen.append(($0, $1)) },
+                    moved: { told.append($0.original.lastPathComponent) }, stop: { seen.count >= 3 })
     check(r.stopped, "stopped")
-    check(r.moved.count == 3, "three files moved before Stop: \(r.moved.count)")
-    check(r.notTried == 5, "five not tried: \(r.notTried)")
-    check(seen.map(\.0) == [1, 2, 3] && seen.allSatisfy { $0.1 == 8 }, "progress: \(seen)")
-    check(s.marks["a"] == nil && s.marks["b"] == .reject && s.marks["c"] == .reject && s.marks["d"] == .reject,
-          "A done, B half done keeps its mark, C and D untouched: \(s.marks)")
-    check(s.photo("b")?.jpeg == nil && s.photo("b")?.raw != nil, "B's listing matches the folder")
+    check(r.moved.count == 4, "Stop pressed during B: B's RAW goes with its JPEG: \(r.moved.count)")
+    check(told.sorted() == r.moved.map(\.original.lastPathComponent).sorted(), "each moved file told as it went: \(told)")
+    check(r.notTried == 4, "four not tried: \(r.notTried)")
+    check(seen.map(\.0) == [1, 2, 3, 4] && seen.allSatisfy { $0.1 == 8 }, "progress: \(seen)")
+    check(s.marks["a"] == nil && s.marks["b"] == nil && s.marks["c"] == .reject && s.marks["d"] == .reject,
+          "A and B done, C and D untouched: \(s.marks)")
     check(exists(d.appendingPathComponent("C.JPG")) && exists(d.appendingPathComponent("D.RAF")), "files stay")
     _ = s.undo(trasher: trash)
-    check(["A.JPG", "A.RAF", "B.JPG"].allSatisfy { exists(d.appendingPathComponent($0)) }, "undo puts back what moved")
+    check(["A.JPG", "A.RAF", "B.JPG", "B.RAF"].allSatisfy { exists(d.appendingPathComponent($0)) }, "undo puts back what moved")
     let all = s.apply(s.plan(), trasher: trash)
     check(!all.stopped && all.moved.count == 8, "without Stop everything moves: \(all.moved.count)")
 }
@@ -791,6 +793,22 @@ test("photos to edit: kept with the sorted state, edited once an edit file sits 
     check(old.sorted == ["a"] && old.seen == ["b"] && old.toEdit.isEmpty, "older file")
     let st = Review.finish(ReviewState(sorted: [], seen: ["a"], toEdit: ["a", "b"]), photos: ["a", "b"], marked: [])
     check(st.toEdit == ["a", "b"], "the end of a pass keeps the photos to edit")
+}
+
+test("a damaged sorted.json keeps what still reads, is copied aside, and the end of a pass drops gone To Edit photos") {
+    let dir = tempDir("damaged")
+    let url = dir.appendingPathComponent("sorted.json")
+    try Data(#"{"/photos/one":{"sorted":["a"],"toEdit":["b"]},"/photos/two":{"sorted":42}}"#.utf8).write(to: url)
+    let store = ReviewStore(url: url)
+    let one = store.load(for: URL(fileURLWithPath: "/photos/one"))
+    check(one?.sorted == ["a"] && one?.toEdit == ["b"], "the folder that reads is kept: \(String(describing: one))")
+    check(store.load(for: URL(fileURLWithPath: "/photos/two")) == nil, "the damaged one starts over")
+    let aside = (try? fm.contentsOfDirectory(atPath: dir.path))?.filter { $0.hasPrefix("sorted.json.damaged-") } ?? []
+    check(aside.count == 1, "copied aside before anything is written: \(aside)")
+    try Data("not json".utf8).write(to: url)
+    check(store.load(for: URL(fileURLWithPath: "/photos/one")) == nil, "unreadable: nothing, not a crash")
+    let st = Review.finish(ReviewState(sorted: [], seen: [], toEdit: ["a", "gone"]), photos: ["a"], marked: [])
+    check(st.toEdit == ["a"], "a To Edit photo no longer in the folder is dropped: \(st.toEdit)")
 }
 
 try? fm.removeItem(at: runRoot)

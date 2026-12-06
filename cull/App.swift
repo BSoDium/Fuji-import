@@ -273,7 +273,7 @@ final class CullModel: ObservableObject {
     @Published var selection: String? {
         didSet {
             guard selection != oldValue else { return }
-            if !autoSelecting { markSeen() }
+            if !autoSelecting { markSeen(oldValue) }     // looked at once left: landing on a photo isn't a look
             showRAW = false
             if !focusStatus.isEmpty, status == focusStatus { status = "" }   // what F said was about the previous photo
             if !stackStatus.isEmpty, status == stackStatus { status = "" }
@@ -626,12 +626,13 @@ final class CullModel: ObservableObject {
         ReviewSaver.shared.save(ReviewState(sorted: sortedIDs, seen: seen, toEdit: toEdit), for: f, in: reviewStore)
     }
 
-    /// The selected photo was looked at; a selected closed stack counts for all its frames (passing over a stack
-    /// is a decision about the whole burst).
-    private func markSeen() {
-        guard let sel = selection, !sortedIDs.contains(sel) else { return }
+    /// A photo was looked at: the one the selection leaves (or the selected one, by default); a closed stack counts
+    /// for all its frames (passing over a stack is a decision about the whole burst).
+    private func markSeen(_ id: String?? = .none) {
+        let target: String? = id ?? selection
+        guard let sel = target, !sortedIDs.contains(sel) else { return }
         var ids = [sel]
-        if !loupe, case .stack(_, let frames, _)? = selectedEntry { ids = frames }
+        if !loupe, case .stack(_, let frames, _)? = entries.first(where: { $0.photos.contains(sel) }) { ids = frames }
         let add = ids.filter { !sortedIDs.contains($0) && !seen.contains($0) }
         guard !add.isEmpty else { return }
         seen.formUnion(add)
@@ -678,8 +679,9 @@ final class CullModel: ObservableObject {
 
     /// The end of a pass (a finished move to the Trash): what was looked at or marked is sorted now.
     private func finishPass(marked: Set<String>) {
+        markSeen()          // the photo in view when the move started was looked at too
         let st = Review.finish(ReviewState(sorted: sortedIDs, seen: seen, toEdit: toEdit), photos: photos.map(\.id), marked: marked)
-        sortedIDs = st.sorted; seen = st.seen
+        sortedIDs = st.sorted; seen = st.seen; toEdit = st.toEdit
         saveReview()
     }
 
@@ -1068,6 +1070,12 @@ final class CullModel: ObservableObject {
         keepSelectionVisible()
     }
 
+    /// Photos in the plan that are on the To Edit list and would lose their RAW (Delete Both, or Keep JPEG): the
+    /// Trash dialog says so before anything moves.
+    func editingInPlan(_ plan: Plan) -> [PlanItem] {
+        plan.items.filter { toEdit.contains($0.photoID) && ($0.mark == .reject || $0.mark == .jpegOnly) }
+    }
+
     /// Whether the folder still needs the person's one-time OK before files in it can be moved (cloud folders).
     var needsFolderGrant: Bool { folder.map(FolderAccess.needsGrant) ?? false }
 
@@ -1183,14 +1191,16 @@ final class CullModel: ObservableObject {
             let plan = s.plan(cloud: { CullModel.cloudState($0) }).limited(to: confirmed)
             let dropped = plan.dropped(from: confirmed).filter { id in !s.clearedAsChanged.contains { $0.lowercased() == id } }
             var last = 0.0
+            var logError: Error?
             let r = s.apply(plan, trasher: trasher, progress: { done, total in
                 let now = CACurrentMediaTime()
                 guard done == total || now - last > 1.0 / 30 else { return }     // the bar moves smoothly, the main thread isn't flooded
                 last = now
                 DispatchQueue.main.async { self.progressed(done, total) }
+            }, moved: { t in
+                // Logged file by file, so a quit or a crash part-way still leaves a record of where each file went.
+                do { try log.append([t]) } catch { if logError == nil { logError = error } }
             }, stop: { stop.isSet })
-            var logError: Error?
-            do { try log.append(r.moved) } catch { logError = error }
             let le = logError
             await MainActor.run { self.moved(r, plan: plan, dropped: dropped, logError: le, readError: nil, session: s) }
         }
@@ -1199,7 +1209,17 @@ final class CullModel: ObservableObject {
     /// The photos marked when the move started: they were decided on, so the pass that ends with the move sorted them.
     private var markedBeforeMove: Set<String> = []
 
-    /// The Stop button: the file being moved finishes, the rest stays marked.
+    /// Quit asked for while files are moving: stop after the photo in hand, then quit (see `moved`). Checking reads
+    /// only, so it never holds the quit.
+    private var quitWhenMoved = false
+    func shouldQuit() -> NSApplication.TerminateReply {
+        guard case .moving? = trashStep else { return .terminateNow }
+        quitWhenMoved = true
+        stopMoving()
+        return .terminateLater
+    }
+
+    /// The Stop button: the photo being moved finishes, the rest stays marked.
     func stopMoving() {
         guard case .moving(let done, let total, false)? = trashStep else { return }
         stopFlag.set()
@@ -1213,6 +1233,12 @@ final class CullModel: ObservableObject {
 
     private func moved(_ r: ApplyResult?, plan: Plan, dropped: [String], logError: Error?, readError: Error?, session s: Session) {
         trashStep = nil
+        defer {
+            if quitWhenMoved {     // marks are saved by the delegate's flush on the way out
+                quitWhenMoved = false
+                NSApp.reply(toApplicationShouldTerminate: true)
+            }
+        }
         guard session === s else { return }
         guard let r else {
             status = "Nothing moved: can't read \(s.folder.lastPathComponent) (\(readError?.localizedDescription ?? "?"))."
@@ -2925,7 +2951,7 @@ struct TrashFlowSheet: View {
             case .confirm(let plan)?:
                 TrashSheet(plan: plan)
             case .moving(let done, let total, let stopping)?:
-                TrashProgress(title: stopping ? "Stopping after this file…"
+                TrashProgress(title: stopping ? "Stopping after this photo…"
                                 : "Moving \(total.formatted()) file\(total == 1 ? "" : "s") to the Trash",
                               detail: "\(done.formatted()) of \(total.formatted()) · marks stay on anything not moved",
                               fraction: total > 0 ? Double(done) / Double(total) : 0,
@@ -2975,7 +3001,7 @@ struct TrashProgress: View {
                     Button("Stop", action: stop)
                         .keyboardShortcut(.cancelAction)
                         .disabled(stopping)
-                        .help("Finish the file being moved and stop. Everything not moved keeps its mark.")
+                        .help("Finish the photo being moved and stop. Everything not moved keeps its mark.")
                 }
             }
             .controlSize(.large)
@@ -2995,6 +3021,17 @@ struct TrashSheet: View {
     let plan: Plan
 
     private func count(_ m: Mark) -> Int { plan.items.filter { $0.mark == m }.count }
+
+    /// To Edit photos this move would take the RAW of, named, with what to do to keep them.
+    private var editingNote: String? {
+        let editing = model.editingInPlan(plan)
+        guard !editing.isEmpty else { return nil }
+        let n = editing.count, one = n == 1
+        let names = editing.prefix(3).compactMap { model.photo($0.photoID)?.stem }.joined(separator: ", ")
+        let more = n > 3 ? ", …" : ""
+        return "\(n) of these \(one ? "is" : "are") on your To Edit list and would lose \(one ? "its" : "their") RAW: "
+            + "\(names)\(more). To keep \(one ? "it" : "them"), cancel and change the mark."
+    }
     private var bytes: Int64 {
         plan.items.reduce(0) { sum, item in
             let p = model.photo(item.photoID)
@@ -3048,6 +3085,9 @@ struct TrashSheet: View {
                     Label("Last try, macOS refused to let Fuji Cull move files here (\(d.detail)). If you haven't changed its access since, this will stop again.",
                           systemImage: "lock")
                         .foregroundStyle(.orange)
+                }
+                if let note = editingNote {
+                    Label(note, systemImage: "pencil.slash").foregroundStyle(.orange)
                 }
                 if !plan.blocked.isEmpty {
                     let n = plan.blocked.count
@@ -3839,6 +3879,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         UserDefaults.standard.register(defaults: ["NSTreatUnknownArgumentsAsOpen": "NO"])
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    /// Quitting while files move to the Trash waits for the photo in hand, so no RAW is left without its JPEG and the
+    /// trash log is complete.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        MainActor.assumeIsolated { CullModel.current?.shouldQuit() ?? .terminateNow }
+    }
     /// Marks are written on a queue of their own: the last change is on disk before the app goes.
     func applicationWillTerminate(_ notification: Notification) { MarkSaver.shared.flush(); ReviewSaver.shared.flush() }
 

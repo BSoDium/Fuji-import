@@ -377,28 +377,33 @@ final class Session {
     }
 
     /// Moves the planned files. A file that fails stays, with its photo still marked. One undo step for the lot.
-    /// `progress` is told after each file (files done, files planned); when `stop` turns true, moving ends after the
-    /// file in hand and everything not tried keeps its mark, as after a refusal. Runs off the main thread in the app:
-    /// the caller must not touch the session until it returns.
+    /// `progress` is told after each file (files done, files planned), and `moved` as soon as a file is in the Trash
+    /// (the app logs it there and then, so quitting part-way never loses where a file went). When `stop` turns true,
+    /// moving ends after the photo in hand (a RAW never goes without its JPEG) and everything not tried keeps its
+    /// mark, as after a refusal. Runs off the main thread in the app: the caller must not touch the session until it
+    /// returns.
     func apply(_ plan: Plan, trasher: Trasher, fileManager fm: FileManager = .default,
-               progress: (Int, Int) -> Void = { _, _ in }, stop: () -> Bool = { false }) -> ApplyResult {
+               progress: (Int, Int) -> Void = { _, _ in }, moved: (Trashed) -> Void = { _ in },
+               stop: () -> Bool = { false }) -> ApplyResult {
         var result = ApplyResult()
         let photosBefore = photos, marksBefore = marks, signaturesBefore = signatures
         let total = plan.fileCount
         var done = 0
         for item in plan.items {
+            if result.denied == nil && !result.stopped && stop() { result.stopped = true }
             if result.denied != nil || result.stopped { result.notTried += item.files.count; continue }
             var allMoved = true
             for url in item.files {
-                if result.denied == nil && !result.stopped && stop() { result.stopped = true }
-                if result.denied != nil || result.stopped { result.notTried += 1; allMoved = false; continue }
+                if result.denied != nil { result.notTried += 1; allMoved = false; continue }
                 defer { done += 1; progress(done, total) }
                 guard fm.fileExists(atPath: url.path) else {
                     result.failed.append((url, "no longer in the folder")); allMoved = false; continue
                 }
                 do {
                     let to = try trasher.trash(url)
-                    result.moved.append(Trashed(original: url, inTrash: to))
+                    let t = Trashed(original: url, inTrash: to)
+                    result.moved.append(t)
+                    moved(t)
                     remove(url, from: item.photoID)
                 } catch {
                     result.failed.append((url, error.localizedDescription)); allMoved = false
@@ -559,10 +564,27 @@ struct ReviewStore {
 
     static var standard: ReviewStore { ReviewStore(url: AppSupport.dir.appendingPathComponent("sorted.json")) }
 
+    /// Every folder's state. A damaged file is never written over as if it were empty: what still reads is kept,
+    /// folder by folder, and the file as it was is copied aside first (sorted.json.damaged-<time>).
     private func read() -> [String: ReviewState] {
-        guard let data = try? Data(contentsOf: url),
-              let all = try? JSONDecoder().decode([String: ReviewState].self, from: data) else { return [:] }
+        guard let data = try? Data(contentsOf: url) else { return [:] }
+        if let all = try? JSONDecoder().decode([String: ReviewState].self, from: data) { return all }
+        setAside()
+        guard let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
+        var all: [String: ReviewState] = [:]
+        for (folder, value) in raw {
+            guard JSONSerialization.isValidJSONObject(value),
+                  let d = try? JSONSerialization.data(withJSONObject: value),
+                  let st = try? JSONDecoder().decode(ReviewState.self, from: d) else { continue }
+            all[folder] = st
+        }
         return all
+    }
+
+    private func setAside() {
+        let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "")
+        let copy = url.deletingLastPathComponent().appendingPathComponent(url.lastPathComponent + ".damaged-" + stamp)
+        if !FileManager.default.fileExists(atPath: copy.path) { try? FileManager.default.copyItem(at: url, to: copy) }
     }
 
     /// Nil when the folder was never recorded (the first time, see Review.baseline).
@@ -605,7 +627,8 @@ enum Review {
     /// forgotten. New photos nobody looked at stay new.
     static func finish(_ s: ReviewState, photos: [String], marked: Set<String>) -> ReviewState {
         let present = Set(photos)
-        return ReviewState(sorted: s.sorted.union(s.seen).union(marked).intersection(present), seen: [], toEdit: s.toEdit)
+        return ReviewState(sorted: s.sorted.union(s.seen).union(marked).intersection(present), seen: [],
+                           toEdit: s.toEdit.intersection(present))
     }
 
     /// File types an edit is saved as next to the photo (same name): Affinity's own documents, or a TIFF or PSD.
