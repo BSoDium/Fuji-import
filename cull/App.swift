@@ -349,12 +349,22 @@ final class CullModel: ObservableObject {
     /// Set while the app picks a photo by itself (opening a folder, a filter), which isn't looking at it.
     private var autoSelecting = false
     @Published var newStyle = NewStyle(rawValue: UserDefaults.standard.string(forKey: "newStyle") ?? "") ?? .sections {
-        didSet { layoutRevision &+= 1; UserDefaults.standard.set(newStyle.rawValue, forKey: "newStyle"); keepSelectionVisible() }
+        didSet {
+            layoutRevision &+= 1
+            if Self.keepsSettings { UserDefaults.standard.set(newStyle.rawValue, forKey: "newStyle") }
+            keepSelectionVisible()
+        }
     }
     /// In "sections", whether the sorted photos are shown under the new ones or folded into their heading.
     @Published var showSorted = UserDefaults.standard.bool(forKey: "showSorted") {
-        didSet { layoutRevision &+= 1; UserDefaults.standard.set(showSorted, forKey: "showSorted"); keepSelectionVisible() }
+        didSet {
+            layoutRevision &+= 1
+            if Self.keepsSettings { UserDefaults.standard.set(showSorted, forKey: "showSorted") }
+            keepSelectionVisible()
+        }
     }
+    /// Snapshot runs share the installed app's settings: what they switch for a picture isn't kept.
+    nonisolated static let keepsSettings = ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT"] == nil
     @Published var status = ""
     /// Where moving to the Trash is: one sheet that goes from checking, to the confirmation, to the progress of the
     /// move (or the explanation of a refusal). Checking and moving run off the main thread, so the window never freezes.
@@ -478,6 +488,9 @@ final class CullModel: ObservableObject {
         return value
     }
     private var partsCache: (rev: Int, value: [GridPart])?
+
+    /// What the parts are, for the grid to see when they change (the first listing's baseline, a style, a fold).
+    var partsKey: String { parts.map { "\($0.part.map { "\($0)" } ?? "-"):\($0.count):\($0.folded)" }.joined(separator: ",") }
 
     /// Every photo shown, in grid order, frame by frame: what the loupe steps through.
     var shownIDs: [String] {
@@ -1062,8 +1075,11 @@ final class CullModel: ObservableObject {
     /// two frames of the first burst of three or more for removal, if nothing in it is marked yet, and shows that
     /// burst open (its second frame selected) or closed (its cover selected).
     func snapshotStacks(open: Bool) {
+        // A burst the grid shows: in the default style the sorted photos are folded away.
+        let shown = Set(shownIDs)
         guard let s = session, ProcessInfo.processInfo.environment["FUJI_CULL_HOME"] != nil,
-              let burst = bursts.first(where: { $0.count >= 3 }) else { return }
+              let burst = bursts.first(where: { b in b.count >= 3 && b.allSatisfy(shown.contains) })
+                ?? bursts.first(where: { $0.count >= 3 }) else { return }
         if !burst.contains(where: { marks[$0] != nil }) {
             _ = s.setMark(.reject, for: burst[1])
             _ = s.setMark(.jpegOnly, for: burst[burst.count - 1])
@@ -1100,14 +1116,16 @@ final class CullModel: ObservableObject {
     }
 
     /// For the self-snapshots of the new photos (demo only): the style asked for, the first third of the new photos
-    /// looked at, the selection on the next one.
+    /// looked at, the selection where the part's heading is in view: the first new photo (the New heading, or the
+    /// New line under the sorted photos), or with "sections-end" the last one (the folded Sorted Earlier heading).
     func snapshotNew(_ style: String) {
-        guard isDemo, let st = NewStyle(rawValue: style) else { return }
+        let end = style.hasSuffix("-end")
+        guard isDemo, let st = NewStyle(rawValue: end ? String(style.dropLast(4)) : style) else { return }
         newStyle = st
         let new = shownIDs.filter { !sortedIDs.contains($0) }
         seen = Set(new.prefix(new.count / 3))
         autoSelecting = true
-        selection = new.dropFirst(new.count / 3).first.flatMap { id in entries.first { $0.photos.contains(id) }?.id ?? id }
+        selection = (end ? new.last : new.first).flatMap { id in entries.first { $0.photos.contains(id) }?.id ?? id }
         autoSelecting = false
     }
 
@@ -1801,8 +1819,26 @@ struct GridPane: View {
                 .onAppear { if settledWidth == 0 { settledWidth = geo.size.width } }   // not again on each new scroll view
                 .onChange(of: geo.size.width) { _, w in if !model.showInfo { settledWidth = w } }
                 .onChange(of: model.refit) { _, _ in settledWidth = geo.size.width }   // like the Finder's Clean Up
-                .onChange(of: model.selection) { _, _ in
-                    if let a = anchor(in: sections) { withAnimation(.easeOut(duration: 0.12)) { proxy.scrollTo(a) } }
+                // On the next turn, against the layout as it is then: a stack opened by the same change (revealSelection)
+                // has no rows to scroll to yet.
+                // Animated for a step to a nearby photo only: an animated scroll to a far row of the lazy grid stops short.
+                .onChange(of: model.selection) { old, new in
+                    DispatchQueue.main.async {
+                        guard let a = anchor(in: model.sections(cols: cols)) else { return }
+                        let ids = model.shownIDs
+                        if let o = old, let n = new, let i = ids.firstIndex(of: o), let j = ids.firstIndex(of: n), abs(i - j) <= 2 * cols {
+                            withAnimation(.easeOut(duration: 0.12)) { proxy.scrollTo(a) }
+                        } else {
+                            proxy.scrollTo(a)
+                        }
+                    }
+                }
+                // When the parts change under the selection (another New Photos style, Sorted Earlier folded), the
+                // scroll offset is left where it was, often past the end: bring the selection back.
+                .onChange(of: model.partsKey) { _, _ in
+                    DispatchQueue.main.async {
+                        if let a = anchor(in: model.sections(cols: cols)) { proxy.scrollTo(a, anchor: .center) }
+                    }
                 }
                 .onAppear { model.columns = cols; if let a = anchor(in: sections) { proxy.scrollTo(a, anchor: .center) } }
                 .onChange(of: cols) { _, c in model.columns = c }
@@ -1964,8 +2000,8 @@ struct NewHeader: View {
                 .help("You're done with these: they join the sorted photos, and only the next card's photos show as new")
         }
         .padding(.horizontal, 2).padding(.top, 2)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isHeader)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("New: \(count) photos imported since you last sorted")
     }
 }
 
@@ -2016,7 +2052,7 @@ struct NewLine: View {
             Button("Mark All as Sorted") { model.markAllSorted() }.controlSize(.small).fixedSize()
         }
         .padding(.vertical, 6)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
         .accessibilityLabel("New photos start here: \(count)")
     }
 }
@@ -3920,7 +3956,19 @@ enum SelfSnapshot {
             if let st = env["FUJI_CULL_SNAPSHOT_STACK"] { NotificationCenter.default.post(name: stacks, object: st) }
             // FUJI_CULL_SNAPSHOT_NEW=sections|divider (demo only): that style, a third of the new photos looked at.
             // FUJI_CULL_SNAPSHOT_LOUPE=burst (demo only): the loupe on a frame of a burst, with its strip.
-            if let ns = env["FUJI_CULL_SNAPSHOT_NEW"] { CullModel.current?.snapshotNew(ns) }
+            if let ns = env["FUJI_CULL_SNAPSHOT_NEW"] {
+                CullModel.current?.snapshotNew(ns)
+                // "-end": the grid scrolled to its end, where the folded Sorted Earlier heading is.
+                if ns.hasSuffix("-end") {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                        func scrollViews(_ v: NSView) -> [NSScrollView] { ((v as? NSScrollView).map { [$0] } ?? []) + v.subviews.flatMap(scrollViews) }
+                        guard let content = window.contentView, let sv = scrollViews(content).max(by: {
+                            ($0.documentView?.frame.height ?? 0) < ($1.documentView?.frame.height ?? 0) }), let doc = sv.documentView else { return }
+                        let y = doc.isFlipped ? max(0, doc.frame.height - sv.contentView.bounds.height) : 0
+                        sv.contentView.scroll(to: NSPoint(x: 0, y: y)); sv.reflectScrolledClipView(sv.contentView)
+                    }
+                }
+            }
             if env["FUJI_CULL_SNAPSHOT_LOUPE"] == "burst" { CullModel.current?.snapshotLoupeBurst() }
             var report = "window: \(Int(window.frame.width))x\(Int(window.frame.height)) title: \(window.title) subtitle: \(window.subtitle)\n"
             let original = window.toolbar?.displayMode
