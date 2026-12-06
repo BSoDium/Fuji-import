@@ -242,6 +242,10 @@ final class CullModel: ObservableObject {
     private var burstOf: [String: [String]] = [:]
     @Published var status = ""
     @Published var pendingPlan: Plan?
+    /// Set when macOS refused the last move for lack of permission; shows the dialog that explains the fix.
+    @Published var trashDenied: TrashDenial?
+    /// Kept for this run after the dialog closes, so the next Trash dialog warns before trying again.
+    @Published var lastDenial: TrashDenial?
     @Published private(set) var canUndo = false
     var columns = 4
 
@@ -696,6 +700,12 @@ final class CullModel: ObservableObject {
     /// opens the dialog. Nothing is moved; the run quits with the dialog still open.
     func snapshotTrashDialog() {
         guard let s = session, ProcessInfo.processInfo.environment["FUJI_CULL_HOME"] != nil else { return }
+        if ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT_TRASH"] == "denied" {
+            let e = NSError(domain: NSCocoaErrorDomain, code: NSFileWriteNoPermissionError,
+                            userInfo: [NSUnderlyingErrorKey: NSError(domain: NSPOSIXErrorDomain, code: Int(EPERM))])
+            trashDenied = TrashDenial.from(e, file: s.photos.first?.jpeg ?? s.folder)
+            return
+        }
         if s.plan().items.isEmpty {
             let demo: [Mark] = [.reject, .reject, .reject, .jpegOnly, .rawOnly]
             for (p, m) in zip(s.photos.filter(\.hasPair), demo) { _ = s.setMark(m, for: p.id) }
@@ -719,11 +729,17 @@ final class CullModel: ObservableObject {
         let plan = s.plan(cloud: { CullModel.cloudState($0) }).limited(to: confirmed)
         let dropped = plan.dropped(from: confirmed).filter { id in !s.clearedAsChanged.contains { $0.lowercased() == id } }
         let r = s.apply(plan, trasher: trasher)
+        if let d = r.denied {
+            NSLog("Fuji Cull: macOS refused to move %@ to the Trash: %@ (%@)", d.file, d.message, d.detail)
+        }
         var msg = "Moved \(r.moved.count) file\(r.moved.count == 1 ? "" : "s") to the Trash (⌘Z puts them back until you quit)."
         do { try TrashLog.standard.append(r.moved) } catch {
             msg += " The list of moved files couldn't be logged (\(error.localizedDescription))."
         }
-        if !r.failed.isEmpty {
+        if let d = r.denied {
+            let left = r.notTried + r.failed.count
+            msg += " Stopped: macOS doesn't let Fuji Cull change files here (\(d.detail)). \(left) file\(left == 1 ? "" : "s") left, still marked."
+        } else if !r.failed.isEmpty {
             msg += " Not moved: " + r.failed.prefix(3).map { "\($0.url.lastPathComponent) (\($0.error))" }.joined(separator: ", ")
         }
         if !plan.blocked.isEmpty {
@@ -741,6 +757,7 @@ final class CullModel: ObservableObject {
         status = msg
         sync()
         keepSelectionVisible()
+        if let d = r.denied { lastDenial = d; trashDenied = d } else if !r.moved.isEmpty { lastDenial = nil }
     }
 
     // MARK: Other apps
@@ -1977,6 +1994,11 @@ struct TrashSheet: View {
             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.08)))
 
             VStack(alignment: .leading, spacing: 6) {
+                if let d = model.lastDenial {
+                    Label("Last try, macOS refused to let Fuji Cull move files here (\(d.detail)). If you haven't changed its access since, this will stop again.",
+                          systemImage: "lock")
+                        .foregroundStyle(.orange)
+                }
                 if !plan.blocked.isEmpty {
                     let n = plan.blocked.count
                     Label("\(n) marked photo\(n == 1 ? " stays" : "s stay") for now: \(plan.blocked[0].reason).",
@@ -2036,6 +2058,90 @@ struct TrashSheet: View {
                 .lineLimit(1).truncationMode(.middle)
         }
         .help(item.files.map(\.lastPathComponent).sorted().joined(separator: ", "))
+    }
+}
+
+/// Shown when macOS refused to move a file for lack of permission. Fuji Cull is signed on this Mac only (ad-hoc),
+/// so macOS treats each new build as a new app: an earlier approval for the cloud folder may not cover this one.
+/// Nothing was moved past the refusal and every mark is kept; this says how to give access back.
+struct TrashPermissionSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let denial: TrashDenial
+    @State private var copied = false
+
+    private var bundleID: String { Bundle.main.bundleIdentifier ?? "local.fuji-cull" }
+    private var resetCommand: String { "tccutil reset All \(bundleID)" }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "lock.trianglebadge.exclamationmark")
+                    .font(.system(size: 26, weight: .regular))
+                    .symbolRenderingMode(.multicolor)
+                    .frame(width: 36)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("macOS didn’t let Fuji Cull move files to the Trash")
+                        .font(.system(size: 15, weight: .semibold))
+                    Text("Nothing else was tried. Your photos are where they were, and every mark is kept.")
+                        .font(.system(size: 12)).foregroundStyle(.secondary)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+
+            VStack(alignment: .leading, spacing: 10) {
+                step(1, "Open Privacy & Security, then Files & Folders, and turn on Fuji Cull’s access to Nextcloud.")
+                step(2, "If Fuji Cull isn’t listed, or its access is already on, clear its old approval: copy the command below, paste it in Terminal and press Return.")
+                HStack(spacing: 8) {
+                    Text(resetCommand)
+                        .font(.system(size: 11, design: .monospaced))
+                        .textSelection(.enabled)
+                        .padding(.horizontal, 8).padding(.vertical, 5)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
+                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.08)))
+                    Button(copied ? "Copied" : "Copy") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(resetCommand, forType: .string)
+                        copied = true
+                    }
+                }
+                .padding(.leading, 26)
+                step(3, "Quit and reopen Fuji Cull, allow access to Nextcloud when macOS asks, then press ⌘⌫ again.")
+            }
+            .font(.system(size: 12))
+            .fixedSize(horizontal: false, vertical: true)
+
+            Text("\(denial.file): \(denial.message) (\(denial.detail))")
+                .font(.system(size: 10.5)).foregroundStyle(.tertiary)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack {
+                Button("Quit Fuji Cull") { NSApp.terminate(nil) }
+                Spacer()
+                Button("Close", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Open Privacy Settings") {
+                    if let u = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders") {
+                        NSWorkspace.shared.open(u)
+                    }
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+            .controlSize(.large)
+        }
+        .padding(20)
+        .frame(width: 460)
+    }
+
+    private func step(_ n: Int, _ text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text("\(n)")
+                .font(.system(size: 11, weight: .semibold, design: .rounded)).monospacedDigit()
+                .frame(width: 18, height: 18)
+                .background(Color.primary.opacity(0.08), in: Circle())
+            Text(text)
+        }
     }
 }
 
@@ -2292,6 +2398,9 @@ struct ContentView: View {
         }
         .sheet(isPresented: Binding(get: { model.pendingPlan != nil }, set: { if !$0 { model.pendingPlan = nil } })) {
             if let plan = model.pendingPlan { TrashSheet(plan: plan) }
+        }
+        .sheet(item: Binding(get: { model.trashDenied }, set: { model.trashDenied = $0 })) { d in
+            TrashPermissionSheet(denial: d)
         }
         .modifier(TitleWithSyncState(folder: model.folder, fallback: subtitle))
     }
@@ -2624,7 +2733,7 @@ enum SelfSnapshot {
                 if let original { window.toolbar?.displayMode = original }
                 UserDefaults.standard.set(originalStyle, forKey: "filterStyle")
                 if window.toolbar == nil { report += write(window, to: base + ".png") ? "wrote \(base).png\n" : "" }
-                guard env["FUJI_CULL_SNAPSHOT_TRASH"] == "1" else { done(); return }
+                guard ["1", "denied"].contains(env["FUJI_CULL_SNAPSHOT_TRASH"] ?? "") else { done(); return }
                 NotificationCenter.default.post(name: trashDialog, object: nil)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                     // The alert is its own window over this one: ask the window server for this window and the app's
@@ -2642,7 +2751,7 @@ enum SelfSnapshot {
                 guard env["FUJI_CULL_SNAPSHOT_QUIT"] == "1" else { return }
                 // A modal alert holds back terminate(_:); with the dialog still open, leave without it (nothing
                 // was moved, and marks are already saved).
-                if env["FUJI_CULL_SNAPSHOT_TRASH"] == "1" { UserDefaults.standard.synchronize(); exit(0) }
+                if ["1", "denied"].contains(env["FUJI_CULL_SNAPSHOT_TRASH"] ?? "") { UserDefaults.standard.synchronize(); exit(0) }
                 NSApp.terminate(nil)
             }
             if let secs = Double(env["FUJI_CULL_SCROLL_BENCH"] ?? "") {

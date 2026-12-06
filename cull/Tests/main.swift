@@ -38,9 +38,10 @@ func exists(_ u: URL) -> Bool { fm.fileExists(atPath: u.path) }
 final class FakeTrash: Trasher {
     let dir = tempDir("Trash")
     var failOn: Set<String> = []
+    var failWith: Error = CocoaError(.fileWriteUnknown)
     var forgetful = false        // like a provider that deletes for good: nothing to put back
     func trash(_ url: URL) throws -> URL? {
-        if failOn.contains(url.lastPathComponent) { throw CocoaError(.fileWriteNoPermission) }
+        if failOn.contains(url.lastPathComponent) { throw failWith }
         let to = dir.appendingPathComponent(UUID().uuidString + "-" + url.lastPathComponent)
         try fm.moveItem(at: url, to: to)
         return forgetful ? nil : to
@@ -204,6 +205,25 @@ test("a failure leaves that file and its mark; the rest is moved") {
     check(s.marks["a"] == .reject, "A still marked")
     check(s.photo("a")?.raw != nil && s.photo("a")?.jpeg == nil, "A listed as RAW only")
     check(s.photo("b") == nil, "B gone")
+}
+
+test("macOS refusing permission stops the move; everything keeps its mark, the error keeps its code") {
+    let d = tempDir()
+    touch(d, "A.JPG"); touch(d, "A.RAF"); touch(d, "B.JPG"); touch(d, "B.RAF"); touch(d, "C.JPG"); touch(d, "C.RAF")
+    let s = try session(d), trash = FakeTrash()
+    trash.failOn = ["B.JPG"]
+    let posix = NSError(domain: NSPOSIXErrorDomain, code: Int(EPERM))
+    trash.failWith = NSError(domain: NSCocoaErrorDomain, code: NSFileWriteNoPermissionError,
+                             userInfo: [NSUnderlyingErrorKey: posix])
+    s.setMark(.reject, for: "a"); s.setMark(.reject, for: "b"); s.setMark(.rawOnly, for: "c")
+    let r = s.apply(s.plan(), trasher: trash)
+    check(r.moved.count == 2, "A moved before the refusal: \(r.moved.count)")
+    check(r.denied?.file == "B.JPG", "refusal reported: \(String(describing: r.denied))")
+    check(r.denied?.detail == "NSCocoaErrorDomain 513 ← NSPOSIXErrorDomain 1", r.denied?.detail ?? "nil")
+    check(r.notTried == 2, "B.RAF and C.JPG not tried: \(r.notTried)")
+    check(exists(d.appendingPathComponent("B.RAF")) && exists(d.appendingPathComponent("C.JPG")), "files stay")
+    check(s.marks["b"] == .reject && s.marks["c"] == .rawOnly && s.marks["a"] == nil, "marks kept: \(s.marks)")
+    check(TrashDenial.isPermission(posix) && !TrashDenial.isPermission(CocoaError(.fileWriteUnknown)), "classifier")
 }
 
 test("restoring never overwrites a file that took the name") {

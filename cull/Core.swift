@@ -208,6 +208,47 @@ struct Trashed: Equatable {
 struct ApplyResult {
     var moved: [Trashed] = []
     var failed: [(url: URL, error: String)] = []
+    /// Set when macOS refused a move for lack of permission. Moving stops there: every later file would be
+    /// refused the same way, and its photo keeps its mark for after the permission is fixed.
+    var denied: TrashDenial?
+    /// Files not tried because moving stopped at a refusal. Their photos keep their marks.
+    var notTried = 0
+}
+
+/// macOS refused to move a file for lack of permission (not a missing or busy file): for an app outside
+/// the App Store this is the privacy approval for the cloud folder (Files & Folders), which belongs to one
+/// build of an ad-hoc-signed app. `detail` keeps the error's domain and code, which the message hides.
+struct TrashDenial: Equatable, Identifiable {
+    var id: String { file + "|" + detail }
+    let file: String
+    let message: String
+    let detail: String
+
+    static func from(_ error: Error, file: URL) -> TrashDenial? {
+        guard isPermission(error) else { return nil }
+        return TrashDenial(file: file.lastPathComponent, message: error.localizedDescription, detail: describe(error))
+    }
+
+    static func isPermission(_ error: Error) -> Bool {
+        var e: NSError? = error as NSError
+        while let n = e {
+            if n.domain == NSCocoaErrorDomain && (n.code == NSFileWriteNoPermissionError || n.code == NSFileReadNoPermissionError) { return true }
+            if n.domain == NSPOSIXErrorDomain && (n.code == Int(EPERM) || n.code == Int(EACCES)) { return true }
+            e = n.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        return false
+    }
+
+    /// "NSCocoaErrorDomain 513 ← NSPOSIXErrorDomain 1": every level of the error, for the log and the dialog.
+    static func describe(_ error: Error) -> String {
+        var parts: [String] = []
+        var e: NSError? = error as NSError
+        while let n = e, parts.count < 5 {
+            parts.append("\(n.domain) \(n.code)")
+            e = n.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        return parts.joined(separator: " ← ")
+    }
 }
 
 // MARK: - The culling session
@@ -327,8 +368,10 @@ final class Session {
         var result = ApplyResult()
         let photosBefore = photos, marksBefore = marks, signaturesBefore = signatures
         for item in plan.items {
+            if result.denied != nil { result.notTried += item.files.count; continue }
             var allMoved = true
             for url in item.files {
+                if result.denied != nil { result.notTried += 1; allMoved = false; continue }
                 guard fm.fileExists(atPath: url.path) else {
                     result.failed.append((url, "no longer in the folder")); allMoved = false; continue
                 }
@@ -338,6 +381,7 @@ final class Session {
                     remove(url, from: item.photoID)
                 } catch {
                     result.failed.append((url, error.localizedDescription)); allMoved = false
+                    if let d = TrashDenial.from(error, file: url) { result.denied = d }
                 }
             }
             if allMoved {
