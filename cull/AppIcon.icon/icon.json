@@ -62,7 +62,7 @@
       "name": "Sun",
       "specular": true,
       "shadow": {
-        "kind": "layerColor",
+        "kind": "layer-color",
         "opacity": 0.4
       },
       "layers": [
@@ -83,10 +83,8 @@
     }
   ],
   "supported-platforms": {
-    "squares": {
-      "platforms": [
-        "macOS"
-      ]
-    }
+    "squares": [
+      "macOS"
+    ]
   }
 }

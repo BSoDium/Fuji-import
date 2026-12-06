@@ -122,9 +122,9 @@ def icon_json():
         'groups': [
             {'name': 'Snow', 'specular': True, 'shadow': shadow, 'layers': [layer('snow')]},
             {'name': 'Mountain', 'specular': True, 'shadow': shadow, 'layers': [layer('mountain')]},
-            {'name': 'Sun', 'specular': True, 'shadow': {'kind': 'layerColor', 'opacity': 0.4}, 'layers': [layer('sun')]},
+            {'name': 'Sun', 'specular': True, 'shadow': {'kind': 'layer-color', 'opacity': 0.4}, 'layers': [layer('sun')]},
         ],
-        'supported-platforms': {'squares': {'platforms': ['macOS']}},
+        'supported-platforms': {'squares': ['macOS']},
     }
 
 def render(s, px, dark=False, tile=True, ss=4):
