@@ -683,6 +683,23 @@ final class CullModel: ObservableObject {
 
 // MARK: - Views
 
+/// The window's own surfaces, one value for the light appearance and one for the dark. They are dynamic NSColors,
+/// so they follow the system live when it switches between light and dark (Auto appearance), as the Finder does.
+enum Palette {
+    static let grid = adaptive(light: 0.965, dark: 0.10)
+    static let footer = adaptive(light: 0.93, dark: 0.08)
+    static let tile = adaptive(light: 1.0, dark: 0.13)
+    static let openTile = adaptive(light: 1.0, dark: 0.17)
+    static let pileBack = adaptive(light: 0.87, dark: 0.16)
+    static let pileMiddle = adaptive(light: 0.92, dark: 0.20)
+
+    static func adaptive(light: CGFloat, dark: CGFloat) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            NSColor(white: appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light, alpha: 1)
+        })
+    }
+}
+
 struct Badge: View {
     let text: String
     var on = true
@@ -690,9 +707,9 @@ struct Badge: View {
         Text(text)
             .font(.system(size: 9.5, weight: .semibold, design: .rounded))
             .padding(.horizontal, 5).padding(.vertical, 2)
-            .background(on ? Color.white.opacity(0.16) : Color.clear, in: RoundedRectangle(cornerRadius: 3))
-            .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Color.white.opacity(on ? 0 : 0.25)))
-            .foregroundStyle(on ? Color.white.opacity(0.9) : Color.white.opacity(0.35))
+            .background(on ? Color.primary.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 3))
+            .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Color.primary.opacity(on ? 0 : 0.22)))
+            .foregroundStyle(on ? Color.primary.opacity(0.85) : Color.primary.opacity(0.35))
             .strikethrough(!on)
     }
 }
@@ -856,10 +873,10 @@ struct Tile: View {
             .background {
                 if isClosedStack {
                     ZStack {
-                        RoundedRectangle(cornerRadius: 6).fill(Color(white: 0.16)).offset(x: 6, y: -6)
-                            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.white.opacity(0.07), lineWidth: 1).offset(x: 6, y: -6))
-                        RoundedRectangle(cornerRadius: 6).fill(Color(white: 0.2)).offset(x: 3, y: -3)
-                            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.white.opacity(0.09), lineWidth: 1).offset(x: 3, y: -3))
+                        RoundedRectangle(cornerRadius: 6).fill(Palette.pileBack).offset(x: 6, y: -6)
+                            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.07), lineWidth: 1).offset(x: 6, y: -6))
+                        RoundedRectangle(cornerRadius: 6).fill(Palette.pileMiddle).offset(x: 3, y: -3)
+                            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.09), lineWidth: 1).offset(x: 3, y: -3))
                     }
                 }
             }
@@ -900,6 +917,7 @@ struct Tile: View {
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.primary)
                         .frame(width: 24, height: 24).glassChip(in: Circle())
+                        .environment(\.colorScheme, .dark)
                         .help("Still uploading to Nextcloud: it can't be moved to the Trash yet")
                         .padding(6)
                 }
@@ -912,7 +930,7 @@ struct Tile: View {
                             Text("\(i + 1)/\(n)").monospacedDigit()
                         }
                         .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.6))
+                        .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
                     .help("Frame \(i + 1) of a burst of \(n). Click or press S to stack the burst again.")
@@ -925,14 +943,14 @@ struct Tile: View {
                 }
                 HalvesBadges(photo: photo, mark: mark)
             }
-            .foregroundStyle(.white.opacity(0.85))
+            .foregroundStyle(Color.primary.opacity(0.85))
             .padding(.horizontal, 8).padding(.vertical, 6)
         }
         // The frames of an open burst sit on a slightly lighter card, so the burst reads as one run in the grid.
-        .background(isOpenFrame ? Color(white: 0.17) : Color(white: 0.13))
+        .background(isOpenFrame ? Palette.openTile : Palette.tile)
         .clipShape(RoundedRectangle(cornerRadius: 6))
         .overlay(RoundedRectangle(cornerRadius: 6)
-            .strokeBorder(selected ? Color.accentColor : Color.white.opacity(0.06), lineWidth: selected ? 2.5 : 1))
+            .strokeBorder(selected ? Color.accentColor : Color.primary.opacity(0.07), lineWidth: selected ? 2.5 : 1))
     }
 }
 
@@ -1122,8 +1140,8 @@ struct StackGroup<Content: View>: View {
         .padding(.vertical, 8)
         .background {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.white.opacity(0.05))
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
+                .fill(Color.primary.opacity(0.05))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.1), lineWidth: 1))
                 .padding(.horizontal, -8)
         }
         .accessibilityElement(children: .contain)
@@ -1440,7 +1458,11 @@ struct LoupePane: View {
     @State private var shown: LoupeImage?
     @State private var loading = false
 
-    var body: some View {
+    // A photo is judged on a dark surround whatever the system appearance, as in a darkroom or Lightroom's loupe:
+    // a light surround makes a photo look darker than it is. The grid and the window follow the system.
+    var body: some View { pane.environment(\.colorScheme, .dark) }
+
+    @ViewBuilder private var pane: some View {
         if let p = model.selected {
             VStack(spacing: 0) {
                 ZoomView(image: shown, actualSize: model.actualSize, center: model.zoomCenter,
@@ -1838,8 +1860,8 @@ struct TrashSheet: View {
                 .padding(8)
             }
             .frame(height: plan.items.count > 4 ? 226 : 120)   // one or two full rows of 120 pt thumbnails with names
-            .background(Color.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.white.opacity(0.08)))
+            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.08)))
 
             VStack(alignment: .leading, spacing: 6) {
                 if !plan.blocked.isEmpty {
@@ -1894,7 +1916,7 @@ struct TrashSheet: View {
             .aspectRatio(3 / 2, contentMode: .fit)
             .clipShape(RoundedRectangle(cornerRadius: 4))
             .overlay(alignment: .bottomTrailing) {
-                if let p { HalvesBadges(photo: p, mark: item.mark).padding(3) }
+                if let p { HalvesBadges(photo: p, mark: item.mark).environment(\.colorScheme, .dark).padding(3) }
             }
             Text(p?.stem ?? item.photoID)
                 .font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
@@ -1919,12 +1941,12 @@ struct KeyHelp: View {
                 HStack(spacing: 4) {
                     Text(k).font(.system(size: 10, weight: .semibold, design: .rounded))
                         .padding(.horizontal, 4).padding(.vertical, 1)
-                        .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 3))
+                        .background(Color.primary.opacity(0.1), in: RoundedRectangle(cornerRadius: 3))
                     Text(v).font(.system(size: 10.5))
                 }
             }
         }
-        .foregroundStyle(.white.opacity(0.6))
+        .foregroundStyle(.secondary)
     }
 }
 
@@ -1985,8 +2007,8 @@ struct FilterCounts: View {
         (onlyShown ? [model.filter] : Filter.allCases).enumerated().reduce(Text("")) { text, e in
             let (i, f) = e
             let part = Text(f.phrase(model.count(f)))
-                .foregroundStyle(model.filter == f ? Color.white.opacity(0.92) : Color.white.opacity(0.5))
-            return i == 0 ? part : text + Text("  ·  ").foregroundStyle(Color.white.opacity(0.3)) + part
+                .foregroundStyle(model.filter == f ? Color.primary : Color.secondary)
+            return i == 0 ? part : text + Text("  ·  ").foregroundStyle(Color(nsColor: .tertiaryLabelColor)) + part
         }
         .font(.system(size: 11).monospacedDigit())
         .lineLimit(1)
@@ -2104,11 +2126,10 @@ struct ContentView: View {
             .padding(.horizontal, 12).padding(.vertical, 7)
             .frame(maxWidth: .infinity, alignment: .leading)
             .clipped()
-            .background(Color(white: 0.08))
+            .background(Palette.footer)
         }
-        .background(Color(white: 0.1))
+        .background(Palette.grid)
         .frame(minWidth: 360)   // the grid column's own minimum; with the details panel open it scrolls rather than reflows
-        .preferredColorScheme(.dark)
         .inspector(isPresented: $model.showInfo) {
             InfoPanel().inspectorColumnWidth(min: 240, ideal: 290, max: 380)
         }
@@ -2172,10 +2193,10 @@ struct ContentView: View {
                 if counts { FilterCounts().fixedSize() } else { FilterCounts(onlyShown: true).fixedSize() }
             } else if countStyle == .bar, counts, let line = shownLine {
                 // The counts are in the bar; the footer says what the grid holds, as the Finder's "24 items".
-                Text(line).font(.system(size: 11).monospacedDigit()).foregroundStyle(.white.opacity(0.6)).fixedSize()
+                Text(line).font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary).fixedSize()
             }
             Text(model.status).lineLimit(1).truncationMode(.tail).font(.system(size: 11))
-                .foregroundStyle(.white.opacity(0.8))
+                .foregroundStyle(Color.primary.opacity(0.8))
                 .frame(minWidth: 0, idealWidth: keys == nil ? 0 : 60, maxWidth: .infinity, alignment: .leading)
             if let keys {
                 KeyHelp(loupe: model.loupe, compact: keys == .compact).fixedSize()
@@ -2377,7 +2398,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if let path = ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT"] { SelfSnapshot.schedule(to: path) }
+        if let path = ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT"] {
+            // FUJI_CULL_SNAPSHOT_APPEARANCE=light|dark draws the snapshot in that appearance, whatever the system's.
+            switch ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT_APPEARANCE"] {
+            case "light": NSApp.appearance = NSAppearance(named: .aqua)
+            case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
+            default: break
+            }
+            SelfSnapshot.schedule(to: path)
+        }
     }
 }
 
