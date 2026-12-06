@@ -281,7 +281,7 @@ final class CullModel: ObservableObject {
                 for (u, st) in zip(urls, states) { files[u] = st }
                 perPhoto[id] = SyncSummary.worst(states)
             }
-            let summary = SyncSummary(Array(files.values))
+            let summary = SelfSnapshot.syncOverride ?? SyncSummary(Array(files.values))
             let byFile = files, byPhoto = perPhoto      // constants for the main actor (Swift 6 capture rule)
             await MainActor.run {
                 self.cloudBusy = false
@@ -1553,10 +1553,19 @@ struct SyncTitleItem: CustomizableToolbarContent {
                     .lineLimit(1).truncationMode(.middle)
                 if let symbol = summary.symbol {
                     HStack(spacing: 4) {
-                        Image(systemName: symbol)
-                            .symbolRenderingMode(.hierarchical)
-                            .foregroundStyle(summary.errors > 0 ? AnyShapeStyle(Color.red) : AnyShapeStyle(.secondary))
-                        Text(summary.short).foregroundStyle(.secondary)
+                        if let progress = summary.progress {
+                            // While uploads run: a determinate pie, as the Finder shows beside a file being copied or
+                            // uploaded to iCloud Drive, so the line visibly moves instead of reading as a static count.
+                            ProgressView(value: progress)
+                                .progressViewStyle(.circular)
+                                .controlSize(.mini)
+                                .frame(width: 12, height: 12)
+                        } else {
+                            Image(systemName: symbol)
+                                .symbolRenderingMode(.hierarchical)
+                                .foregroundStyle(summary.errors > 0 ? AnyShapeStyle(Color.red) : AnyShapeStyle(.secondary))
+                        }
+                        Text(summary.short).foregroundStyle(.secondary).monospacedDigit()
                     }
                     .font(.system(size: 11))
                     .lineLimit(1)
@@ -2173,6 +2182,16 @@ enum SelfSnapshot {
     static let trashDialog = Notification.Name("FujiCullSnapshotTrashDialog")
     static let details = Notification.Name("FujiCullSnapshotDetails")
     static let stacks = Notification.Name("FujiCullSnapshotStacks")
+    /// FUJI_CULL_SNAPSHOT_SYNC=794/1205 (snapshot runs only): draw the title as if that many of that many files were
+    /// up and the rest still uploading, to show the upload progress without a real Nextcloud folder.
+    nonisolated static var syncOverride: SyncSummary? {
+        let env = ProcessInfo.processInfo.environment
+        guard env["FUJI_CULL_SNAPSHOT"] != nil, let v = env["FUJI_CULL_SNAPSHOT_SYNC"] else { return nil }
+        let parts = v.split(separator: "/").compactMap { Int($0) }
+        guard parts.count == 2, parts[0] <= parts[1] else { return nil }
+        return SyncSummary(Array(repeating: CloudState.uploaded, count: parts[0])
+                           + Array(repeating: CloudState.uploading, count: parts[1] - parts[0]))
+    }
     private static var lastMethod = ""
 
     private static func name(_ m: NSToolbar.DisplayMode) -> String {

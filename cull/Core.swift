@@ -747,15 +747,26 @@ struct SyncSummary: Equatable {
         if total == 0 { return "No photos" }
         if local == total { return "Not in Nextcloud" }
         if errors > 0 { return "\(errors) upload error\(errors == 1 ? "" : "s")" }
-        if pending > 0 { return "Uploading \(pending) of \(total)" }
+        if pending > 0 { return "Uploading \(pending.formatted()) file\(pending == 1 ? "" : "s")" }
         return "Uploaded"
+    }
+
+    /// How far the uploads are, while some are still going (and none failed): the share of the folder's Nextcloud
+    /// files that are up, for a progress pie as the Finder draws one beside a file being copied.
+    var progress: Double? {
+        let inCloud = total - local
+        guard pending > 0, errors == 0, inCloud > 0 else { return nil }
+        return Double(uploaded) / Double(inCloud)
     }
 
     var detail: String {
         if total == 0 { return "No photos in this folder" }
         if local == total { return "This folder isn't in Nextcloud: nothing here is uploaded" }
         if errors > 0 { return "Nextcloud couldn't upload \(errors) file\(errors == 1 ? "" : "s")" + (firstError.map { ": \($0)" } ?? "") }
-        if pending > 0 { return "Nextcloud is still uploading \(pending) of \(total) files. They can't go to the Trash until it has them." }
+        if pending > 0 {
+            return "Nextcloud has \(uploaded.formatted()) of \((total - local).formatted()) files and is still uploading \(pending.formatted()). "
+                + "Those can't go to the Trash until it has them."
+        }
         return "Nextcloud has all \(total) files"
     }
 

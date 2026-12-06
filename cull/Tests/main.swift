@@ -631,7 +631,9 @@ test("sync summary: text and worst state") {
     check(SyncSummary.worst([]) == nil, "none")
     check(SyncSummary([.uploaded]).symbol == "checkmark.icloud" && SyncSummary([.uploaded]).short == "Uploaded", "up symbol")
     check(SyncSummary([.uploaded, .waiting]).symbol == "icloud.and.arrow.up"
-          && SyncSummary([.uploaded, .waiting]).short == "Uploading 1 of 2", "pending symbol")
+          && SyncSummary([.uploaded, .waiting]).short == "Uploading 1 file", "pending symbol")
+    check(SyncSummary([.uploaded, .uploaded, .uploaded, .waiting]).progress == 0.75, "progress: 3 of 4 up")
+    check(SyncSummary([.uploaded]).progress == nil && SyncSummary([.waiting, .error("x")]).progress == nil, "no progress when done or failing")
     check(SyncSummary([.error("quota")]).symbol == "exclamationmark.icloud", "error symbol")
     check(SyncSummary([.local]).symbol == "icloud.slash" && SyncSummary([]).symbol == nil, "local, none")
 }
