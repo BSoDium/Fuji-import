@@ -2128,12 +2128,12 @@ struct NewLine: View {
             // A soft tint of the line's blue, the same height as the pill: part of the divider, not a grey control on it.
             Button { model.markAllSorted() } label: {
                 HStack(spacing: 5) {
-                    Image(systemName: "checkmark.circle")
+                    Image(systemName: "checkmark.circle").offset(y: -1)
                     Text("Mark All as Sorted")
                 }
                 .font(.system(size: 12, weight: .medium)).foregroundStyle(Color.accentColor)
                 // The icon nests in the capsule's end: its gap to the edge is about the gap above and below it.
-                .padding(.leading, 5).padding(.trailing, 10).padding(.vertical, 3)
+                .padding(.leading, 4).padding(.trailing, 10).padding(.vertical, 3)
                 .background(Capsule().fill(Color.accentColor.opacity(0.14)))
                 .contentShape(Capsule())
             }
@@ -2718,20 +2718,20 @@ struct BurstStrip: View {
     private static let thumbRadius: CGFloat = 9
     private static let badgeInset: CGFloat = 4
 
-    /// A monochrome symbol in the mark's colour (star, trash, ...) on a soft dark disc, so it reads on any photo
+    /// A monochrome white outline symbol (star, trash, ...) on a soft dark disc, so it reads on any photo
     /// without a glass pill's stain.
     private func markDot(_ m: Mark) -> some View {
-        let (icon, color): (String, Color) = {
+        let icon: String = {
             switch m {
-            case .pick: return ("star", .yellow)
-            case .reject: return ("trash", .red)
-            case .jpegOnly: return ("photo", .orange)
-            case .rawOnly: return ("camera.aperture", .orange)
+            case .pick: return "star"
+            case .reject: return "trash"
+            case .jpegOnly: return "photo"
+            case .rawOnly: return "camera.aperture"
             }
         }()
         return Image(systemName: icon)
             .font(.system(size: 9, weight: .semibold))
-            .foregroundStyle(color.softened)
+            .foregroundStyle(.white)
             .frame(width: 16, height: 16)
             .background(Circle().fill(.black.opacity(0.5)))
     }
