@@ -2134,7 +2134,7 @@ struct NewLine: View {
                     // on the left, top and bottom.
                     Image(systemName: "checkmark.circle").resizable().scaledToFit().frame(width: 15, height: 15)
                         .offset(y: -0.5)   // one pixel up: the gap below it was a little smaller than above
-                    Text("Mark All as Sorted")
+                    Text("Mark All as Sorted").offset(y: 0.5)   // measured: the text sat 0.5 pt above the circle
                 }
                 .font(.system(size: 12, weight: .medium)).foregroundStyle(Color.accentColor)
                 .padding(.leading, 4).padding(.trailing, 10).frame(height: 22)
