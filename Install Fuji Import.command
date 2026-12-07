@@ -53,7 +53,7 @@ fi
 say "Installing…"
 if [ -n "$FOLDER" ]; then ./install.sh "$FOLDER"; else ./install.sh; fi || {
     say "Something went wrong (see the lines above). Nothing on your cards was touched."
-    say "If you need help, open an issue at https://github.com/BSoDium/fuji-import/issues and paste these lines."
+    say "If you need help, open an issue at https://github.com/BSoDium/Fuji-import/issues and paste these lines."
     finish 1
 }
 

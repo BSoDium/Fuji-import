@@ -4,7 +4,7 @@ Thanks for wanting to help. This is a small hobby project, so keep changes focus
 
 ## Reporting a problem
 
-[Open an issue](https://github.com/BSoDium/fuji-import/issues/new/choose) with your macOS version, your camera, your cloud app, and the last lines of `~/Library/Application Support/FujiImport/import.log` if it's about importing. Remove anything private from the log first (folder names can include your name). Never attach your photos.
+[Open an issue](https://github.com/BSoDium/Fuji-import/issues/new/choose) with your macOS version, your camera, your cloud app, and the last lines of `~/Library/Application Support/FujiImport/import.log` if it's about importing. Remove anything private from the log first (folder names can include your name). Never attach your photos.
 
 A report from a camera other than a Fujifilm X-T4 is especially welcome: that's the only one tested with real cards.
 

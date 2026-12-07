@@ -77,8 +77,8 @@ Renaming or moving the photo folder inside Nextcloud is followed automatically. 
 The release download and a clone of this repository hold the same files. From a clone:
 
 ```bash
-git clone https://github.com/BSoDium/fuji-import.git
-cd fuji-import
+git clone https://github.com/BSoDium/Fuji-import.git
+cd Fuji-import
 ./install.sh ~/Library/CloudStorage/<your Nextcloud>/<photo folder>
 ```
 
