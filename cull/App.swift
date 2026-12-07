@@ -2751,14 +2751,19 @@ struct BurstStrip: View {
             case .rawOnly: return ("camera.aperture", CGSize(width: 0, height: -1))
             }
         }()
-        return Image(systemName: icon)
-            .resizable().scaledToFit()
-            .fontWeight(.semibold)
-            .foregroundStyle(.white)
-            .frame(width: 10, height: 10)
-            .offset(nudge)
-            .frame(width: 16, height: 16)
-            .shadow(color: .black.opacity(0.4), radius: 1.5)
+        // The star and the trash say what they are; the two "keep one half" marks don't, so they carry a short word.
+        let word: String? = m == .jpegOnly ? "Keep JPEG" : m == .rawOnly ? "Keep RAW" : nil
+        return HStack(spacing: 3) {
+            Image(systemName: icon)
+                .resizable().scaledToFit()
+                .fontWeight(.semibold)
+                .frame(width: 10, height: 10)
+                .offset(nudge)
+                .frame(width: 16, height: 16)
+            if let word { Text(word).font(.system(size: 9, weight: .semibold)) }
+        }
+        .foregroundStyle(.white)
+        .shadow(color: .black.opacity(0.4), radius: 1.5)
     }
 }
 
