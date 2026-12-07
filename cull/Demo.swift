@@ -86,7 +86,34 @@ enum Demo {
         let portrait: Bool
         let blur: Int
         let subject: CGPoint
+        /// The picture it shows: the frames of a burst share one, every other photo has its own.
+        var scene = 0
     }
+
+    /// Real sample photos for the demo (any JPEG, PNG or HEIC in this folder, such as free ones from pexels.com),
+    /// so screenshots show a believable library. FUJI_CULL_DEMO_PHOTOS names another folder. Without photos the
+    /// demo draws simple generated scenes. Never inside Demo/, which is wiped when the library is made again.
+    static var photosFolder: URL {
+        if let p = ProcessInfo.processInfo.environment["FUJI_CULL_DEMO_PHOTOS"], !p.isEmpty { return URL(fileURLWithPath: p) }
+        return AppSupport.dir.appendingPathComponent("DemoPhotos")
+    }
+
+    /// The sample photos, decoded once at most 1800 px on the long side, in a fixed shuffled order.
+    private static let pool: [CGImage] = {
+        let exts: Set<String> = ["jpg", "jpeg", "png", "heic"]
+        let urls = ((try? FileManager.default.contentsOfDirectory(at: photosFolder, includingPropertiesForKeys: nil)) ?? [])
+            .filter { exts.contains($0.pathExtension.lowercased()) && !$0.lastPathComponent.hasPrefix(".") }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        var images: [CGImage] = urls.compactMap { u in
+            guard let src = CGImageSourceCreateWithURL(u as CFURL, nil) else { return nil }
+            return CGImageSourceCreateThumbnailAtIndex(src, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 1800] as CFDictionary)
+        }
+        var rng = SeededRandom(seed: 11)
+        images.shuffle(using: &rng)
+        return images
+    }()
 
     /// Five days of shooting ending today: each day a few outings (a colour each), mostly single frames some seconds
     /// apart and a burst now and then (3 to 10 frames a second apart, one of them sharp, the rest softer). A few
@@ -103,6 +130,7 @@ enum Demo {
             let n = d == days - 1 ? count - perDay * (days - 1) : perDay
             var made = 0
             var hue = Double.random(in: 0...1, using: &rng)
+            var scene = d * 1000
             while made < n {
                 if made % 60 == 0 && made > 0 {     // a new outing: another place, another colour, an hour later
                     hue = (hue + Double.random(in: 0.15...0.4, using: &rng)).truncatingRemainder(dividingBy: 1)
@@ -117,13 +145,14 @@ enum Demo {
                     let number = firstFrame + out.count
                     var s = Shot(stem: String(format: "DSCF%04d", number), date: t, hue: hue, portrait: portrait,
                                  blur: burst && f != sharp ? Int.random(in: 2...6, using: &rng) : 1,
-                                 subject: CGPoint(x: subject.x + Double(f) * 0.01, y: subject.y))
+                                 subject: CGPoint(x: subject.x + Double(f) * 0.01, y: subject.y), scene: scene)
                     let kind = Double.random(in: 0...1, using: &rng)
                     if kind < 0.01 { s.jpeg = false } else if kind < 0.03 { s.raw = false } else if kind < 0.04 { s.edit = true }
                     out.append(s)
                     t += burst ? 1 : Double.random(in: 6...75, using: &rng)
                 }
                 made += frames
+                scene += 1
             }
         }
         return out
@@ -172,13 +201,28 @@ enum Demo {
 
     /// A simple scene in the outing's colour: sky, a hill line, a bright subject, the frame number in a corner.
     private static func jpeg(_ s: Shot, to url: URL) throws {
-        let (w, h) = s.portrait ? (800, 1200) : (1200, 800)
+        let photo = pool.isEmpty ? nil : pool[abs(s.scene) % pool.count]
+        let portrait = photo.map { $0.height > $0.width } ?? s.portrait
+        let (w, h) = portrait ? (800, 1200) : (1200, 800)
         let cs = CGColorSpace(name: CGColorSpace.sRGB)!
         guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: cs,
                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { throw CocoaError(.fileWriteUnknown) }
         func color(_ hue: Double, _ sat: Double, _ bri: Double) -> CGColor {
             NSColor(hue: hue.truncatingRemainder(dividingBy: 1), saturation: sat, brightness: bri, alpha: 1).cgColor
         }
+        if let photo {
+            // A real picture, filled into the frame. A scene seen again is cropped differently, and the frames of a
+            // burst drift a little, as a hand-held burst does.
+            var rng = SeededRandom(seed: UInt64(truncatingIfNeeded: s.scene) &* 7919 &+ 3)
+            let zoom = Double.random(in: 1.08...1.45, using: &rng)
+            let fx = Double.random(in: 0...1, using: &rng), fy = Double.random(in: 0...1, using: &rng)
+            let scale = max(Double(w) / Double(photo.width), Double(h) / Double(photo.height)) * zoom
+            let dw = Double(photo.width) * scale, dh = Double(photo.height) * scale
+            let drift = (s.subject.x - 0.5) * 30
+            ctx.interpolationQuality = .high
+            let x = min(0, max(Double(w) - dw, (Double(w) - dw) * fx + drift))      // never a gap at the edge
+            ctx.draw(photo, in: CGRect(x: x, y: (Double(h) - dh) * fy, width: dw, height: dh))
+        } else {
         let sky = CGGradient(colorsSpace: cs, colors: [color(s.hue, 0.35, 0.95), color(s.hue + 0.05, 0.55, 0.7)] as CFArray,
                              locations: [0, 1])!
         ctx.drawLinearGradient(sky, start: CGPoint(x: 0, y: h), end: CGPoint(x: 0, y: h / 3), options: [.drawsAfterEndLocation])
@@ -203,6 +247,7 @@ enum Demo {
         NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
         label.draw(at: CGPoint(x: Double(w) - label.size().width - 28, y: 24))
         NSGraphicsContext.restoreGraphicsState()
+        }
         guard var image = ctx.makeImage() else { throw CocoaError(.fileWriteUnknown) }
         if s.blur > 1 {     // out of focus: down to 1/blur and back up, smoothly
             guard let small = CGContext(data: nil, width: w / s.blur, height: h / s.blur, bitsPerComponent: 8, bytesPerRow: 0,
