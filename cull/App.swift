@@ -2128,13 +2128,15 @@ struct NewLine: View {
             // A soft tint of the line's blue, the same height as the pill: part of the divider, not a grey control on it.
             Button { model.markAllSorted() } label: {
                 HStack(spacing: 5) {
-                    // A box of its own (not the text's metrics): the circle is 16 pt in a 22 pt capsule, so its gap to
-                    // the capsule's end is the same 3 pt as above and below, and the two curves are concentric.
-                    Image(systemName: "checkmark.circle").resizable().scaledToFit().frame(width: 16, height: 16)
+                    // A box of its own (not the text's metrics), measured on screen: the symbol draws its circle a
+                    // little inside its box, so a 17 pt box gives a 16 pt circle. In the capsule's fixed 22 pt height
+                    // and 3 pt in from its end, the circle is concentric with the capsule's round end, 3 pt from it
+                    // on the left, top and bottom.
+                    Image(systemName: "checkmark.circle").resizable().scaledToFit().frame(width: 17, height: 17)
                     Text("Mark All as Sorted")
                 }
                 .font(.system(size: 12, weight: .medium)).foregroundStyle(Color.accentColor)
-                .padding(.leading, 3).padding(.trailing, 10).padding(.vertical, 3)
+                .padding(.leading, 3).padding(.trailing, 10).frame(height: 22)
                 .background(Capsule().fill(Color.accentColor.opacity(0.14)))
                 .contentShape(Capsule())
             }
@@ -2692,12 +2694,21 @@ struct BurstStrip: View {
         return PreviewImage(url: p.previewURL ?? p.raw, maxPixels: 256, rawOnly: p.jpeg == nil)
             .frame(width: 90, height: 60)
             .background(Color.black)
-            // A soft shade over the bottom left corner, as Apple lays under text on photos of any brightness: the
-            // mark stays legible without a badge behind it. Inside the clip, so it follows the rounded corner.
+            // A soft shade, as Apple lays under text on photos of any brightness: a gentle one along the bottom edge
+            // and a deeper one from the bottom left corner, where the mark sits. The white mark reads on a bright
+            // frame without a badge behind it. Inside the clip, so it follows the rounded corner.
             .overlay {
                 if mark != nil {
-                    RadialGradient(colors: [.black.opacity(0.55), .black.opacity(0.25), .clear], center: .bottomLeading,
-                                   startRadius: 0, endRadius: 46)
+                    ZStack {
+                        LinearGradient(stops: [.init(color: .black.opacity(0.3), location: 0),
+                                               .init(color: .black.opacity(0.12), location: 0.45),
+                                               .init(color: .clear, location: 1)],
+                                       startPoint: .bottom, endPoint: UnitPoint(x: 0.5, y: 0.4))
+                        RadialGradient(stops: [.init(color: .black.opacity(0.65), location: 0),
+                                               .init(color: .black.opacity(0.32), location: 0.5),
+                                               .init(color: .clear, location: 1)],
+                                       center: .bottomLeading, startRadius: 0, endRadius: 52)
+                    }
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: Self.thumbRadius, style: .continuous))
@@ -2728,20 +2739,26 @@ struct BurstStrip: View {
     private static let badgeInset: CGFloat = 4
 
     /// A monochrome white outline symbol (star, trash, ...); the shade under it is the thumbnail's own.
+    /// Each symbol is fitted into the same 10 pt square, so they look the same size whatever their shape. A symbol's
+    /// image sits a little low in its own bounds, so each is nudged by what was measured on screen (half a point
+    /// is one pixel on a Retina display) to land optically centred in the 16 pt box.
     private func markDot(_ m: Mark) -> some View {
-        let icon: String = {
+        let (icon, nudge): (String, CGSize) = {
             switch m {
-            case .pick: return "star"
-            case .reject: return "trash"
-            case .jpegOnly: return "photo"
-            case .rawOnly: return "camera.aperture"
+            case .pick: return ("star", CGSize(width: 0, height: -0.5))
+            case .reject: return ("trash", CGSize(width: 0, height: -1))
+            case .jpegOnly: return ("photo", CGSize(width: 0, height: -0.5))
+            case .rawOnly: return ("camera.aperture", CGSize(width: 0, height: -1))
             }
         }()
         return Image(systemName: icon)
-            .font(.system(size: 9, weight: .semibold))
+            .resizable().scaledToFit()
+            .fontWeight(.semibold)
             .foregroundStyle(.white)
+            .frame(width: 10, height: 10)
+            .offset(nudge)
             .frame(width: 16, height: 16)
-            .shadow(color: .black.opacity(0.35), radius: 1.5)
+            .shadow(color: .black.opacity(0.4), radius: 1.5)
     }
 }
 
