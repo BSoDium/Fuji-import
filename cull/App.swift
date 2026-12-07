@@ -2560,8 +2560,11 @@ struct LoupePane: View {
                     HalvesBadges(photo: p, mark: model.marks[p.id])
                     if model.isUploading(p) { Label("Uploading", systemImage: "icloud.and.arrow.up").font(.caption) }
                     if let r = model.relativeSharpness(p) {
-                        Label("\(r)% of the burst's sharpest", systemImage: "scope").font(.caption)
+                        // Words first; the measured share (this frame's detail against the burst's best) is the tooltip.
+                        Label(r >= 98 ? "Sharpest in the burst" : r < 55 ? "Much softer than the sharpest frame" : "Softer than the sharpest frame",
+                              systemImage: "scope").font(.caption)
                             .foregroundStyle(r < 55 ? Color.orange : Color.secondary)
+                            .help("Fine detail in this frame: \(r)% of the burst's sharpest frame")
                     }
                     if !p.others.isEmpty {
                         Text("Also here: " + p.others.map(\.lastPathComponent).joined(separator: ", "))
