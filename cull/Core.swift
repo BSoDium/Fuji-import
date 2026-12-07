@@ -14,7 +14,7 @@ enum FileKinds {
     /// The half that previews are made from.
     static let preview: Set<String> = ["jpg", "jpeg", "hif", "heif", "heic"]
     /// Keep in step with DEFAULT_EXTENSIONS in fuji_import.py (its RAW formats).
-    static let raw: Set<String> = ["raf", "dng", "cr2", "cr3", "crw", "nef", "nrw", "arw", "srf", "sr2", "orf", "ori",
+    static let raw: Set<String> = ["raf", "dng", "cr2", "cr3", "crw", "nef", "nrw", "arw", "arq", "srf", "sr2", "orf", "ori",
                                    "rw2", "pef", "srw", "x3f", "3fr", "fff", "iiq", "rwl", "erf", "mrw", "kdc", "dcr",
                                    "gpr"]
 }
@@ -972,6 +972,25 @@ enum FocusPoint {
         return nil
     }
 
+    /// Where the camera focused, from what the photo's maker records, read the way it was checked for that maker:
+    /// Fujifilm through ImageIO ({ExifAux} AFInfo, else the maker note's FocusPixel), Sony from its own maker note
+    /// (SonyFocus, read from `head`, the start of the file, only asked for when the photo is a Sony's). Any other
+    /// maker: nil, so nothing is drawn rather than a box read with another maker's meaning. `width`, `height` are
+    /// the image's stored (unrotated) pixel size.
+    static func area(make: String?, model: String?, exifAux: [String: Any]?, makerFuji: [String: Any]?,
+                     width: Int, height: Int, orientation: Int, head: () -> Data?) -> FocusArea? {
+        let maker = (make ?? "").trimmingCharacters(in: .whitespacesAndNewlines.union(.controlCharacters)).uppercased()
+        if maker.hasPrefix("FUJIFILM") {
+            if let a = area(exifAux: exifAux, orientation: orientation) { return a }
+            return normalised(makerFuji: makerFuji, width: width, height: height, orientation: orientation)
+                .map { FocusArea(center: $0, size: nil) }
+        }
+        if maker.hasPrefix("SONY"), let data = head() {
+            return SonyFocus.area(head: data, orientation: orientation, width: width, height: height)
+        }
+        return nil
+    }
+
     /// A normalised point in the unrotated image, moved to where it is once the photo stands upright.
     static func upright(_ p: CGPoint, orientation: Int) -> CGPoint {
         switch orientation {
@@ -979,6 +998,135 @@ enum FocusPoint {
         case 6: return CGPoint(x: 1 - p.y, y: p.x)       // rotated 90° clockwise to stand upright
         case 8: return CGPoint(x: p.y, y: 1 - p.x)
         default: return p
+        }
+    }
+}
+
+/// Sony's focus point, from its maker note, which ImageIO doesn't decode: tag 0x2027 FocusLocation (stored image
+/// width, height, then the focus x, y in pixels) and 0x2037 FocusFrameSize (frame width, height, and a third value
+/// that is 0 when the frame is not valid). Checked on eight CC0 ARW samples from raw.pixls.us (ILCE-6400A, ILCE-7M5,
+/// ILCE-1M2, ILME-FX2, ZV-E10M2, ZV-1M2, DSC-RX100M7A, DSC-RX1RM3): drawn on each file's preview, the point lands on
+/// the subject (a lantern, a window, flowers, a spire). ExifTool notes that the camera writes the image centre when
+/// it has no focus location, so an exact centre with no valid frame is treated as not recorded. All samples were
+/// landscape, so a rotated photo is left without a box until one has been checked.
+enum SonyFocus {
+    /// Bytes to read from the start of a file: the samples' maker notes end within the first 8 KB.
+    static let headBytes = 256 << 10
+
+    static func area(head: Data, orientation: Int, width: Int = 0, height: Int = 0) -> FocusArea? {
+        guard orientation == 1, let t = Tiff(Array(head)), let ifd0 = t.ifd(at: t.first) else { return nil }
+        guard (t.string(ifd0[0x010F]) ?? "").uppercased().hasPrefix("SONY") else { return nil }
+        let model = t.string(ifd0[0x0110]) ?? ""
+        guard let exifAt = t.u32s(ifd0[0x8769])?.first, let exif = t.ifd(at: Int(exifAt)),
+              let note = exif[0x927C], note.type == 7 else { return nil }
+        var start = note.offset
+        if t.ascii(at: start, count: 4) == "SONY" { start += 12 }          // "SONY DSC \0\0\0" header, when present
+        guard let maker = t.ifd(at: start) else { return nil }
+        // FocusMode: 0 is manual. Not set by most compact (DSC-) models, which always write 0.
+        if !model.uppercased().hasPrefix("DSC-"), let mode = t.bytes(maker[0x201B])?.first, mode == 0 { return nil }
+        guard let loc = t.u16s(maker[0x2027]), loc.count == 4 else { return nil }
+        let (w, h, x, y) = (Double(loc[0]), Double(loc[1]), Double(loc[2]), Double(loc[3]))
+        guard w > 0, h > 0, x > 0, y > 0, x < w, y < h else { return nil }
+        if width > 0, height > 0, abs(w / h - Double(width) / Double(height)) > 0.02 * w / h { return nil }
+        var frame: CGSize?
+        if let e = maker[0x2037] {
+            var v: [Int]?
+            if e.type == 3 { v = t.u16s(e) }
+            else if let b = t.bytes(e), b.count >= 6 { v = (0..<3).map { t.u16(b, $0 * 2) } }
+            if let v, v.count >= 3, v[2] != 0, v[0] > 0, v[1] > 0, Double(v[0]) <= w, Double(v[1]) <= h {
+                frame = CGSize(width: Double(v[0]) / w, height: Double(v[1]) / h)
+            }
+        }
+        if frame == nil, abs(2 * x - w) <= 1, abs(2 * y - h) <= 1 { return nil }   // the centre, written for "unknown"
+        return FocusArea(center: CGPoint(x: x / w, y: y / h), size: frame)
+    }
+
+    /// The TIFF structure of an ARW, or of a JPEG's Exif segment, read with every offset checked.
+    struct Tiff {
+        struct Entry { let type: Int, count: Int, offset: Int }
+        let b: [UInt8], base: Int, little: Bool, first: Int
+
+        init?(_ bytes: [UInt8]) {
+            var start = 0
+            if bytes.count > 4, bytes[0] == 0xFF, bytes[1] == 0xD8 {         // JPEG: find the APP1 Exif segment
+                var i = 2
+                var found: Int?
+                while i + 4 <= bytes.count, bytes[i] == 0xFF {
+                    let marker = bytes[i + 1], len = Int(bytes[i + 2]) << 8 | Int(bytes[i + 3])
+                    if marker == 0xDA || len < 2 { break }
+                    if marker == 0xE1, i + 10 <= bytes.count, Array(bytes[(i + 4)..<(i + 10)]) == Array("Exif\0\0".utf8) {
+                        found = i + 10
+                        break
+                    }
+                    i += 2 + len
+                }
+                guard let f = found else { return nil }
+                start = f
+            }
+            guard start + 8 <= bytes.count else { return nil }
+            let le: Bool
+            if bytes[start] == 0x49, bytes[start + 1] == 0x49 { le = true }
+            else if bytes[start] == 0x4D, bytes[start + 1] == 0x4D { le = false }
+            else { return nil }
+            let v = (0..<4).map { Int(bytes[start + 4 + $0]) }
+            b = bytes
+            base = start
+            little = le
+            first = le ? v[0] | v[1] << 8 | v[2] << 16 | v[3] << 24 : v[3] | v[2] << 8 | v[1] << 16 | v[0] << 24
+        }
+
+        func u16(_ a: [UInt8], _ o: Int) -> Int {
+            little ? Int(a[o]) | Int(a[o + 1]) << 8 : Int(a[o]) << 8 | Int(a[o + 1])
+        }
+        func u32(_ o: Int) -> Int {
+            let v = (0..<4).map { Int(b[o + $0]) }
+            return little ? v[0] | v[1] << 8 | v[2] << 16 | v[3] << 24 : v[3] | v[2] << 8 | v[1] << 16 | v[0] << 24
+        }
+        func ascii(at o: Int, count n: Int) -> String? {
+            let s = base + o
+            guard o >= 0, n >= 0, s + n <= b.count else { return nil }
+            return String(decoding: b[s..<(s + n)], as: UTF8.self)
+        }
+
+        /// The entries of the IFD at `offset` (from the TIFF header), by tag; nil if it doesn't fit or looks wrong.
+        func ifd(at offset: Int) -> [Int: Entry]? {
+            let o = base + offset
+            guard offset >= 8, o + 2 <= b.count else { return nil }
+            let n = u16(b, o)
+            guard n > 0, n < 1000, o + 2 + 12 * n <= b.count else { return nil }
+            let sizes = [1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8, 13: 4]
+            var out: [Int: Entry] = [:]
+            for i in 0..<n {
+                let e = o + 2 + 12 * i
+                let tag = u16(b, e), type = u16(b, e + 2), count = u32(e + 4)
+                guard let size = sizes[type], count >= 0, count < 1 << 24 else { continue }
+                // Values of 4 bytes or less sit in the entry itself; larger ones at an offset from the TIFF header.
+                out[tag] = Entry(type: type, count: count, offset: size * count <= 4 ? e + 8 - base : u32(e + 8))
+            }
+            return out
+        }
+
+        func bytes(_ e: Entry?) -> [UInt8]? {
+            guard let e, [1, 2, 6, 7].contains(e.type) else { return nil }
+            let s = base + e.offset
+            guard e.offset >= 0, s + e.count <= b.count else { return nil }
+            return Array(b[s..<(s + e.count)])
+        }
+        func string(_ e: Entry?) -> String? {
+            guard let e, e.type == 2, let a = bytes(e) else { return nil }
+            return String(decoding: a.prefix { $0 != 0 }, as: UTF8.self).trimmingCharacters(in: .whitespaces)
+        }
+        func u16s(_ e: Entry?) -> [Int]? {
+            guard let e, e.type == 3 else { return nil }
+            let s = base + e.offset
+            guard e.offset >= 0, s + 2 * e.count <= b.count else { return nil }
+            return (0..<e.count).map { u16(b, s + 2 * $0) }
+        }
+        func u32s(_ e: Entry?) -> [Int]? {
+            guard let e, e.type == 4 || e.type == 13 else { return nil }
+            let s = base + e.offset
+            guard e.offset >= 0, s + 4 * e.count <= b.count else { return nil }
+            return (0..<e.count).map { u32(s + 4 * $0) }
         }
     }
 }

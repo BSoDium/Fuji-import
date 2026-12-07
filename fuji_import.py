@@ -38,12 +38,23 @@ ERROR_GRACE = int(os.environ.get("FUJI_IMPORT_ERROR_GRACE", 600))  # upload erro
 # A new install's file types: Fujifilm's, then the common RAW, photo and video formats of other makes.
 # Keep in step with install.sh, which adds any missing ones to an existing config.
 DEFAULT_EXTENSIONS = ["jpg", "jpeg", "raf", "hif", "heif", "heic", "mov", "mp4", "wav",
-                      "dng", "cr2", "cr3", "crw", "nef", "nrw", "arw", "srf", "sr2", "orf", "ori", "rw2", "pef",
+                      "dng", "cr2", "cr3", "crw", "nef", "nrw", "arw", "arq", "srf", "sr2", "orf", "ori", "rw2", "pef",
                       "srw", "x3f", "3fr", "fff", "iiq", "rwl", "erf", "mrw", "kdc", "dcr", "gpr",
                       "tif", "tiff", "insp", "insv", "mts", "m2ts", "avi", "mxf", "crm", "lrv"]
-# Any other file on the card that isn't imported (a type left out of the settings, an unknown format, video kept
-# outside DCIM as Sony and AVCHD cameras do) means the card is not safe to format. Only these camera housekeeping
-# files (thumbnails, catalogues, print orders, clip indexes) are left out without a word.
+# Folders whose files of those types are imported: DCIM (photos, and video for most makes), and the clip folders of
+# cameras that keep video outside it: Sony's XAVC (M4ROOT: CLIP holds the clips, SUB their proxies when the camera
+# records them), older Sony MP4 (MP_ROOT/100ANV01/MAH00001.MP4, with .THM thumbnails) and AVCHD (Sony, Panasonic
+# and others: STREAM holds the .MTS clips; the rest of the AVCHD tree is indexes and playlists, which only play back
+# on the camera and are housekeeping below). Sony's per-clip metadata (CLIP/C0001M01.XML) stays on the card as
+# housekeeping: the clip plays and edits without it.
+MEDIA_DIRS = [("DCIM",), ("PRIVATE", "M4ROOT", "CLIP"), ("PRIVATE", "M4ROOT", "SUB"),
+              ("PRIVATE", "AVCHD", "BDMV", "STREAM"), ("AVCHD", "BDMV", "STREAM"), ("MP_ROOT",)]
+# Sony's clip thumbnails (C0001T01.JPG), made by the camera from the clip: left out without a word, like other
+# housekeeping, but only there and only as JPEG.
+THUMBNAIL_DIRS = {("PRIVATE", "M4ROOT", "THMBNL"): {"jpg", "jpeg"}}
+# Any other file on the card that isn't imported (a type left out of the settings, an unknown format, a file in a
+# folder Fuji Import doesn't know) means the card is not safe to format. Only these camera housekeeping files
+# (thumbnails, catalogues, print orders, clip indexes and metadata) are left out without a word.
 HOUSEKEEPING = {"thm", "ctg", "bin", "dat", "xml", "mrk", "ind", "inf", "lst", "bdm", "mpl", "cpi", "bim", "smi",
                 "bnp", "inp", "int", "dsc", "txt", "log", "ini", "db"}
 CARD_FILESYSTEMS = {"msdos", "exfat"}   # what cameras format cards with (FAT32 for SDHC, exFAT for SDXC)
@@ -472,11 +483,25 @@ def removable(vol):
     return bool(info.get("RemovableMedia") or info.get("Removable"))
 
 
+def video_only_layout(vol):
+    """Camera video folders (Sony XAVC or MP4, AVCHD), as a camera used only for video can leave a card."""
+    return any((vol / Path(*d[:2])).is_dir() for d in MEDIA_DIRS[1:])
+
+
+def camera_layout(vol):
+    return (vol / "DCIM").is_dir() or video_only_layout(vol)
+
+
 def cards():
     for vol in sorted(VOLUMES.iterdir()):
         dcim = vol / "DCIM"
         try:
-            if vol.is_symlink() or not dcim.is_dir():
+            if vol.is_symlink():
+                continue
+            if not dcim.is_dir():
+                # Video only (Sony XAVC or AVCHD folders, no DCIM): the same checks as other makes' cards.
+                if video_only_layout(vol) and filesystem(vol) in CARD_FILESYSTEMS and removable(vol):
+                    yield vol
                 continue
             subdirs = [d for d in dcim.iterdir() if d.is_dir()]
             # Fujifilm folders are named 100_FUJI etc.; also accept renamed folders that contain RAF files.
@@ -485,32 +510,51 @@ def cards():
                 yield vol
             # Other makes: a camera folder (100CANON, 100MSDCF…) on a card formatted by a camera. A Mac disk holding
             # a copy of an old card (APFS, HFS+) is not a card.
-            elif any(DCF_FOLDER.match(d.name) for d in subdirs) and filesystem(vol) in CARD_FILESYSTEMS \
-                    and removable(vol):
+            # A DCIM that is empty or has no camera folder (a camera used only for video) counts when video folders
+            # are there.
+            elif (any(DCF_FOLDER.match(d.name) for d in subdirs) or video_only_layout(vol)) \
+                    and filesystem(vol) in CARD_FILESYSTEMS and removable(vol):
                 yield vol
         except OSError as e:
             log(f"Cannot read {vol}: {e}")
 
 
+def in_media_dir(rel_parts):
+    """Whether a file (its path on the card, as parts) is in a folder whose media is imported."""
+    return any(tuple(p.upper() for p in rel_parts[:len(d)]) == d for d in MEDIA_DIRS)
+
+
 def card_files(card, cfg):
     exts = {e.lower() for e in cfg["extensions"]}
-    for src in sorted((card / "DCIM").rglob("*")):
-        if src.is_file() and not src.name.startswith(".") and src.suffix.lower().lstrip(".") in exts:
-            s = src.stat()
-            yield src, f"{src.name}|{s.st_size}|{int(s.st_mtime)}", s
+    found = []
+    for base, dirs, names in os.walk(card):
+        parts = Path(base).relative_to(card).parts
+        dirs[:] = [d for d in dirs if parts or d.upper() in {m[0] for m in MEDIA_DIRS}]
+        for n in names:
+            src = Path(base, n)
+            if not n.startswith(".") and in_media_dir(parts + (n,)) and src.suffix.lower().lstrip(".") in exts \
+                    and src.is_file():
+                found.append(src)
+    # DCIM first (the card's identity is its first file, as before video folders were read), then the video folders.
+    for src in sorted(found, key=lambda p: (p.relative_to(card).parts[0].upper() != "DCIM", p)):
+        s = src.stat()
+        yield src, f"{src.name}|{s.st_size}|{int(s.st_mtime)}", s
 
 
 def skipped_files(card, cfg):
-    """Files on the card that are not imported: outside DCIM, or of a type not in the settings or unknown.
+    """Files on the card that are not imported: outside DCIM and the camera video folders, or of a type not in the
+    settings or unknown.
     Fails closed: only hidden files and known camera housekeeping files are left out."""
     exts = {e.lower() for e in cfg["extensions"]}
     found = []
     for base, dirs, names in os.walk(card):
         dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d != "System Volume Information")
-        in_dcim = Path(base).relative_to(card).parts[:1] == ("DCIM",)
+        parts = Path(base).relative_to(card).parts
+        thumbs = THUMBNAIL_DIRS.get(tuple(p.upper() for p in parts), set())
         for n in sorted(names):
             ext = Path(n).suffix.lower().lstrip(".")
-            if not n.startswith(".") and ext not in HOUSEKEEPING and not (in_dcim and ext in exts):
+            if not n.startswith(".") and ext not in HOUSEKEEPING and ext not in thumbs \
+                    and not (in_media_dir(parts + (n,)) and ext in exts):
                 found.append(str(Path(base, n).relative_to(card)))
     return found
 
@@ -660,7 +704,17 @@ def card_info(card, cfg):
     total = shutil.disk_usage(card).total
     files = list(card_files(card, cfg))
     skipped = skipped_files(card, cfg)
-    frames = sorted({(src.parent.name, src.stem): src for src, _, _ in files}.items())
+    # What to check in the camera's playback: the last photo in DCIM, or for a card with only video, the last clip.
+    def top(f, n=1):
+        return tuple(p.upper() for p in f[0].relative_to(card).parts[:n])
+    shown = [f for f in files if top(f) == ("DCIM",)] or \
+        [f for f in files if top(f, 3) != ("PRIVATE", "M4ROOT", "SUB")]       # proxies are not in playback
+    clips = bool(shown) and top(shown[0]) != ("DCIM",)
+    frames = sorted({(src.parent.name, src.stem): src for src, _, _ in shown}.items())
+    # Photos and clips on one card: the last clip too, since a clip taken later doesn't change the last photo (and
+    # many cameras play back stills and video apart).
+    video = [] if clips else [f for f in files if top(f) != ("DCIM",) and top(f, 3) != ("PRIVATE", "M4ROOT", "SUB")]
+    last_clip = max(video, key=lambda f: (f[2].st_mtime, f[0].name), default=None)
     disk = info.get("ParentWholeDisk")
     hw = hardware_serial(disk) if disk else None
     # Identity: the card's own serial when the reader reports it. Fujifilm cameras format cards without a volume
@@ -679,7 +733,10 @@ def card_info(card, cfg):
         "insertion": insertion_id(disk) if disk else None,
         "volume": card.name, "capacity": total, "photos": len(frames),
         "first": frame(frames[0][1]) if frames else None, "last": frame(frames[-1][1]) if frames else None,
-        "last_shot": max((s.st_mtime for _, _, s in files), default=None),
+        "last_shot": max((s.st_mtime for _, _, s in shown), default=None),
+        "clips": clips,                                 # only video on it: first/last are clip names
+        "last_clip": frame(last_clip[0]) if last_clip else None,     # photos and video: the newest clip
+        "last_clip_shot": last_clip[2].st_mtime if last_clip else None,
         "keys": [k for _, k, _ in files],
         "skipped": skipped,
     }
@@ -745,7 +802,10 @@ def last_photo(rec):
     if not rec["photos"]:
         return "The card contains no photos."
     shot = time.strftime("%-d %b %H:%M", time.localtime(rec["last_shot"]))
-    return f"Last photo: {rec['last']}, {shot}."
+    out = f"Last {'clip' if rec.get('clips') else 'photo'}: {rec['last']}, {shot}."
+    if rec.get("last_clip"):
+        out += f" Last clip: {rec['last_clip']}, {time.strftime('%-d %b %H:%M', time.localtime(rec['last_clip_shot']))}."
+    return out
 
 
 EJECT_TRIES = 4                                                     # Spotlight or a viewer often lets go in seconds
@@ -798,7 +858,7 @@ def mounted(rec, cfg):
     may be said about it from the old scan. True if it is in, as scanned."""
     mount = Path(rec.get("mount", ""))
     try:
-        if not rec.get("mount") or not (mount / "DCIM").is_dir():
+        if not rec.get("mount") or not camera_layout(mount):
             return None
         info = card_info(mount, cfg)
     except OSError:
@@ -879,12 +939,17 @@ def announce_safe(rec, result, earlier=False):
     if result is None:
         rec["eject_pending"] = False
         n = len(rec.get("keys", []))
-        last = (f"in the camera, its last photo should still be {rec['last']} "
-                f"({time.strftime('%-d %b %H:%M', time.localtime(rec['last_shot']))})" if rec.get("photos")
+        def at(t):
+            return time.strftime('%-d %b %H:%M', time.localtime(t))
+        last = (f"in the camera, its last {'clip' if rec.get('clips') else 'photo'} should still be {rec['last']} "
+                f"({at(rec['last_shot'])})" if rec.get("photos")
                 else "it should still be empty in the camera")
+        if rec.get("photos") and rec.get("last_clip"):
+            last += f" and its last clip {rec['last_clip']} ({at(rec['last_clip_shot'])})"
+        taken = "photos or videos" if rec.get("clips") or rec.get("last_clip") else "photos"
         notify(f"✅ Everything from your {name} is on Nextcloud",
                f"All {files(n)} imported from it on {when(rec.get('seen', time.time()))} are uploaded. You can format "
-               f"it if you haven't taken photos on it since: {last}. Not sure? Insert it and Fuji Import will check.",
+               f"it if you haven't taken {taken} on it since: {last}. Not sure? Insert it and Fuji Import will check.",
                "safe", rec)
         return
     # earlier: nothing new on the card. Say what is known: it was uploaded, not that it is all still there.
