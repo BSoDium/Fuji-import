@@ -46,15 +46,16 @@ On the X-T4: playback shows the slot icon and the frame number (`101-1122`) at t
 
 ## Other cameras
 
-Any card a camera formatted should work: the app looks for a camera folder in `DCIM` (`100CANON`, `100MSDCF`, `100NCZ_6`…, as the DCF standard names them) on a FAT or exFAT card that macOS reports as removable media. A Mac disk (APFS, HFS+) or an external SSD or hard disk holding a copy of an old card is ignored. Fujifilm cards are found as before, on any file system.
+Any card a camera formatted should work: the app looks for a camera folder in `DCIM` (`100CANON`, `100MSDCF`, `100NCZ_6`…, as the DCF standard names them), or for a video-only card's `PRIVATE/M4ROOT` or `AVCHD` folder, on a FAT or exFAT card that macOS reports as removable media. A Mac disk (APFS, HFS+) or an external SSD or hard disk holding a copy of an old card is ignored. Fujifilm cards are found as before, on any file system.
 
-File types imported by default: JPEG, HEIF/HEIC, TIFF, MOV, MP4, and the RAW formats of Fujifilm (RAF), Canon (CR3, CR2, CRW), Nikon (NEF, NRW), Sony (ARW, SRF, SR2), Panasonic (RW2), OM System/Olympus (ORF), Pentax (PEF), Leica, Ricoh and others (DNG), Samsung, Sigma, Hasselblad, Phase One, GoPro (GPR) and Insta360. Running the installer again adds types it hasn't offered before; types you added stay, and types you removed from `config.json` stay removed.
+File types imported by default: JPEG, HEIF/HEIC, TIFF, MOV, MP4, and the RAW formats of Fujifilm (RAF), Canon (CR3, CR2, CRW), Nikon (NEF, NRW), Sony (ARW, ARQ pixel-shift, SRF, SR2), Panasonic (RW2), OM System/Olympus (ORF), Pentax (PEF), Leica, Ricoh and others (DNG), Samsung, Sigma, Hasselblad, Phase One, GoPro (GPR) and Insta360. Running the installer again adds types it hasn't offered before; types you added stay, and types you removed from `config.json` stay removed.
 
 **Not tested with a real camera of another make,** only with virtual cards laid out like theirs. Known limits:
 
-- Only files in `DCIM` are imported. Cameras that save video elsewhere (Sony's `PRIVATE/M4ROOT`, AVCHD) won't have their videos imported. Such a card is never called safe to format: you get *"Please check before formatting"*, naming the files to copy yourself. The same goes for any file in `DCIM` whose type is not in your settings or not known (for example Nikon's N-RAW `.NEV`). Only camera housekeeping files (thumbnails, catalogues, print orders) are left out without a word.
+- Files are imported from `DCIM` and from the video folders of cameras that keep video outside it: Sony's XAVC clips (`PRIVATE/M4ROOT/CLIP`, and their proxies in `PRIVATE/M4ROOT/SUB` when the camera records them) and AVCHD clips (`PRIVATE/AVCHD/BDMV/STREAM`, `.MTS`). The clips' metadata (`.XML`), Sony's clip thumbnails (`PRIVATE/M4ROOT/THMBNL/*.JPG`) and AVCHD's indexes and playlists are left out without a word: the camera makes them from the clips. An AVCHD clip is imported as its `.MTS` file, which plays on a Mac, without the folder structure the camera's own playback needs.
+- Any other file is never left out silently: a file in a folder Fuji Import doesn't know, or whose type is not in your settings or not known (for example Nikon's N-RAW `.NEV`), means the card is never called safe to format. You get *"Please check before formatting"*, naming the files to copy yourself. Only camera housekeeping files (thumbnails, catalogues, print orders, clip indexes) are left out without a word.
 - Cards of other makes count only when macOS reports them as removable media. Some CFexpress readers report fixed media: such cards are ignored.
-- "Last photo" in the safe-to-format message uses the folder and file numbers (`100-0042` for `100CANON/IMG_0042.CR3`), which matches most cameras' playback, but not all.
+- "Last photo" in the safe-to-format message uses the folder and file numbers (`100-0042` for `100CANON/IMG_0042.CR3`), which matches most cameras' playback, but not all. A card with only video names its last clip instead (`C0012`).
 
 ## Settings backup
 

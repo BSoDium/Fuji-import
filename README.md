@@ -2,7 +2,7 @@
 
 **Put your camera's SD card in your Mac, and your photos copy themselves to your cloud folder.** Fuji Import then watches them upload and tells you, card by card, when every photo is safely on the server and the card can be formatted.
 
-Made for Fujifilm cameras and a Nextcloud cloud folder. Cards from [other camera makes](docs/how-it-works.md#other-cameras) should work too, but haven't been tried with a real camera.
+Made for Fujifilm cameras and a Nextcloud cloud folder. Cards from other makes, Sony included, should work too, but haven't been tried with a real camera: see [Supported cameras](#supported-cameras).
 
 A second, optional app, **[Fuji Cull](#fuji-cull-preview)**, helps you go through those photos afterwards and throw away the ones you don't want.
 
@@ -67,6 +67,22 @@ The camera's format menu only says Slot 1 or Slot 2, and cards look alike. So th
 On the X-T4: playback shows the slot and the photo number (`101-1122`) at the top right. Press and hold the playback button to switch slots. FORMAT (set-up menu ▸ USER SETTING) then asks for the slot: pick the one you just checked.
 
 If you take new photos on a card, it is no longer safe to format until those are imported and uploaded too.
+
+## Supported cameras
+
+**Tested with a real camera:** Fujifilm X-T4 only (photos, RAW+JPEG, video). That is the camera Fuji Import is made with.
+
+**Expected to work, not yet tried with a real camera:** every other Fujifilm, and cards from other makes, which were only tried as virtual cards laid out the way those cameras write them ([details](docs/how-it-works.md#other-cameras)):
+
+| Make | Fuji Import | Fuji Cull |
+|---|---|---|
+| Fujifilm (other models) | Photos (RAF, JPEG, HEIF) and video | RAW+JPEG pairs; focus point as on the X-T4 |
+| Sony | Photos (ARW, ARQ, JPEG, HEIF) in `DCIM/100MSDCF`, and video: XAVC clips in `PRIVATE/M4ROOT`, AVCHD clips. A card with only video is found too | ARW+JPEG pairs, an ARW alone from its preview. Focus point from Sony's own data, checked on sample files of eight Sony models, landscape photos only for now |
+| Canon, Nikon, Panasonic, OM System, Pentax, Leica, Ricoh, GoPro, DJI | Photos and video in `DCIM` | RAW+JPEG pairs; no focus point (F zooms on the sharpest area instead) |
+
+Whatever the camera, a file Fuji Import doesn't recognise is never skipped quietly: the card is then not called safe to format, and the message names the file.
+
+If you try another camera, please [say how it went](https://github.com/BSoDium/Fuji-import/issues/new/choose), even if all was well.
 
 ## Fuji Cull (preview)
 

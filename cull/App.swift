@@ -2347,28 +2347,35 @@ final class FullImages: @unchecked Sendable {
         return img
     }
 
-    /// Where the camera focused: the JPEG's AF area ({ExifAux} AFInfo), else its Fujifilm maker note, else the
-    /// RAF's AF area, but only if the RAF is already on this Mac: reading an online-only file would make Nextcloud
-    /// download it. nil if not recorded.
+    /// Where the camera focused, as its maker records it (FocusPoint.area: Fujifilm and Sony; nothing for others):
+    /// from the JPEG, else from the RAW, but only if the RAW is already on this Mac: reading an online-only file
+    /// would make Nextcloud download it. nil if not recorded.
     static func focusArea(jpeg: URL?, raw: URL?) -> FocusArea? {
-        func properties(_ url: URL) -> [CFString: Any]? {
-            guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
-            return CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]
-        }
-        if let jpeg, let p = properties(jpeg) {
-            let orientation = p[kCGImagePropertyOrientation] as? Int ?? 1
-            if let a = FocusPoint.area(exifAux: p[kCGImagePropertyExifAuxDictionary] as? [String: Any],
-                                       orientation: orientation) { return a }
-            if let c = FocusPoint.normalised(makerFuji: p[kCGImagePropertyMakerFujiDictionary] as? [String: Any],
-                                             width: p[kCGImagePropertyPixelWidth] as? Int ?? 0,
-                                             height: p[kCGImagePropertyPixelHeight] as? Int ?? 0,
-                                             orientation: orientation) { return FocusArea(center: c, size: nil) }
-        }
-        if let raw, isLocal(raw), let p = properties(raw) {
-            return FocusPoint.area(exifAux: p[kCGImagePropertyExifAuxDictionary] as? [String: Any],
-                                   orientation: p[kCGImagePropertyOrientation] as? Int ?? 1)
-        }
+        if let jpeg, let a = focusArea(in: jpeg) { return a }
+        if let raw, isLocal(raw) { return focusArea(in: raw) }
         return nil
+    }
+
+    static func focusArea(in url: URL) -> FocusArea? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let p = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] else { return nil }
+        return focusArea(url, properties: p)
+    }
+
+    /// The same, from properties already read (the details panel has them).
+    static func focusArea(_ url: URL, properties p: [CFString: Any]) -> FocusArea? {
+        let tiff = p[kCGImagePropertyTIFFDictionary] as? [CFString: Any] ?? [:]
+        return FocusPoint.area(make: tiff[kCGImagePropertyTIFFMake] as? String,
+                               model: tiff[kCGImagePropertyTIFFModel] as? String,
+                               exifAux: p[kCGImagePropertyExifAuxDictionary] as? [String: Any],
+                               makerFuji: p[kCGImagePropertyMakerFujiDictionary] as? [String: Any],
+                               width: p[kCGImagePropertyPixelWidth] as? Int ?? 0,
+                               height: p[kCGImagePropertyPixelHeight] as? Int ?? 0,
+                               orientation: p[kCGImagePropertyOrientation] as? Int ?? 1) {
+            guard let h = try? FileHandle(forReadingFrom: url) else { return nil }
+            defer { try? h.close() }
+            return try? h.read(upToCount: SonyFocus.headBytes)
+        }
     }
 
     /// False for a file whose content isn't on this Mac (SF_DATALESS: online only in Nextcloud), or that can't be read.
@@ -2941,8 +2948,7 @@ enum Details {
                 let (W, H) = o >= 5 ? (h, w) : (w, h)
                 pic.append(.init(label: "Size", value: "\(W) × \(H) (\(String(format: "%.1f", Double(W * H) / 1e6)) MP)"))
             }
-            let o = props[kCGImagePropertyOrientation] as? Int ?? 1
-            if let a = FocusPoint.area(exifAux: aux, orientation: o) {
+            if let a = FullImages.focusArea(url, properties: props) {
                 pic.append(.init(label: "Focus point", value: String(format: "%.0f%% across, %.0f%% down", a.center.x * 100, a.center.y * 100)))
             } else {
                 pic.append(.init(label: "Focus point", value: "Not recorded (F shows the sharpest area)"))

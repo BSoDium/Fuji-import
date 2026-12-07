@@ -192,6 +192,12 @@ mkdir -p "$MAC"; hdiutil attach -quiet -nobrowse -mountpoint "$MAC" "$T/mac.dmg"
 run; grep -qx canon "$T/dest/IMG_0001.JPG" 2>/dev/null && ok "FAT card with DCIM/100CANON imported" || bad "other make's card not imported"
 [ ! -e "$T/dest/IMG_0002.JPG" ] && ok "Mac disk with the same folders ignored" || bad "Mac disk imported as a card"
 hdiutil detach -force -quiet "$OTHER"; hdiutil detach -force -quiet "$MAC"
+SONY="$T/vols/Untitled"; mkcard "$T/sony.dmg" 50m "$SONY"     # a Sony used only for video: no DCIM
+mkdir -p "$SONY/PRIVATE/M4ROOT/CLIP" "$SONY/PRIVATE/M4ROOT/THMBNL"; echo sony > "$SONY/PRIVATE/M4ROOT/CLIP/C0001.MP4"
+echo meta > "$SONY/PRIVATE/M4ROOT/CLIP/C0001M01.XML"; echo thumb > "$SONY/PRIVATE/M4ROOT/THMBNL/C0001T01.JPG"
+run; grep -qx sony "$T/dest/C0001.MP4" 2>/dev/null && ok "FAT card with only Sony XAVC video imported" || bad "Sony video card not imported"
+[ ! -e "$T/dest/C0001T01.JPG" ] && ok "Sony clip thumbnail left out" || bad "clip thumbnail imported"
+hdiutil detach -force -quiet "$SONY"
 
 echo "16. After import: Nextcloud edits, deletions, clock shifts, checksums, other makes (tests/test_importer.py)"
 if /usr/bin/python3 tests/test_importer.py > "$T/unit.log" 2>&1; then

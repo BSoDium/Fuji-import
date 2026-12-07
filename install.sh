@@ -96,7 +96,8 @@ codesign --force -s - "$APP" 2>/dev/null
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP"
 
 # Runs at login, on every mount (card inserted) and every 5 minutes. It starts the app only when a camera card is
-# present (a Fujifilm folder or RAF files, or any camera folder such as DCIM/100CANON: the app then checks that the
+# present (a Fujifilm folder or RAF files, any camera folder such as DCIM/100CANON, or a video-only card's Sony
+# XAVC or AVCHD folder: the app then checks that the
 # card is FAT or exFAT, as cameras format them) or uploads (photos or the settings backup) are still waiting, so it costs nothing otherwise.
 cat > "$AGENT" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -108,7 +109,8 @@ cat > "$AGENT" <<'PLIST'
     <string>D="$HOME/Library/Application Support/FujiImport"; sleep 3
 run() { touch "$D/auto-run"; exec /usr/bin/open -g "$HOME/Applications/Fuji Import.app"; }
 for d in /Volumes/*/DCIM/*FUJI /Volumes/*/DCIM/*/*.RAF /Volumes/*/DCIM/*/*.raf \
-         /Volumes/*/DCIM/[1-9][0-9][0-9][0-9A-Za-z_][0-9A-Za-z_][0-9A-Za-z_][0-9A-Za-z_][0-9A-Za-z_]; do [ -e "$d" ] &amp;&amp; run; done
+         /Volumes/*/DCIM/[1-9][0-9][0-9][0-9A-Za-z_][0-9A-Za-z_][0-9A-Za-z_][0-9A-Za-z_][0-9A-Za-z_] \
+         /Volumes/*/PRIVATE/M4ROOT /Volumes/*/PRIVATE/AVCHD /Volumes/*/AVCHD; do [ -e "$d" ] &amp;&amp; run; done
 grep -q '"card"' "$D/pending.json" 2>/dev/null &amp;&amp; run
 [ -e "$D/backup-pending.json" ] &amp;&amp; run; exit 0</string>
   </array>
