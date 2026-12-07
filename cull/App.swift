@@ -1853,12 +1853,16 @@ enum Motion {
 struct GridChips: ViewModifier {
     @State private var scrolling = false
     func body(content: Content) -> some View {
-        content
-            .environment(\.chipStyle, ChipStyle.grid(scrolling: scrolling))
-            .onScrollPhaseChange { _, phase in
-                let now = phase != .idle
-                if now != scrolling { scrolling = now }
-            }
+        if #available(macOS 15, *) {
+            content
+                .environment(\.chipStyle, ChipStyle.grid(scrolling: scrolling))
+                .onScrollPhaseChange { _, phase in
+                    let now = phase != .idle
+                    if now != scrolling { scrolling = now }
+                }
+        } else {
+            content.environment(\.chipStyle, ChipStyle.grid(scrolling: true))     // no scroll phase: flat chips, as before
+        }
     }
 }
 
