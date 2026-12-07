@@ -1770,7 +1770,8 @@ struct Tile: View, Equatable {
                 .padding(6)
             }
             .overlay(alignment: .bottomLeading) {
-                if let hint { SharpnessBadge(hint: hint).padding(6) }
+                // Not on a closed stack: its cover is already the sharpest frame, and the stack's own chips fill that corner.
+                if let hint, !isClosedStack { SharpnessBadge(hint: hint).padding(6) }
             }
             .overlay(alignment: .bottomTrailing) {
                 if case .closed(let n, let summary)? = stack {
