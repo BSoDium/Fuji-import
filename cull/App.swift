@@ -3842,7 +3842,9 @@ struct ContentView: View {
         }
         // A customisable toolbar: right-click it for Icon and Text / Icon Only / Text Only, as in the Finder or Mail.
         // Icon Only is the default, as in Apple's own apps on macOS 26; the person's choice is kept after that.
-        .toolbar(id: "cull") {
+        // The id names where macOS keeps the toolbar's saved layout. The progress item was added after the first layout was
+        // saved, and a saved layout leaves later items out (they sit in the overflow or hidden): a new id starts clean.
+        .toolbar(id: "cull.2") {
             // Folder button first, then the title, as the Finder puts its navigation buttons before the title.
             ToolbarItem(id: "folder", placement: .navigation) {
                 Button { model.chooseFolder() } label: { Label("Folder", systemImage: "folder") }
@@ -3865,6 +3867,7 @@ struct ContentView: View {
                     Label(n == 0 ? "Move to Trash" : "Move \(n.formatted()) to Trash", systemImage: "trash")
                         .labelStyle(.titleAndIcon)
                         .monospacedDigit()
+                        .padding(.horizontal, 5)    // room left of the icon and right of the text, inside the capsule
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(n == 0 ? .secondary : .red)
@@ -4137,7 +4140,7 @@ struct ToolbarDefaults: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
         let v = NSView()
         DispatchQueue.main.async {
-            let key = "toolbarDisplayModeSetIconOnly"
+            let key = "toolbarDisplayModeSetIconOnly.cull2"
             guard !UserDefaults.standard.bool(forKey: key), let toolbar = v.window?.toolbar else { return }
             toolbar.displayMode = .iconOnly
             UserDefaults.standard.set(true, forKey: key)
