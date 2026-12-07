@@ -77,7 +77,7 @@ If you take new photos on a card, it is no longer safe to format until those are
 | Make | Fuji Import | Fuji Cull |
 |---|---|---|
 | Fujifilm (other models) | Photos (RAF, JPEG, HEIF) and video | RAW+JPEG pairs; focus point as on the X-T4 |
-| Sony | Photos (ARW, ARQ, JPEG, HEIF) in `DCIM/100MSDCF`, and video: XAVC clips in `PRIVATE/M4ROOT`, AVCHD clips. A card with only video is found too | ARW+JPEG pairs, an ARW alone from its preview. Focus point from Sony's own data, checked on sample files of eight Sony models, landscape photos only for now |
+| Sony | Photos (ARW, ARQ, JPEG, HEIF) in `DCIM/100MSDCF`, and video: XAVC clips in `PRIVATE/M4ROOT`, older MP4 in `MP_ROOT`, AVCHD clips. A card with only video is found too. Clip metadata files (`.XML`) stay on the card | ARW+JPEG pairs, an ARW alone from its preview. Focus point from Sony's own data, checked on sample files of eight Sony models, landscape photos only for now |
 | Canon, Nikon, Panasonic, OM System, Pentax, Leica, Ricoh, GoPro, DJI | Photos and video in `DCIM` | RAW+JPEG pairs; no focus point (F zooms on the sharpest area instead) |
 
 Whatever the camera, a file Fuji Import doesn't recognise is never skipped quietly: the card is then not called safe to format, and the message names the file.

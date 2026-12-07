@@ -589,6 +589,53 @@ class Sony(Importer):
             "PRIVATE/M4ROOT/THMBNL/C0003T01.MP4"])
         self.assertNotIn("is safe to format", self.log())
 
+    def test_photos_and_clips_name_the_last_clip_too(self):
+        """A clip taken after the last photo doesn't change it: messages name the last clip as well."""
+        self.sony_card(shot=T0 + 3600)                                      # clips an hour after the photos
+        self.run_app()
+        rec = self.f.read_cards().popitem()[1]
+        at = lambda t: time.strftime("%-d %b %H:%M", time.localtime(t))
+        self.assertEqual((rec["last"], rec["last_clip"]), ("100-0003", "C0002"))
+        self.assertEqual(self.f.last_photo(rec), f"Last photo: 100-0003, {at(T0)}. Last clip: C0002, {at(T0 + 3720)}.")
+        notes = []
+        self.f.notify = lambda headline, detail="", kind="start", card=None: notes.append((headline, detail))
+        shutil.rmtree(self.vols / "CARD")                                   # taken out once uploaded
+        self.f.announce_safe(rec, None)
+        self.assertIn("Everything from your", notes[-1][0])
+        self.assertIn("if you haven't taken photos or videos on it since", notes[-1][1])
+        self.assertIn(f"its last photo should still be 100-0003 ({at(T0)}) and its last clip C0002 ({at(T0 + 3720)})",
+                      notes[-1][1])
+
+    def test_photo_only_card_says_photos_only(self):
+        self.photo(self.card(folder="100MSDCF"), "DSC00001.ARW")
+        self.run_app()
+        rec = self.f.read_cards().popitem()[1]
+        self.assertIsNone(rec["last_clip"])
+        notes = []
+        self.f.notify = lambda headline, detail="", kind="start", card=None: notes.append((headline, detail))
+        self.f.announce_safe(rec, None)
+        self.assertIn("if you haven't taken photos on it since", notes[-1][1])
+        self.assertNotIn("clip", notes[-1][1])
+
+    def test_clips_with_an_empty_or_folderless_dcim_are_found(self):
+        self.sony_card(name="EMPTY", photos=False)
+        (self.vols / "EMPTY/DCIM").mkdir()                                  # empty DCIM
+        self.sony_card(name="ODD", photos=False, shot=T0 + 86400)
+        (self.vols / "ODD/DCIM/MISC").mkdir(parents=True)                   # no camera folder in it
+        self.run_app()
+        self.assertEqual(self.states(), ["safe", "safe"])
+        self.assertEqual(len([n for n in self.dest_files() if n.startswith("C000")]), 4, self.dest_files())
+
+    def test_older_sony_mp4_in_mp_root(self):
+        d = self.vols / "CARD/MP_ROOT/100ANV01"
+        d.mkdir(parents=True)
+        self.photo(d, "MAH00001.MP4")
+        self.photo(d, "MAH00001.THM")
+        self.run_app()
+        self.assertEqual(self.dest_files(), ["MAH00001.MP4"])
+        self.assertEqual(self.state(), "safe")
+        self.assertEqual(self.f.read_cards().popitem()[1]["last"], "100-0001")
+
     def test_avchd(self):
         self.photo(self.card(folder="100MSDCF"), "DSC00001.JPG")
         root = self.vols / "CARD/PRIVATE/AVCHD/BDMV"

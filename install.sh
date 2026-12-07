@@ -110,7 +110,7 @@ cat > "$AGENT" <<'PLIST'
 run() { touch "$D/auto-run"; exec /usr/bin/open -g "$HOME/Applications/Fuji Import.app"; }
 for d in /Volumes/*/DCIM/*FUJI /Volumes/*/DCIM/*/*.RAF /Volumes/*/DCIM/*/*.raf \
          /Volumes/*/DCIM/[1-9][0-9][0-9][0-9A-Za-z_][0-9A-Za-z_][0-9A-Za-z_][0-9A-Za-z_][0-9A-Za-z_] \
-         /Volumes/*/PRIVATE/M4ROOT /Volumes/*/PRIVATE/AVCHD /Volumes/*/AVCHD; do [ -e "$d" ] &amp;&amp; run; done
+         /Volumes/*/PRIVATE/M4ROOT /Volumes/*/PRIVATE/AVCHD /Volumes/*/AVCHD /Volumes/*/MP_ROOT; do [ -e "$d" ] &amp;&amp; run; done
 grep -q '"card"' "$D/pending.json" 2>/dev/null &amp;&amp; run
 [ -e "$D/backup-pending.json" ] &amp;&amp; run; exit 0</string>
   </array>

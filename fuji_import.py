@@ -43,10 +43,12 @@ DEFAULT_EXTENSIONS = ["jpg", "jpeg", "raf", "hif", "heif", "heic", "mov", "mp4",
                       "tif", "tiff", "insp", "insv", "mts", "m2ts", "avi", "mxf", "crm", "lrv"]
 # Folders whose files of those types are imported: DCIM (photos, and video for most makes), and the clip folders of
 # cameras that keep video outside it: Sony's XAVC (M4ROOT: CLIP holds the clips, SUB their proxies when the camera
-# records them) and AVCHD (Sony, Panasonic and others: STREAM holds the .MTS clips; the rest of the AVCHD tree is
-# indexes and playlists, which only play back on the camera and are housekeeping below).
+# records them), older Sony MP4 (MP_ROOT/100ANV01/MAH00001.MP4, with .THM thumbnails) and AVCHD (Sony, Panasonic
+# and others: STREAM holds the .MTS clips; the rest of the AVCHD tree is indexes and playlists, which only play back
+# on the camera and are housekeeping below). Sony's per-clip metadata (CLIP/C0001M01.XML) stays on the card as
+# housekeeping: the clip plays and edits without it.
 MEDIA_DIRS = [("DCIM",), ("PRIVATE", "M4ROOT", "CLIP"), ("PRIVATE", "M4ROOT", "SUB"),
-              ("PRIVATE", "AVCHD", "BDMV", "STREAM"), ("AVCHD", "BDMV", "STREAM")]
+              ("PRIVATE", "AVCHD", "BDMV", "STREAM"), ("AVCHD", "BDMV", "STREAM"), ("MP_ROOT",)]
 # Sony's clip thumbnails (C0001T01.JPG), made by the camera from the clip: left out without a word, like other
 # housekeeping, but only there and only as JPEG.
 THUMBNAIL_DIRS = {("PRIVATE", "M4ROOT", "THMBNL"): {"jpg", "jpeg"}}
@@ -482,7 +484,7 @@ def removable(vol):
 
 
 def video_only_layout(vol):
-    """A card with camera video folders (Sony XAVC, AVCHD) but no DCIM, as a camera used only for video can leave it."""
+    """Camera video folders (Sony XAVC or MP4, AVCHD), as a camera used only for video can leave a card."""
     return any((vol / Path(*d[:2])).is_dir() for d in MEDIA_DIRS[1:])
 
 
@@ -508,8 +510,10 @@ def cards():
                 yield vol
             # Other makes: a camera folder (100CANON, 100MSDCF…) on a card formatted by a camera. A Mac disk holding
             # a copy of an old card (APFS, HFS+) is not a card.
-            elif any(DCF_FOLDER.match(d.name) for d in subdirs) and filesystem(vol) in CARD_FILESYSTEMS \
-                    and removable(vol):
+            # A DCIM that is empty or has no camera folder (a camera used only for video) counts when video folders
+            # are there.
+            elif (any(DCF_FOLDER.match(d.name) for d in subdirs) or video_only_layout(vol)) \
+                    and filesystem(vol) in CARD_FILESYSTEMS and removable(vol):
                 yield vol
         except OSError as e:
             log(f"Cannot read {vol}: {e}")
@@ -707,6 +711,10 @@ def card_info(card, cfg):
         [f for f in files if top(f, 3) != ("PRIVATE", "M4ROOT", "SUB")]       # proxies are not in playback
     clips = bool(shown) and top(shown[0]) != ("DCIM",)
     frames = sorted({(src.parent.name, src.stem): src for src, _, _ in shown}.items())
+    # Photos and clips on one card: the last clip too, since a clip taken later doesn't change the last photo (and
+    # many cameras play back stills and video apart).
+    video = [] if clips else [f for f in files if top(f) != ("DCIM",) and top(f, 3) != ("PRIVATE", "M4ROOT", "SUB")]
+    last_clip = max(video, key=lambda f: (f[2].st_mtime, f[0].name), default=None)
     disk = info.get("ParentWholeDisk")
     hw = hardware_serial(disk) if disk else None
     # Identity: the card's own serial when the reader reports it. Fujifilm cameras format cards without a volume
@@ -727,6 +735,8 @@ def card_info(card, cfg):
         "first": frame(frames[0][1]) if frames else None, "last": frame(frames[-1][1]) if frames else None,
         "last_shot": max((s.st_mtime for _, _, s in shown), default=None),
         "clips": clips,                                 # only video on it: first/last are clip names
+        "last_clip": frame(last_clip[0]) if last_clip else None,     # photos and video: the newest clip
+        "last_clip_shot": last_clip[2].st_mtime if last_clip else None,
         "keys": [k for _, k, _ in files],
         "skipped": skipped,
     }
@@ -792,7 +802,10 @@ def last_photo(rec):
     if not rec["photos"]:
         return "The card contains no photos."
     shot = time.strftime("%-d %b %H:%M", time.localtime(rec["last_shot"]))
-    return f"Last {'clip' if rec.get('clips') else 'photo'}: {rec['last']}, {shot}."
+    out = f"Last {'clip' if rec.get('clips') else 'photo'}: {rec['last']}, {shot}."
+    if rec.get("last_clip"):
+        out += f" Last clip: {rec['last_clip']}, {time.strftime('%-d %b %H:%M', time.localtime(rec['last_clip_shot']))}."
+    return out
 
 
 EJECT_TRIES = 4                                                     # Spotlight or a viewer often lets go in seconds
@@ -926,12 +939,17 @@ def announce_safe(rec, result, earlier=False):
     if result is None:
         rec["eject_pending"] = False
         n = len(rec.get("keys", []))
+        def at(t):
+            return time.strftime('%-d %b %H:%M', time.localtime(t))
         last = (f"in the camera, its last {'clip' if rec.get('clips') else 'photo'} should still be {rec['last']} "
-                f"({time.strftime('%-d %b %H:%M', time.localtime(rec['last_shot']))})" if rec.get("photos")
+                f"({at(rec['last_shot'])})" if rec.get("photos")
                 else "it should still be empty in the camera")
+        if rec.get("photos") and rec.get("last_clip"):
+            last += f" and its last clip {rec['last_clip']} ({at(rec['last_clip_shot'])})"
+        taken = "photos or videos" if rec.get("clips") or rec.get("last_clip") else "photos"
         notify(f"✅ Everything from your {name} is on Nextcloud",
                f"All {files(n)} imported from it on {when(rec.get('seen', time.time()))} are uploaded. You can format "
-               f"it if you haven't taken photos on it since: {last}. Not sure? Insert it and Fuji Import will check.",
+               f"it if you haven't taken {taken} on it since: {last}. Not sure? Insert it and Fuji Import will check.",
                "safe", rec)
         return
     # earlier: nothing new on the card. Say what is known: it was uploaded, not that it is all still there.
