@@ -292,6 +292,8 @@ final class CullModel: ObservableObject {
     @Published var focusPoint: FocusArea?   // of the photo in the loupe, if the camera recorded it
     @Published var showFocus = true
     @Published var showInfo = false
+    /// The keyboard shortcuts popover (footer button, Help ▸ Keyboard Shortcuts).
+    @Published var showKeys = false
     @Published var refit = 0                // bumped to lay the grid out again for the window as it is now
     @Published private(set) var cloud: [String: CloudState] = [:]    // per photo: its files' worst state
     @Published private(set) var syncSummary = SyncSummary()
@@ -3339,27 +3341,73 @@ struct TrashPermissionSheet: View {
     }
 }
 
+/// Every key, in the groups a photographer thinks in. Shown from the footer's keyboard button and Help ▸ Keyboard
+/// Shortcuts (⌘/), so the footer itself only needs the few keys used all the time.
+enum KeyList {
+    static let groups: [(title: String, keys: [(String, String)])] = [
+        ("Mark", [("P", "Pick"), ("X", "Delete both"), ("J", "Keep the JPEG"), ("R", "Keep the RAW"), ("U", "Clear the mark"),
+                  ("E", "Add to or remove from To Edit")]),
+        ("Look", [("Space", "Look closer"), ("S", "Open or close a stack"), ("I", "Details"), ("←  →  ↑  ↓", "Move"),
+                  ("Z", "Actual size (in full screen)"), ("F", "Focus point (in full screen)"), ("Tab", "Developed RAW (in full screen)"),
+                  ("Esc", "Back to the grid")]),
+        ("Files", [("A", "Open in Affinity"), ("⌘⌫", "Move marked photos to the Trash"), ("⌘Z", "Undo")]),
+        ("Filters", [("⌘1 – ⌘5", "All, Unmarked, Picks, To Remove, To Edit")]),
+    ]
+}
+
+/// A key as a small keycap and what it does.
+struct KeyCap: View {
+    let key: String
+    let title: String
+    var small = true
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(key).font(.system(size: small ? 10 : 11, weight: .semibold, design: .rounded))
+                .padding(.horizontal, 4).padding(.vertical, 1)
+                .background(Color.primary.opacity(0.1), in: RoundedRectangle(cornerRadius: 3))
+            Text(title).font(.system(size: small ? 10.5 : 12))
+        }
+    }
+}
+
+/// The footer's key help: only the keys used all the time, then a keyboard button with the rest. `compact` leaves
+/// just the button, for when the details panel leaves too little width.
 struct KeyHelp: View {
+    @EnvironmentObject var model: CullModel
     var loupe = false
-    var compact = false   // marks only, for when the details panel leaves too little width
+    var compact = false
     private var keys: [(String, String)] {
-        let marks = [("P", "pick"), ("X", "delete both"), ("J", "keep JPEG"), ("R", "keep RAW"), ("U", "clear")]
-        if compact { return marks + [("I", "details")] }
-        return loupe ? marks + [("Z", "100%"), ("F", "focus point"), ("Tab", "RAW"), ("Esc", "grid")]
-                     : marks + [("E", "to edit"), ("Space", "look closer"), ("S", "stack"), ("I", "details"), ("A", "Affinity"), ("⌘⌫", "to Trash"), ("⌘Z", "undo")]
+        if compact { return [] }
+        return loupe ? [("P", "pick"), ("X", "delete both"), ("Z", "100%"), ("Esc", "grid")]
+                     : [("P", "pick"), ("X", "delete both"), ("E", "to edit"), ("Space", "look closer")]
     }
     var body: some View {
         HStack(spacing: 14) {
-            ForEach(keys, id: \.0) { k, v in
-                HStack(spacing: 4) {
-                    Text(k).font(.system(size: 10, weight: .semibold, design: .rounded))
-                        .padding(.horizontal, 4).padding(.vertical, 1)
-                        .background(Color.primary.opacity(0.1), in: RoundedRectangle(cornerRadius: 3))
-                    Text(v).font(.system(size: 10.5))
+            ForEach(keys, id: \.0) { k, v in KeyCap(key: k, title: v) }
+            Button { model.showKeys.toggle() } label: {
+                Image(systemName: "keyboard").imageScale(.small)
+            }
+            .buttonStyle(.plain)
+            .help("All keyboard shortcuts (⌘/)")
+            .accessibilityLabel("Keyboard shortcuts")
+            .popover(isPresented: $model.showKeys, arrowEdge: .top) { ShortcutsPopover() }
+        }
+        .foregroundStyle(.secondary)
+    }
+}
+
+struct ShortcutsPopover: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            ForEach(KeyList.groups, id: \.title) { g in
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(g.title).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+                    ForEach(g.keys, id: \.0) { k, v in KeyCap(key: k, title: v, small: false) }
                 }
             }
         }
-        .foregroundStyle(.secondary)
+        .padding(16)
+        .fixedSize()
     }
 }
 
@@ -3846,6 +3894,7 @@ struct FujiCullApp: App {
         }
         .commands {
             CommandGroup(after: .help) {
+                Button("Keyboard Shortcuts") { model.showKeys.toggle() }.keyboardShortcut("/", modifiers: .command)
                 Divider()
                 if model.isDemo {
                     Button("Leave Demo Library") { model.leaveDemo() }
