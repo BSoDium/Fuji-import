@@ -1009,8 +1009,8 @@ class Eject(Importer):
         self.f.EJECT_WAIT = 0
         self.mount = self.card("EJ").parent.parent
         self.rec = {"id": "card-1", "mount": str(self.mount), "photos": 1, "last": "DSCF0001.JPG",
-                    "last_shot": T0, "size": 32e9, "state": "safe", "keys": ["DSCF0001.JPG|1|1"], "seen": T0}
-        self.f.card_info = lambda mount, cfg: {"id": "card-1"}
+                    "last_shot": T0, "size": 32e9, "state": "safe", "keys": ["DSCF0001.JPG|1|1"], "skipped": [], "seen": T0}
+        self.f.card_info = lambda mount, cfg: {"id": "card-1", "keys": ["DSCF0001.JPG|1|1"], "skipped": []}
         self.f.card_name = lambda rec: "32 GB card"
         self.runs = []
         os.environ["FUJI_IMPORT_LOCKED"] = "0"
@@ -1089,6 +1089,7 @@ class Eject(Importer):
     def test_retry_on_a_card_still_uploading_never_says_safe(self):
         self.diskutil((0, ""))
         self.rec.update(state="uploading", count=1, eject_pending=True)
+        self.f.can_come_out = lambda rec, cfg: True
         self.f.retry_eject(self.rec, {})
         self.assertIn("don't format it yet", self.notes[-1][0])
         self.assertNotIn("safe to format", self.notes[-1][0])
@@ -1243,6 +1244,64 @@ class EarlyRemoval(Importer):
         self.assertEqual(self.warnings("Please do not format your"), 1)
         self.assertIn("quota exceeded", self.log())
         self.assertNotIn("is safe to format", self.log())
+
+    def put_back_with_a_new_photo(self):
+        """Taken out after the copy, a photo shot in the camera, and put back: same card id (serial or first photo)."""
+        folder = self.reinsert()
+        return self.photo(folder, "DSCF0004.RAF")
+
+    def test_put_back_changed_is_never_called_safe_from_the_old_scan(self):
+        self.copied_card()
+        self.uploads("uploaded")
+        self.put_back_with_a_new_photo()
+        mark = len(self.log())
+        self.run_app("--check")             # uploads of the first 3 confirmed while the changed card is in
+        self.assertNotIn("is safe to format", self.since(mark))
+        self.assertNotIn("Everything from", self.since(mark))
+        self.assertTrue((self.vols / "CARD" / "DCIM").is_dir())
+        self.assertEqual(self.ejects, 1)
+        self.run_app()                      # the next run imports the new photo
+        self.assertIn("DSCF0004.RAF", self.dest_files())
+        self.assertEqual(self.state(), "safe")
+        self.assertIn("is safe to format", self.since(mark))
+
+    def test_put_back_changed_while_the_run_waits_on_uploads_is_imported(self):
+        """The run that copied the card is still watching its uploads; the run started by the re-insertion finds it
+        holding the lock and stops. The waiting run must import the new photo, not call the card safe."""
+        self.f.UPLOAD_WAIT = 600
+        sleeps = []
+
+        def sleep(seconds):
+            if seconds != 15:               # not the wait between upload checks
+                return
+            sleeps.append(seconds)
+            if len(sleeps) > 50:
+                raise RuntimeError("still waiting:\n" + self.log())
+            if len(sleeps) == 1:
+                self.put_back_with_a_new_photo()
+                self.uploads("uploaded")        # the first 3 finish uploading now, so does the new one once copied
+        patch = unittest.mock.patch.object(self.f.time, "sleep", sleep)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.copied_card()
+        self.assertIn("DSCF0004.RAF", self.dest_files())
+        self.assertEqual(self.state(), "safe")
+        said = self.log()
+        safe = said.index("is safe to format")
+        self.assertLess(said.index("1 copied, 0 already there"), safe)    # DSCF0004 imported before "safe"
+        rec = next(iter(self.f.read_cards().values()))
+        self.assertIn("DSCF0004.RAF", " ".join(rec["keys"]))
+
+    def test_retry_leaves_in_a_card_that_needs_checking(self):
+        os.environ["FUJI_IMPORT_LOCKED"] = "1"
+        self.copied_card()
+        os.environ["FUJI_IMPORT_LOCKED"] = "0"
+        (self.dest / "DSCF0002.RAF").unlink()   # deleted in Nextcloud before its upload: the card holds the photo
+        self.uploads("uploading")
+        self.run_app("--check")
+        self.assertTrue((self.vols / "CARD" / "DCIM").is_dir())
+        self.assertEqual(self.ejects, 0)
+        self.assertEqual(self.state(), "uploading")
 
     def test_deleted_in_nextcloud_after_removal_asks_to_check(self):
         self.copied_card()
