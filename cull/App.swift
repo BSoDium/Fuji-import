@@ -2097,7 +2097,16 @@ struct NewLine: View {
                 .background(Capsule().fill(Color.accentColor))
                 .fixedSize()
             Wave().stroke(Color.accentColor.opacity(0.65), style: StrokeStyle(lineWidth: 1, lineCap: .round)).frame(height: 3)
-            Button { model.markAllSorted() } label: { Label("Mark All as Sorted", systemImage: "checklist.checked") }.controlSize(.small).fixedSize()
+            // A soft tint of the line's blue, the same height as the pill: part of the divider, not a grey control on it.
+            Button { model.markAllSorted() } label: {
+                Label("Mark All as Sorted", systemImage: "checklist.checked")
+                    .font(.system(size: 12, weight: .medium)).foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 9).padding(.vertical, 3)
+                    .background(Capsule().fill(Color.accentColor.opacity(0.14)))
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain).fixedSize()
+            .help("You're done with these: they join the sorted photos, and only the next card's photos show as new")
         }
         .padding(.vertical, 6)
         .accessibilityElement(children: .contain)
