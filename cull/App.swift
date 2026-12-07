@@ -2152,11 +2152,13 @@ struct NewLine: View {
 struct DoubleCheck: View {
     var body: some View {
         ZStack {
-            Image(systemName: "checkmark").offset(x: -3)
-            Image(systemName: "checkmark").offset(x: 3)
+            Image(systemName: "checkmark").offset(x: -2.5)
+            Image(systemName: "checkmark").offset(x: 2.5)
         }
-        .font(.system(size: 11, weight: .heavy))
-        .frame(width: 20, height: 14)
+        // Semibold at the label's size, in a box as wide as the two ticks: no slack on either side, so the capsule's
+        // padding is the icon's only margin, equal to the text's on the other end.
+        .font(.system(size: 10, weight: .semibold))
+        .frame(width: 15, height: 12)
         .accessibilityHidden(true)
     }
 }
