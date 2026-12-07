@@ -1581,19 +1581,13 @@ struct GlassChip: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            if text.isEmpty {
-                // Symbol only (a burst thumbnail's mark): the symbol is centred in a box of its own, and the chip is
-                // as tall as a labelled one, so it is a round chip of the same glass.
-                Image(systemName: symbol).frame(width: 14, height: 14)
-            } else {
-                Image(systemName: symbol)
-                Text(text)
-            }
+            Image(systemName: symbol)
+            Text(text)
         }
         .foregroundStyle(labelColor)
         .font(.system(size: 11, weight: .semibold))
         .imageScale(.small)
-        .padding(.horizontal, text.isEmpty ? 4 : 8).padding(.vertical, 4)
+        .padding(.horizontal, 8).padding(.vertical, 4)
         .chipBackground(in: Capsule(), tint: tint, stain: stain)
         // The lit edge glass has on screen, which the stain alone flattens.
         .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
