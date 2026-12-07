@@ -1009,8 +1009,8 @@ class Eject(Importer):
         self.f.EJECT_WAIT = 0
         self.mount = self.card("EJ").parent.parent
         self.rec = {"id": "card-1", "mount": str(self.mount), "photos": 1, "last": "DSCF0001.JPG",
-                    "last_shot": T0, "size": 32e9}
-        self.f.card_info = lambda mount, cfg: {"id": "card-1"}
+                    "last_shot": T0, "size": 32e9, "state": "safe", "keys": ["DSCF0001.JPG|1|1"], "skipped": [], "seen": T0}
+        self.f.card_info = lambda mount, cfg: {"id": "card-1", "keys": ["DSCF0001.JPG|1|1"], "skipped": []}
         self.f.card_name = lambda rec: "32 GB card"
         self.runs = []
         os.environ["FUJI_IMPORT_LOCKED"] = "0"
@@ -1082,9 +1082,235 @@ class Eject(Importer):
         self.diskutil()
         shutil.rmtree(self.mount)
         self.f.announce_safe(self.rec, self.f.eject(self.rec, {}))
-        self.assertEqual(self.notes[-1][0], "✅ Your 32 GB card is safe to format")
+        self.assertEqual(self.notes[-1][0], "✅ Everything from your 32 GB card is on Nextcloud")
         self.assertNotIn("eject", self.notes[-1][1].lower())
         self.assertEqual(self.runs, [])
+
+    def test_retry_on_a_card_still_uploading_never_says_safe(self):
+        self.diskutil((0, ""))
+        self.rec.update(state="uploading", count=1, eject_pending=True)
+        self.f.can_come_out = lambda rec, cfg: True
+        self.f.retry_eject(self.rec, {})
+        self.assertIn("don't format it yet", self.notes[-1][0])
+        self.assertNotIn("safe to format", self.notes[-1][0])
+        self.assertFalse(self.rec["eject_pending"])
+
+
+class EarlyRemoval(Importer):
+    """Once every photo is copied to this Mac and checked, the card is ejected and can come out while the upload
+    goes on. It is never called safe to format until every file is confirmed on Nextcloud, and once it is out,
+    "safe" is only said about what was imported, with what to check in the camera."""
+
+    def setUp(self):
+        super().setUp()
+        self.config(eject_when_done=True)
+        self.out = self.t / "out"                   # where a card goes when it is taken out of the reader
+        self.out.mkdir()
+        os.environ["FUJI_IMPORT_LOCKED"] = "0"
+        self.addCleanup(os.environ.pop, "FUJI_IMPORT_LOCKED", None)
+        self.ejects = 0
+        real = self.f.subprocess.run
+
+        def run(cmd, *a, **k):      # diskutil eject: the card disappears from /Volumes
+            if list(cmd[:2]) == ["diskutil", "eject"]:
+                self.ejects += 1
+                shutil.move(cmd[2], self.out / Path(cmd[2]).name)
+                return self.f.subprocess.CompletedProcess(cmd, 0, "", "")
+            return real(cmd, *a, **k)
+        patch = unittest.mock.patch.object(self.f.subprocess, "run", run)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def reinsert(self, name="CARD"):
+        """Taken out a while ago and put back (on a Mac, a new insertion is told by its IORegistry entry)."""
+        shutil.move(str(self.out / name), str(self.vols / name))
+        with self.f.card_db() as data:
+            for rec in data["cards"].values():
+                rec["seen"] -= 3600
+        return self.vols / name / "DCIM" / "100_FUJI"
+
+    def since(self, mark):
+        return self.log()[mark:]
+
+    def copied_card(self, n=3):
+        folder = self.card()
+        for i in range(1, n + 1):
+            self.photo(folder, f"DSCF{i:04d}.RAF")
+        self.uploads("uploading")
+        self.run_app()
+        return folder
+
+    def test_copied_card_is_ejected_and_not_called_safe(self):
+        self.copied_card()
+        self.assertEqual(self.state(), "uploading")
+        self.assertFalse((self.vols / "CARD").exists())
+        self.assertEqual(self.ejects, 1)
+        self.assertIn("You can take out your", self.log())
+        self.assertIn("but don't format it yet", self.log())
+        self.assertNotIn("is safe to format", self.log())
+        self.assertNotIn("Everything from", self.log())
+        self.assertEqual(len(self.dest_files()), 3)
+
+    def test_uploaded_after_removal_says_what_to_check_not_plain_safe(self):
+        self.copied_card()
+        mark = len(self.log())
+        self.uploads("uploaded")
+        self.run_app("--check")
+        self.assertEqual(self.state(), "safe")
+        said = self.since(mark)
+        self.assertIn("Everything from your", said)
+        self.assertIn("All 3 files imported from it on", said)
+        self.assertIn("if you haven't taken photos on it since", said)
+        self.assertIn("its last photo should still be 100-0003", said)
+        self.assertIn("Insert it and Fuji Import will check", said)
+        self.assertNotIn("is safe to format", said)
+
+    def test_reinserted_unchanged_after_upload_is_safe_to_format(self):
+        self.copied_card()
+        self.uploads("uploaded")
+        self.run_app("--check")
+        self.reinsert()
+        mark = len(self.log())
+        self.run_app()
+        self.assertIn("is safe to format", self.since(mark))
+        self.assertEqual(self.ejects, 2)
+
+    def test_photos_taken_after_removal_make_it_unsafe_again(self):
+        self.copied_card()
+        self.uploads("uploaded")
+        self.run_app("--check")
+        folder = self.reinsert()
+        new = self.photo(folder, "DSCF0004.RAF")
+        self.uploads("uploaded", **{str(self.dest / new.name): "uploading"})
+        mark = len(self.log())
+        self.run_app()
+        self.assertEqual(self.state(), "uploading")
+        self.assertIn("DSCF0004.RAF", self.dest_files())
+        self.assertNotIn("is safe to format", self.since(mark))
+        self.assertIn("You can take out your", self.since(mark))
+
+    def test_card_reinserted_while_uploading_is_told_copied_again(self):
+        self.copied_card()
+        self.reinsert()
+        mark = len(self.log())
+        self.run_app()
+        self.assertEqual(self.state(), "uploading")
+        self.assertIn("You can take out your", self.since(mark))
+        self.assertNotIn("is safe to format", self.since(mark))
+        self.assertEqual(self.ejects, 2)
+
+    def test_turned_off_keeps_the_card_in_until_safe(self):
+        self.config(eject_when_copied=False)
+        self.copied_card()
+        self.assertTrue((self.vols / "CARD" / "DCIM").is_dir())
+        self.assertIn("is copied, but don't format it yet", self.log())
+        self.assertIn("you can eject the card in the Finder", self.log())
+        self.uploads("uploaded")
+        self.run_app("--check")
+        self.assertFalse((self.vols / "CARD").exists())
+        self.assertIn("is safe to format", self.log())
+
+    def test_card_still_needed_is_not_ejected(self):
+        """A file Fuji Import doesn't import (here outside DCIM): the card is needed to copy it by hand."""
+        folder = self.card()
+        self.photo(folder, "DSCF0001.RAF")
+        (self.vols / "CARD" / "PRIVATE").mkdir()
+        (self.vols / "CARD" / "PRIVATE" / "CLIP0001.XYZ").write_bytes(b"x")
+        self.uploads("uploading")
+        self.run_app()
+        self.assertTrue((self.vols / "CARD" / "DCIM").is_dir())
+        self.assertEqual(self.ejects, 0)
+        self.assertIn("Please do not format the card yet", self.log())
+        self.assertNotIn("You can take out", self.log())
+
+    def test_locked_mac_ejects_after_unlock_and_still_says_copied(self):
+        os.environ["FUJI_IMPORT_LOCKED"] = "1"
+        self.copied_card()
+        self.assertTrue((self.vols / "CARD" / "DCIM").is_dir())
+        self.assertIn("still mounted: don't format it", self.log())
+        os.environ["FUJI_IMPORT_LOCKED"] = "0"
+        mark = len(self.log())
+        self.run_app("--check")
+        self.assertFalse((self.vols / "CARD").exists())
+        self.assertIn("You can take out your", self.since(mark))
+        self.assertNotIn("safe to format", self.since(mark).replace('"safe to format" notification', ""))
+
+    def test_upload_failing_after_removal_still_says_do_not_format(self):
+        self.copied_card()
+        self.f.ERROR_GRACE = 0
+        self.uploads("error:quota exceeded")
+        self.run_app("--check")
+        self.assertEqual(self.state(), "uploading")
+        self.assertEqual(self.warnings("Please do not format your"), 1)
+        self.assertIn("quota exceeded", self.log())
+        self.assertNotIn("is safe to format", self.log())
+
+    def put_back_with_a_new_photo(self):
+        """Taken out after the copy, a photo shot in the camera, and put back: same card id (serial or first photo)."""
+        folder = self.reinsert()
+        return self.photo(folder, "DSCF0004.RAF")
+
+    def test_put_back_changed_is_never_called_safe_from_the_old_scan(self):
+        self.copied_card()
+        self.uploads("uploaded")
+        self.put_back_with_a_new_photo()
+        mark = len(self.log())
+        self.run_app("--check")             # uploads of the first 3 confirmed while the changed card is in
+        self.assertNotIn("is safe to format", self.since(mark))
+        self.assertNotIn("Everything from", self.since(mark))
+        self.assertTrue((self.vols / "CARD" / "DCIM").is_dir())
+        self.assertEqual(self.ejects, 1)
+        self.run_app()                      # the next run imports the new photo
+        self.assertIn("DSCF0004.RAF", self.dest_files())
+        self.assertEqual(self.state(), "safe")
+        self.assertIn("is safe to format", self.since(mark))
+
+    def test_put_back_changed_while_the_run_waits_on_uploads_is_imported(self):
+        """The run that copied the card is still watching its uploads; the run started by the re-insertion finds it
+        holding the lock and stops. The waiting run must import the new photo, not call the card safe."""
+        self.f.UPLOAD_WAIT = 600
+        sleeps = []
+
+        def sleep(seconds):
+            if seconds != 15:               # not the wait between upload checks
+                return
+            sleeps.append(seconds)
+            if len(sleeps) > 50:
+                raise RuntimeError("still waiting:\n" + self.log())
+            if len(sleeps) == 1:
+                self.put_back_with_a_new_photo()
+                self.uploads("uploaded")        # the first 3 finish uploading now, so does the new one once copied
+        patch = unittest.mock.patch.object(self.f.time, "sleep", sleep)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.copied_card()
+        self.assertIn("DSCF0004.RAF", self.dest_files())
+        self.assertEqual(self.state(), "safe")
+        said = self.log()
+        safe = said.index("is safe to format")
+        self.assertLess(said.index("1 copied, 0 already there"), safe)    # DSCF0004 imported before "safe"
+        rec = next(iter(self.f.read_cards().values()))
+        self.assertIn("DSCF0004.RAF", " ".join(rec["keys"]))
+
+    def test_retry_leaves_in_a_card_that_needs_checking(self):
+        os.environ["FUJI_IMPORT_LOCKED"] = "1"
+        self.copied_card()
+        os.environ["FUJI_IMPORT_LOCKED"] = "0"
+        (self.dest / "DSCF0002.RAF").unlink()   # deleted in Nextcloud before its upload: the card holds the photo
+        self.uploads("uploading")
+        self.run_app("--check")
+        self.assertTrue((self.vols / "CARD" / "DCIM").is_dir())
+        self.assertEqual(self.ejects, 0)
+        self.assertEqual(self.state(), "uploading")
+
+    def test_deleted_in_nextcloud_after_removal_asks_to_check(self):
+        self.copied_card()
+        (self.dest / "DSCF0002.RAF").unlink()
+        self.uploads("uploaded")
+        self.run_app("--check")
+        self.assertEqual(self.state(), "check")
+        self.assertNotIn("Everything from", self.log())
+        self.assertNotIn("is safe to format", self.log())
 
 
 if __name__ == "__main__":
