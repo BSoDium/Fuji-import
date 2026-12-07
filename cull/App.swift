@@ -2114,7 +2114,8 @@ struct NewLine: View {
     var body: some View {
         HStack(spacing: 10) {
             Wave().stroke(Color.accentColor.opacity(0.65), style: StrokeStyle(lineWidth: 1, lineCap: .round)).frame(width: 28, height: 3)
-            Text("New · \(count.formatted()) photo\(count == 1 ? "" : "s")")
+            // The arrow says what the line means: everything from here down is new.
+            Label("New · \(count.formatted()) photo\(count == 1 ? "" : "s")", systemImage: "arrow.down")
                 .font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
                 .padding(.horizontal, 9).padding(.vertical, 3)
                 .background(Capsule().fill(Color.accentColor))
