@@ -296,7 +296,24 @@ final class CullModel: ObservableObject {
     @Published var recenter = 0             // bumped to move the 100% view to zoomCenter
     @Published var focusPoint: FocusArea?   // of the photo in the loupe, if the camera recorded it
     @Published var showFocus = true
-    @Published var showInfo = false
+    @Published var showInfo = false {
+        didSet {
+            guard showInfo != oldValue else { return }
+            // Set in the same change as showInfo, so the grid never sees "closed and not sliding" for a frame.
+            panelClosingRun &+= 1
+            panelClosing = !showInfo
+            guard !showInfo else { return }
+            let run = panelClosingRun
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                guard let self, self.panelClosingRun == run else { return }    // reopened meanwhile: that run is over
+                self.panelClosing = false
+            }
+        }
+    }
+    /// The details panel is sliding out: the grid keeps its width until it has finished, so the tiles don't re-flow
+    /// on every frame of the animation (and the grid is laid out once, not thirty times).
+    @Published private(set) var panelClosing = false
+    private var panelClosingRun = 0
     /// The keyboard shortcuts popover (footer button, Help ▸ Keyboard Shortcuts).
     @Published var showKeys = false
     @Published var refit = 0                // bumped to lay the grid out again for the window as it is now
@@ -1023,9 +1040,11 @@ final class CullModel: ObservableObject {
             toEdit.remove(p.id); editNote = ", taken off To Edit"
         } else if target == .rawOnly, !toEdit.contains(p.id) {
             toEdit.insert(p.id); editNote = ", added to To Edit"
+        } else if target == nil, m == .rawOnly, toEdit.contains(p.id) {
+            toEdit.remove(p.id); editNote = ", taken off To Edit"     // R again undoes what R did
         }
         if !editNote.isEmpty { saveReview() }
-        status = target.map { "\(p.stem): \($0.label)\(editNote)" } ?? "\(p.stem): mark cleared"
+        status = target.map { "\(p.stem): \($0.label)\(editNote)" } ?? "\(p.stem): mark cleared\(editNote)"
         if others > 0 { status += " (this frame only, not the \(others) other\(others == 1 ? "" : "s") in its burst)" }
         let wasShown = navigationIDs
         syncMarks()
@@ -1523,7 +1542,7 @@ struct ChipBackground<S: Shape>: ViewModifier {
         if style == .flat {
             content.background {
                 ZStack {
-                    shape.fill(Color.black.opacity(0.62))
+                    shape.fill(Color.black.opacity(0.88))
                     if let tint { shape.fill(tint.opacity(stain.fill + 0.1)) }
                     // The light glass catches along its top edge.
                     shape.fill(LinearGradient(colors: [.white.opacity(0.16), .clear], startPoint: .top, endPoint: .center))
@@ -1827,19 +1846,16 @@ struct GridPane: View {
     /// The grid's width while the details panel is closed. As in the Finder, opening the panel doesn't reflow the
     /// grid: it keeps this width and the area scrolls sideways instead.
     @State private var settledWidth: CGFloat = 0
-    /// The panel is sliding out: the grid keeps its width until it has finished, so the tiles don't re-flow on every
-    /// frame of the animation (and the grid is laid out once, not thirty times).
-    @State private var panelClosing = false
 
     var body: some View {
         GeometryReader { geo in
-            let width = (model.showInfo || panelClosing) ? max(geo.size.width, settledWidth) : geo.size.width
+            let width = (model.showInfo || model.panelClosing) ? max(geo.size.width, settledWidth) : geo.size.width
             let cols = max(1, Int((width - 2 * gap + gap) / (tile + gap)))
             let tileWidth = max(100, floor((width - 2 * gap - CGFloat(cols - 1) * gap) / CGFloat(cols)))
             let sections = model.sections(cols: cols)
             let leads = Self.leads(sections)
             ScrollViewReader { proxy in
-                let sideways = !panelClosing && width > geo.size.width + 0.5
+                let sideways = !model.panelClosing && width > geo.size.width + 0.5
                 ScrollView(sideways ? [.vertical, .horizontal] : .vertical) {
                     LazyVStack(alignment: .leading, spacing: gap) {
                         ForEach(sections) { section in
@@ -1875,14 +1891,9 @@ struct GridPane: View {
                 // sideways offset, so after Fit Photos to Window the grid sat shifted right, half under the panel.
                 .id(sideways)
                 .onAppear { if settledWidth == 0 { settledWidth = geo.size.width } }   // not again on each new scroll view
-                .onChange(of: geo.size.width) { _, w in if !model.showInfo && !panelClosing { settledWidth = w } }
-                .onChange(of: model.showInfo) { _, open in
-                    guard !open else { return }
-                    panelClosing = true
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-                        panelClosing = false
-                        settledWidth = geo.size.width
-                    }
+                .onChange(of: geo.size.width) { _, w in if !model.showInfo && !model.panelClosing { settledWidth = w } }
+                .onChange(of: model.panelClosing) { _, closing in
+                    if !closing && !model.showInfo { settledWidth = geo.size.width }   // slid out: the width it ended at
                 }
                 .onChange(of: model.refit) { _, _ in settledWidth = geo.size.width }   // like the Finder's Clean Up
                 // On the next turn, against the layout as it is then: a stack opened by the same change (revealSelection)
