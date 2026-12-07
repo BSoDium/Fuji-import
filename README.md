@@ -1,10 +1,23 @@
-# Fuji Import
+<h1 align="center">Fuji Import</h1>
 
-**Put your camera's SD card in your Mac, and your photos copy themselves to your cloud folder.** Fuji Import then watches them upload and tells you, card by card, when every photo is safely on the server and the card can be formatted.
+<p align="center"><b>Put your camera's card in your Mac. Your photos copy themselves to your cloud folder,<br>and you're told when the card is safe to format.</b></p>
 
-Made for Fujifilm cameras and a Nextcloud cloud folder. Cards from [other camera makes](docs/how-it-works.md#other-cameras) should work too, but haven't been tried with a real camera.
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/cull-grid-dark.jpg">
+  <img src="docs/images/cull-grid-light.jpg" alt="Fuji Cull window: a grid of photos, some marked Keep JPEG only, Keep RAW only or Delete both, with filters along the top and a Move 482 to Trash button" width="900">
+</picture>
+</p>
 
-A second, optional app, **[Fuji Cull](#fuji-cull-preview)**, helps you go through those photos afterwards and throw away the ones you don't want.
+- 📥 **Imports on its own.** Insert an SD card and new photos are copied to your Nextcloud folder, each one checked against the card.
+- ✅ **Tells you when it's safe.** One notification per card follows the upload and says "safe to format" only once every photo is on the server.
+- 🗂️ **Helps you keep the best.** The companion app, [Fuji Cull](#fuji-cull-preview) (above), shows each JPEG and RAW as one photo: keep both, one, or neither with a single key, then move the rest to the Trash.
+
+<p align="center">
+<a href="https://github.com/BSoDium/Fuji-import/releases/latest"><b>⬇&nbsp;Download for Mac</b></a>&nbsp;&nbsp;·&nbsp;&nbsp;free&nbsp;&nbsp;·&nbsp;&nbsp;<a href="#install">How to install</a>
+</p>
+
+Made for Fujifilm cameras and Nextcloud. Cards from [other camera makes](docs/how-it-works.md#other-cameras) should work too, but haven't been tried with a real camera.
 
 > [!IMPORTANT]
 > **Never format a card until Fuji Import says it is safe to format.** Until then, the card may hold the only copy of some photos.
@@ -74,12 +87,7 @@ Fuji Cull is a separate app for going through the photos Fuji Import brought in.
 
 It never deletes a photo that hasn't finished uploading, so it can't undo a "safe to format".
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/cull-grid-dark.jpg">
-  <img src="docs/images/cull-grid-light.jpg" alt="Fuji Cull window: a grid of photos, some marked Keep JPEG only, Keep RAW only or Delete both, with filters for Unmarked, Picks, To Remove and To Edit along the top and a Move 482 to Trash button">
-</picture>
-
-*Going through a day's photos. Each tile shows whether its JPEG and RAW will be kept; bursts are folded into stacks (the small number on a tile), and the bar at the top right shows how many new photos you've sorted.*
+*The grid at the top of this page: each tile shows whether its JPEG and RAW will be kept, bursts fold into stacks (the small number on a tile), and the bar at the top right shows how many new photos you've sorted.*
 
 <table>
 <tr>
