@@ -2715,10 +2715,18 @@ struct BurstStrip: View {
             .clipShape(RoundedRectangle(cornerRadius: Self.thumbRadius, style: .continuous))
             .opacity(mark?.removes == true ? 0.45 : 1)
             // The marks, and the sharpest frame's note, in one row on the shade: same white, same size, same baseline.
+            // A mark and the note together are wider than the thumbnail (82 pt inside the insets; even a star and
+            // "Sharpest" need 82.3 pt), so then the note goes on its own line above the mark, which stays in its row.
             .overlay(alignment: .bottomLeading) {
-                HStack(spacing: 6) {
-                    if let mark { markDot(mark) }
-                    if sharpest { sharpestNote }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) {
+                        if let mark { markDot(mark) }
+                        if sharpest { sharpestNote }
+                    }
+                    VStack(alignment: .leading, spacing: 0) {
+                        if sharpest { sharpestNote }
+                        if let mark { markDot(mark) }
+                    }
                 }
                 .padding(Self.badgeInset)
             }
@@ -2742,8 +2750,9 @@ struct BurstStrip: View {
     private var sharpestNote: some View {
         HStack(spacing: 3) {
             Image(systemName: "sparkle").resizable().scaledToFit().fontWeight(.semibold).frame(width: 10, height: 10)
+                .offset(y: -1)   // measured: without it the sparkle sat 0.75 pt below the marks' symbols
                 .frame(width: 16, height: 16)
-            Text("Sharpest").font(.system(size: 9, weight: .semibold))
+            Text("Sharpest").font(.system(size: 9, weight: .semibold)).fixedSize()
         }
         .foregroundStyle(.white)
         .shadow(color: .black.opacity(0.4), radius: 1.5)
@@ -2772,7 +2781,7 @@ struct BurstStrip: View {
                 .frame(width: 10, height: 10)
                 .offset(nudge)
                 .frame(width: 16, height: 16)
-            if let word { Text(word).font(.system(size: 9, weight: .semibold)) }
+            if let word { Text(word).font(.system(size: 9, weight: .semibold)).fixedSize() }
         }
         .foregroundStyle(.white)
         .shadow(color: .black.opacity(0.4), radius: 1.5)
