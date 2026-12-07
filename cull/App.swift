@@ -2029,6 +2029,22 @@ struct SortProgress: View {
     }
 }
 
+/// The progress in the window's toolbar, left of Move to Trash: sorted new photos, or edited photos in To Edit.
+struct ToolbarProgress: View {
+    @EnvironmentObject var model: CullModel
+
+    var body: some View {
+        if model.filter == .toEdit {
+            let e = model.editProgress
+            Text("\(e.done.formatted()) of \(e.total.formatted()) edited").monospacedDigit()
+                .font(.system(size: 11)).foregroundStyle(.secondary)
+                .help("A photo counts as edited once an Affinity, TIFF or PSD file with its name sits next to it")
+        } else {
+            SortProgress(width: 130, stacked: true).fixedSize()
+        }
+    }
+}
+
 /// The new photos' heading, first in the grid ("sections" style), as Mail heads unread mail: what they are, how far
 /// you are, and the way to say you're done.
 struct NewHeader: View {
@@ -3438,7 +3454,7 @@ enum CountStyle: String { case bar, footer, segments, sidebar }
 
 /// The bar over the grid. On the left, which photos are shown: one segmented control, since All, Unmarked, Picks
 /// and To Remove are one choice out of four, each segment with its count (a row of separate buttons next to the
-/// Days and Stacks switches read as more of the same kind). In the middle, how far the new photos are sorted. On the
+/// Days and Stacks switches read as more of the same kind). On the
 /// right, how the grid is laid out, in one View menu, as the Finder's View Options and Photos' View menu: those are
 /// set once, not switched while sorting, so they don't need a button each.
 struct FilterBar: View {
@@ -3447,14 +3463,6 @@ struct FilterBar: View {
     var body: some View {
         HStack(spacing: 12) {
             FilterTabs()
-            Spacer(minLength: 12)
-            if model.filter == .toEdit {
-                let e = model.editProgress
-                Text("\(e.done.formatted()) of \(e.total.formatted()) edited").monospacedDigit().foregroundStyle(.secondary)
-                    .help("A photo counts as edited once an Affinity, TIFF or PSD file with its name sits next to it")
-            } else {
-                SortProgress(width: 150, stacked: true).fixedSize()
-            }
             Spacer(minLength: 12)
             viewMenu
         }
@@ -3722,6 +3730,8 @@ struct ContentView: View {
             // .automatic, not .primaryAction: on macOS the primary action sits at the leading edge, right after the title.
             // The one action that applies the marks, so it says what it does and how many, in words, rather than an
             // icon only: red once something is marked for removal, as a destructive default action is.
+            // How far the new photos are sorted (or edited, in To Edit): beside the action it leads to.
+            ToolbarItem(id: "progress", placement: .automatic) { ToolbarProgress().environmentObject(model) }
             ToolbarItem(id: "trash", placement: .automatic) {
                 let n = model.count(.removing)
                 Button { model.prepareTrash() } label: {
