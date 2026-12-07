@@ -788,19 +788,26 @@ def eject_holder(message):
     return f"{HOLDERS.get(name, name)} is using it"
 
 
+def inserted(rec, cfg):
+    """Whether the card is mounted now. Its mount point may hold another card with the same volume name: check
+    that it is this one."""
+    mount = Path(rec.get("mount", ""))
+    try:
+        return bool(rec.get("mount")) and (mount / "DCIM").is_dir() and card_info(mount, cfg)["id"] == rec["id"]
+    except OSError:
+        return False
+
+
 def eject(rec, cfg, tries=EJECT_TRIES):
-    """Eject a card that is safe to format, if it is still inserted, trying again for a while if something holds
-    it. Returns None when the card is no longer there, True when it was ejected, LOCKED when the screen is locked
-    (it is ejected on a later run, after the unlock), or why it couldn't be ("" when diskutil didn't say)."""
+    """Eject a card that is copied or safe to format, if it is still inserted, trying again for a while if something
+    holds it. Returns None when the card is no longer there, True when it was ejected, LOCKED when the screen is
+    locked (it is ejected on a later run, after the unlock), or why it couldn't be ("" when diskutil didn't say)."""
     mount = Path(rec.get("mount", ""))
 
-    def inserted():     # the mount point may now hold another card with the same volume name: check it is this one
-        try:
-            return bool(rec.get("mount")) and (mount / "DCIM").is_dir() and card_info(mount, cfg)["id"] == rec["id"]
-        except OSError:
-            return False
+    def inserted_():
+        return inserted(rec, cfg)
 
-    if not inserted():
+    if not inserted_():
         return None
     if screen_locked():
         log(f"Not ejecting {mount} yet: the screen is locked")
@@ -809,7 +816,7 @@ def eject(rec, cfg, tries=EJECT_TRIES):
     for attempt in range(tries):
         if attempt:
             time.sleep(EJECT_WAIT)
-            if not inserted():          # ejected by hand meanwhile
+            if not inserted_():         # ejected by hand meanwhile
                 log(f"{mount} was ejected meanwhile")
                 return None
         r = subprocess.run(["diskutil", "eject", str(mount)], capture_output=True, text=True)
@@ -821,14 +828,36 @@ def eject(rec, cfg, tries=EJECT_TRIES):
     return eject_holder(message) or ""
 
 
+KEPT_IN = "kept in"      # eject(): not tried, ejecting is turned off, and the card is still in
+
+
+def when(t):
+    return time.strftime("%-d %b at %H:%M", time.localtime(t))
+
+
 def announce_safe(rec, result, earlier=False):
     """The "safe to format" notification. Whether the card can be taken out is in the headline, which a banner
-    always shows in full: "safe" must never be read as "pull it out now" while it is still mounted."""
+    always shows in full: "safe" must never be read as "pull it out now" while it is still mounted.
+
+    result None: the card is not inserted. What is on it now can't be checked (photos may have been taken since it
+    was imported), so the card is not called safe to format outright: the message says which photos are uploaded,
+    what to check in the camera, and that inserting the card lets Fuji Import check."""
     name = card_name(rec)
+    if result is None:
+        rec["eject_pending"] = False
+        n = len(rec.get("keys", []))
+        last = (f"in the camera, its last photo should still be {rec['last']} "
+                f"({time.strftime('%-d %b %H:%M', time.localtime(rec['last_shot']))})" if rec.get("photos")
+                else "it should still be empty in the camera")
+        notify(f"✅ Everything from your {name} is on Nextcloud",
+               f"All {files(n)} imported from it on {when(rec.get('seen', time.time()))} are uploaded. You can format "
+               f"it if you haven't taken photos on it since: {last}. Not sure? Insert it and Fuji Import will check.",
+               "safe", rec)
+        return
     # earlier: nothing new on the card. Say what is known: it was uploaded, not that it is all still there.
     backed_up = ("All the files on this card were backed up to Nextcloud earlier. " if earlier
                  else "All your files have been backed up to Nextcloud. ")
-    rec["eject_pending"] = result == LOCKED or isinstance(result, str)
+    rec["eject_pending"] = result == LOCKED or isinstance(result, str) and result != KEPT_IN
     if result is True:
         notify(f"✅ Your {name} is safe to format", "It has been ejected: you can take it out. " + backed_up
                + last_photo(rec), "safe", rec)
@@ -836,12 +865,52 @@ def announce_safe(rec, result, earlier=False):
         notify(f"✅ Your {name} is safe to format, still mounted", "The Mac is locked, and macOS doesn't release a "
                "card until you unlock it: Fuji Import ejects it within 5 minutes of the unlock. " + backed_up
                + last_photo(rec), "safe", rec)
-    elif isinstance(result, str):
+    elif isinstance(result, str) and result != KEPT_IN:
         why = f"macOS couldn't eject it ({result}). " if result else "macOS couldn't eject it. "
         notify(f"✅ Your {name} is safe to format, still mounted", why + "Eject it in the Finder before you take "
                "it out; Fuji Import also tries again every 5 minutes. " + backed_up + last_photo(rec), "safe", rec)
     else:
         notify(f"✅ Your {name} is safe to format", backed_up + last_photo(rec), "safe", rec)
+
+
+def can_come_out(rec, cfg):
+    """Every file Fuji Import takes from the card is copied to this Mac and checked against the card (waiting for
+    its upload here) or already confirmed on Nextcloud, and nothing on it needs the card again (a file Fuji Import
+    doesn't import, a "please check"). Only then is the card ejected before its upload is done."""
+    waiting, confirmed, checks = waiting_keys(), read_confirmed(cfg), load_checks()
+    return (not rec.get("skipped") and not any(k in checks for k in rec["keys"])
+            and all(k in waiting or k in confirmed for k in rec["keys"]))
+
+
+def eject_when_copied(cfg):
+    """Eject a card once it is copied (default), or only once it is safe to format ("eject_when_copied": false)."""
+    return bool(cfg and cfg.get("eject_when_done") and cfg.get("eject_when_copied", True))
+
+
+def announce_copied(rec, result):
+    """Copied to this Mac, not yet uploaded: the card can be taken out, but must not be formatted. Both halves are
+    in the headline, which a banner always shows in full. The card is never called safe to format here."""
+    name, n = card_name(rec), rec["count"]
+    left = (f"{files(n)} {'is' if n == 1 else 'are'} still uploading to Nextcloud: you'll get a \"safe to format\" "
+            "notification once everything is there.")
+    rec["eject_pending"] = result == LOCKED or isinstance(result, str) and result != KEPT_IN
+    if result is True:
+        notify(f"☁️ You can take out your {name}, but don't format it yet", "It has been ejected. Every file is "
+               "copied to this Mac and checked. " + left, "start", rec)
+    elif result is None:
+        notify(f"☁️ Your {name} is copied, but don't format it yet", "Every file is copied to this Mac and "
+               "checked. " + left, "start", rec)
+    elif result == KEPT_IN:
+        notify(f"☁️ Your {name} is copied, but don't format it yet", "Every file is copied to this Mac and "
+               "checked: you can eject the card in the Finder and take it out. " + left, "start", rec)
+    elif result == LOCKED:
+        notify(f"☁️ Your {name} is copied, still mounted: don't format it", "The Mac is locked, and macOS doesn't "
+               "release a card until you unlock it: Fuji Import ejects it within 5 minutes of the unlock. " + left,
+               "start", rec)
+    else:
+        why = f"macOS couldn't eject it ({result}). " if result else "macOS couldn't eject it. "
+        notify(f"☁️ Your {name} is copied, still mounted: don't format it", why + "Eject it in the Finder before "
+               "you take it out; Fuji Import also tries again every 5 minutes. " + left, "start", rec)
 
 
 def keep_eject_pending(rec):
@@ -852,22 +921,28 @@ def keep_eject_pending(rec):
 
 
 def retry_eject(rec, cfg):
-    """A safe card that couldn't be ejected earlier (locked screen, an app holding it): try once more, quietly,
-    and update its notification when it goes."""
+    """A copied or safe card that couldn't be ejected earlier (locked screen, an app holding it): try once more,
+    quietly, and update its notification when it goes. A card still uploading is told as copied, never as safe."""
     result = eject(rec, cfg, tries=1)
     if result is None:              # taken out or ejected by hand
         rec["eject_pending"] = False
-    elif result is True:
+    elif result is True and rec["state"] == "safe":
         rec["eject_pending"] = False
         notify(f"✅ Your {card_name(rec)} is safe to format", "It has been ejected: you can take it out. "
                + last_photo(rec), "safe", rec)
+    elif result is True:
+        announce_copied(rec, True)
 
 
 def announce(rec, cfg=None, earlier=False):
     """Tell the user where a card stands; eject it once it is safe to format, if enabled."""
     state, n, name = rec["state"], rec["count"], card_name(rec)
     if state == "safe":
-        announce_safe(rec, eject(rec, cfg) if cfg and cfg.get("eject_when_done") else None, earlier)
+        announce_safe(rec, eject(rec, cfg) if cfg and cfg.get("eject_when_done")
+                      else KEPT_IN if inserted(rec, cfg) else None, earlier)
+    elif state == "uploading" and cfg and can_come_out(rec, cfg):
+        announce_copied(rec, eject(rec, cfg) if eject_when_copied(cfg)
+                        else KEPT_IN if inserted(rec, cfg) else None)
     elif state == "uploading":
         notify(f"☁️ Uploading from your {name}", f"{files(n)} remaining. Please do not format the card yet.",
                "start", rec)
@@ -920,9 +995,10 @@ def refresh_cards(cfg, quiet=False):
                                                  state == "safe" and prev in ("uploading", "check", "incomplete",
                                                                                "unconfirmed")):
                 announce(rec, cfg)
-            elif not quiet and state == "safe" and rec.get("eject_pending") and cfg and cfg.get("eject_when_done"):
+            elif not quiet and rec.get("eject_pending") and (state == "safe" and cfg and cfg.get("eject_when_done")
+                                                             or state == "uploading" and eject_when_copied(cfg)):
                 retry_eject(rec, cfg)
-            elif state != "safe":
+            elif state not in ("safe", "uploading"):
                 rec.pop("eject_pending", None)
     return data
 
@@ -1244,7 +1320,7 @@ def main():
     if not QUIET:   # keep the Mac awake (also on battery, lid open) until this process ends
         subprocess.Popen(["caffeinate", "-ims", "-w", str(os.getpid())])
     tidy_cards()
-    done, imported = set(), False
+    done, imported, copied = set(), False, []
     while True:     # rescan, so a second card inserted mid-import is handled too
         new = [c for c in cards() if c not in done]
         if not new:
@@ -1284,13 +1360,20 @@ def main():
             before = read_cards().get(info["id"], {}).get("state")
             verify_card(rec, folder, cfg)
             rec = refresh_cards(cfg, quiet=True)["cards"][info["id"]]
-            if result is None and (seen[card] or manual):    # nothing new on it: say where it stands
+            if rec["state"] == "uploading" and (result and result[0] and ok or result is None and (seen[card] or manual)):
+                copied.append(info["id"])   # told after the first upload check, so a card done by then is told safe
+            elif result is None and (seen[card] or manual):    # nothing new on it: say where it stands
                 announce(rec, cfg, earlier=True)
                 keep_eject_pending(rec)
             elif rec["state"] == "safe" and before in ("check", "unconfirmed"):
                 announce(rec, cfg, earlier=True)    # cleared while it stayed in: the last word must not be a warning
                 keep_eject_pending(rec)
     waiting = check_uploads(cfg)
+    for cid in copied:      # copied and still uploading: it can come out (ejected if enabled), not be formatted
+        rec = read_cards().get(cid)
+        if rec and rec.get("state") == "uploading":
+            announce(rec, cfg)
+            keep_eject_pending(rec)
     if manual and not done:     # button clicked with no card in: say whether uploads are done
         if waiting:
             notify("☁️ Upload in progress", f"{files(waiting)} remaining. Please do not format your cards yet.")
