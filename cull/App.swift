@@ -2070,7 +2070,7 @@ struct NewHeader: View {
                     .font(.system(size: 12)).foregroundStyle(.secondary)
             }
             Spacer(minLength: 12)
-            Button { model.markAllSorted() } label: { Label("Mark All as Sorted", systemImage: "checkmark.circle") }
+            Button { model.markAllSorted() } label: { Text("Mark All as Sorted") }
                 .controlSize(.small)
                 .help("You're done with these: they join the sorted photos, and only the next card's photos show as new")
         }
@@ -2127,7 +2127,7 @@ struct NewLine: View {
             Wave().stroke(Color.accentColor.opacity(0.65), style: StrokeStyle(lineWidth: 1, lineCap: .round)).frame(height: 3)
             // A soft tint of the line's blue, the same height as the pill: part of the divider, not a grey control on it.
             Button { model.markAllSorted() } label: {
-                Label("Mark All as Sorted", systemImage: "checkmark.circle")
+                Text("Mark All as Sorted")
                     .font(.system(size: 12, weight: .medium)).foregroundStyle(Color.accentColor)
                     .padding(.horizontal, 9).padding(.vertical, 3)
                     .background(Capsule().fill(Color.accentColor.opacity(0.14)))
