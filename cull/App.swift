@@ -321,8 +321,8 @@ final class CullModel: ObservableObject {
     /// The photo the full-screen view is actually showing. It lags the selection while a photo loads (a RAW from
     /// Nextcloud takes a while), and a mark is only set on a photo that has been seen.
     @Published var loupeShownID: String?
-    /// To Edit as it was before each mark, per photo, so ⌘Z puts it back with the mark.
-    private var editBeforeMark: [String: [Bool]] = [:]
+    /// To Edit as it was before each mark, per photo (and whether R had put it there), so ⌘Z puts it back with the mark.
+    private var editBeforeMark: [String: [(edit: Bool, auto: Bool)]] = [:]
     /// Photos that R added to To Edit by itself: only those leave again when R is undone or cleared.
     private var autoEdit: Set<String> = []
     @Published var refit = 0                // bumped to lay the grid out again for the window as it is now
@@ -1043,7 +1043,7 @@ final class CullModel: ObservableObject {
         var others = 0
         if !loupe, case .stack(let cover, let frames, _)? = selectedEntry, cover == p.id { others = frames.count - 1 }
         let previousMark = marks[p.id]
-        let wasEditing = toEdit.contains(p.id)
+        let wasEditing = toEdit.contains(p.id), wasAuto = autoEdit.contains(p.id)
         let target = (m != nil && marks[p.id] == m) ? nil : m      // same key again clears it
         guard s.setMark(target, for: p.id) else {
             // J or R on a photo that is already only one file: there is no other half to delete, so nothing to mark.
@@ -1054,7 +1054,7 @@ final class CullModel: ObservableObject {
         // A deleted photo can't be edited; a RAW kept alone is there to be developed, so it joins To Edit, and leaves
         // again when that mark goes (R again, or U), unless you put it there yourself with E.
         var editNote = ""
-        if target != previousMark { editBeforeMark[p.id, default: []].append(wasEditing) }     // one per undo step
+        if target != previousMark { editBeforeMark[p.id, default: []].append((wasEditing, wasAuto)) }     // one per undo step
         if target == .reject, toEdit.contains(p.id) {
             toEdit.remove(p.id); autoEdit.remove(p.id); editNote = ", taken off To Edit"
         } else if target == .rawOnly, !toEdit.contains(p.id) {
@@ -1088,8 +1088,9 @@ final class CullModel: ObservableObject {
         // The mark came back; To Edit goes back to what it was before that mark too.
         if let id = s.lastUndoneMarkID, var history = editBeforeMark[id], let was = history.popLast() {
             editBeforeMark[id] = history
-            if was != toEdit.contains(id) {
-                if was { toEdit.insert(id) } else { toEdit.remove(id); autoEdit.remove(id) }
+            if was.auto { autoEdit.insert(id) } else { autoEdit.remove(id) }    // R's To Edit is R's again
+            if was.edit != toEdit.contains(id) {
+                if was.edit { toEdit.insert(id) } else { toEdit.remove(id) }
                 saveReview()
             }
         }
@@ -2743,6 +2744,7 @@ struct LoupePane: View {
         // Nothing could be shown (a RAW macOS can't develop, say): the pane is black for this photo, and it counts as
         // looked at, so it can still be marked.
         if !Task.isCancelled, model.loupeShownID != p.id { shown = nil; model.loupeShownID = p.id }
+        if model.status.hasSuffix("is still loading. Mark it once you can see it.") { model.status = "" }
     }
 
     private func loadImage(_ p: Photo) async {
