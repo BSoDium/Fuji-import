@@ -2133,6 +2133,7 @@ struct NewLine: View {
                     // and 4 pt in from its end, the circle is concentric with the capsule's round end, 4 pt from it
                     // on the left, top and bottom.
                     Image(systemName: "checkmark.circle").resizable().scaledToFit().frame(width: 15, height: 15)
+                        .offset(y: -0.5)   // one pixel up: the gap below it was a little smaller than above
                     Text("Mark All as Sorted")
                 }
                 .font(.system(size: 12, weight: .medium)).foregroundStyle(Color.accentColor)
