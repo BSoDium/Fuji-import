@@ -1,0 +1,66 @@
+# Photo credits
+
+The screenshots in this folder show Fuji Cull's demo library (Help ▸ Open Demo Library) filled with free sample photos from [Pexels](https://www.pexels.com), used under the [Pexels License](https://www.pexels.com/license/) (free to use, attribution not required, but given here with thanks). The photos themselves are not part of this repository, and none of them are the maintainer's own.
+
+The app's window, icons and text are this project's own, under its [MIT License](../../LICENSE). File names (DSCF…) and camera details in the screenshots are made up by the demo.
+
+- Hills: https://www.pexels.com/photo/11464607/
+- Alps reflection: https://www.pexels.com/photo/14139863/
+- Harbour: https://www.pexels.com/photo/15964419/
+- River valley: https://www.pexels.com/photo/39859810/
+- Half timbered street: https://www.pexels.com/photo/17251325/
+- Warsaw street: https://www.pexels.com/photo/17741466/
+- Alpine lake: https://www.pexels.com/photo/19138400/
+- Fox snow: https://www.pexels.com/photo/19983817/
+- Rome street: https://www.pexels.com/photo/20375051/
+- Tiger: https://www.pexels.com/photo/27625451/
+- Mountain lake: https://www.pexels.com/photo/27786306/
+- Elk: https://www.pexels.com/photo/28614276/
+- Kingfisher: https://www.pexels.com/photo/30174893/
+- Coast sunset: https://www.pexels.com/photo/338533/
+- Tatras: https://www.pexels.com/photo/34472460/
+- Food mezze: https://www.pexels.com/photo/36734920/
+- Deer: https://www.pexels.com/photo/3736574/
+- Dunes coast: https://www.pexels.com/photo/39465587/
+- Facade: https://www.pexels.com/photo/40663090/
+- Jay: https://www.pexels.com/photo/41153630/
+- Soup bowls: https://www.pexels.com/photo/41424590/
+- Snail macro: https://www.pexels.com/photo/7898266/
+- Coffee: https://www.pexels.com/photo/997670/
+- Street light: https://www.pexels.com/photo/26752395/
+- Portrait man: https://www.pexels.com/photo/40079153/
+- Portrait senior: https://www.pexels.com/photo/16155640/
+- Portrait beard: https://www.pexels.com/photo/34405831/
+- Warsaw old town: https://www.pexels.com/photo/41183380/
+- Fox portrait: https://www.pexels.com/photo/23914490/
+- Flowers macro: https://www.pexels.com/photo/37804614/
+- Portrait tree: https://www.pexels.com/photo/11586705/
+- Portrait young man: https://www.pexels.com/photo/12871465/
+- Portrait reeds: https://www.pexels.com/photo/17071316/
+- Portrait sunlight: https://www.pexels.com/photo/2530364/
+- Portrait smile: https://www.pexels.com/photo/39087408/
+- Portrait window: https://www.pexels.com/photo/37389134/
+- Portrait woman smiling: https://www.pexels.com/photo/3791554/
+- Hawk owl: https://www.pexels.com/photo/10586311/
+- Lighthouse orange: https://www.pexels.com/photo/10663687/
+- Peacock butterfly: https://www.pexels.com/photo/10959293/
+- Lighthouse dune: https://www.pexels.com/photo/12323405/
+- Waterfall forest: https://www.pexels.com/photo/12430629/
+- Horse: https://www.pexels.com/photo/13340061/
+- Night bridge: https://www.pexels.com/photo/13599890/
+- Bread loaves: https://www.pexels.com/photo/1383908/
+- Pony meadow: https://www.pexels.com/photo/15383579/
+- Eagle owl: https://www.pexels.com/photo/25559342/
+- Countryside: https://www.pexels.com/photo/28382907/
+- Swallowtail: https://www.pexels.com/photo/28952592/
+- Autumn hills: https://www.pexels.com/photo/29224844/
+- Iceland hills: https://www.pexels.com/photo/29473882/
+- Night city: https://www.pexels.com/photo/30373052/
+- Seljalandsfoss: https://www.pexels.com/photo/30423523/
+- Forest road: https://www.pexels.com/photo/34258456/
+- Cathedral nave: https://www.pexels.com/photo/37885432/
+- Cyclists: https://www.pexels.com/photo/5807615/
+- Amsterdam canal: https://www.pexels.com/photo/6640768/
+- Venice: https://www.pexels.com/photo/802309/
+- Alps snow: https://www.pexels.com/photo/8193933/
+- Snow ridge: https://www.pexels.com/photo/5076005/

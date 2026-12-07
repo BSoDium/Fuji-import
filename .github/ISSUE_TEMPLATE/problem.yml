@@ -1,0 +1,34 @@
+name: Something went wrong
+description: Fuji Import or Fuji Cull did something unexpected
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. **If a card is involved, don't format it** until this is sorted out.
+        Please don't attach photos, and remove anything private (your name, server address) from logs.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what you saw (the exact message helps).
+    validations:
+      required: true
+  - type: dropdown
+    id: app
+    attributes:
+      label: Which app?
+      options: [Fuji Import, Fuji Cull, Both, Not sure]
+    validations:
+      required: true
+  - type: input
+    id: setup
+    attributes:
+      label: Your setup
+      placeholder: "macOS 26.1, Fujifilm X-T4, Nextcloud 35, Fuji Import 1.0.0"
+  - type: textarea
+    id: log
+    attributes:
+      label: Log (optional)
+      description: The last lines of ~/Library/Application Support/FujiImport/import.log
+      render: text
