@@ -1,0 +1,1096 @@
+// Fuji Cull core: pairing, marks, the Trash plan, undo. Foundation only (no AppKit), so it is tested on its own.
+//
+// Safety rules this file enforces (see cull/README.md):
+//   - A photo is the camera JPEG (or HEIF) and the RAW with the same name. Any other file with that name (an
+//     .afphoto, an edited TIFF, an .xmp) is shown as "also here" and is never moved.
+//   - Only the JPEG is ever read, for previews. RAW files are listed, never opened, so Nextcloud doesn't download
+//     them.
+//   - Files still waiting for their upload (in the importer's pending.json) are never moved: removing one would make
+//     the importer say "please check before formatting". If pending.json can't be read, nothing is moved.
+//   - Moving goes through a Trasher (the macOS Trash in the app) and can be undone. Restoring never overwrites.
+import Foundation
+
+enum FileKinds {
+    /// The half that previews are made from.
+    static let preview: Set<String> = ["jpg", "jpeg", "hif", "heif", "heic"]
+    /// Keep in step with DEFAULT_EXTENSIONS in fuji_import.py (its RAW formats).
+    static let raw: Set<String> = ["raf", "dng", "cr2", "cr3", "crw", "nef", "nrw", "arw", "srf", "sr2", "orf", "ori",
+                                   "rw2", "pef", "srw", "x3f", "3fr", "fff", "iiq", "rwl", "erf", "mrw", "kdc", "dcr",
+                                   "gpr"]
+}
+
+struct Photo: Identifiable, Equatable {
+    let id: String          // the name without extension, lowercased
+    let stem: String        // as on disk
+    var jpeg: URL?
+    var raw: URL?
+    var others: [URL] = []  // same name, other types: shown, never moved
+    var date: Date
+    var stamps: [String: String] = [:]   // file name -> "size:modification second", read when listing
+
+    /// The pair's files as they are on disk: names, sizes and modification times. A saved mark only applies while
+    /// this is unchanged, so a different photo that later takes the same name (the camera's counter rolling over
+    /// after the first was deleted elsewhere) never inherits it.
+    var signature: String {
+        members.map { "\($0.lastPathComponent):\(stamps[$0.lastPathComponent] ?? "?")" }.joined(separator: "|")
+    }
+
+    var hasPair: Bool { jpeg != nil && raw != nil }
+    /// The JPEG. A RAW-only photo has none here: tiles then try the RAW's embedded preview, but only if it is
+    /// already on this Mac (PreviewImage rawOnly), never a downloaded RAW.
+    var previewURL: URL? { jpeg }
+    var members: [URL] { [jpeg, raw].compactMap { $0 } }
+}
+
+enum Mark: String, Codable, CaseIterable {
+    case pick, reject, jpegOnly, rawOnly
+
+    var label: String {
+        switch self {
+        case .pick: return "Pick"
+        case .reject: return "Delete both"
+        case .jpegOnly: return "Keep JPEG only"
+        case .rawOnly: return "Keep RAW only"
+        }
+    }
+    var removes: Bool { self != .pick }
+
+    /// The label for this photo: "Delete both" only where there are two files to delete.
+    func label(for p: Photo) -> String {
+        guard self == .reject, !p.hasPair else { return label }
+        return p.jpeg == nil ? "Delete RAW" : "Delete JPEG"
+    }
+}
+
+/// What the loupe develops. A photo with a JPEG shows the JPEG, and its RAW only when asked for (Tab). A RAW-only
+/// photo has nothing else to show, so its RAW is developed at once (Nextcloud downloads it if needed).
+func loupeWantsRAW(showRAW: Bool, hasJPEG: Bool, hasRAW: Bool) -> Bool {
+    hasRAW && (showRAW || !hasJPEG)
+}
+
+/// Lists a folder without reading any file's contents (names, sizes and dates only).
+func scanFolder(_ folder: URL, fileManager fm: FileManager = .default) throws -> [Photo] {
+    let keys: [URLResourceKey] = [.isRegularFileKey, .contentModificationDateKey, .fileSizeKey]
+    let urls = try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys,
+                                          options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants])
+    var byID: [String: Photo] = [:]
+    for url in urls.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+        let name = url.lastPathComponent
+        if name.hasPrefix(".") { continue }      // ._ AppleDouble files, .DS_Store
+        let v = try? url.resourceValues(forKeys: Set(keys))
+        guard v?.isRegularFile == true else { continue }
+        let ext = url.pathExtension.lowercased()
+        let stem = url.deletingPathExtension().lastPathComponent
+        let id = stem.lowercased()
+        let date = v?.contentModificationDate ?? .distantPast
+        var p = byID[id] ?? Photo(id: id, stem: stem, jpeg: nil, raw: nil, date: date)
+        if FileKinds.preview.contains(ext) && p.jpeg == nil {
+            p.jpeg = url
+        } else if FileKinds.raw.contains(ext) && p.raw == nil {
+            p.raw = url
+        } else {
+            p.others.append(url)
+        }
+        p.date = min(p.date, date)
+        // Whole seconds, rounded down, as a server that keeps only seconds would give the time back.
+        p.stamps[name] = "\(v?.fileSize ?? -1):\(Int(date.timeIntervalSince1970.rounded(.down)))"
+        byID[id] = p
+    }
+    // Only photos: names with neither a JPEG nor a RAW (videos, documents) are left out entirely.
+    return byID.values.filter { $0.jpeg != nil || $0.raw != nil }
+        .sorted { ($0.date, $0.stem) < ($1.date, $1.stem) }
+}
+
+// MARK: - The importer's state
+
+enum Uploading {
+    case files(Set<String>)  // lowercased file names waiting for their upload
+    case unknown(String)     // pending.json unreadable: treat every file as waiting
+
+    func blocks(_ url: URL) -> Bool {
+        switch self {
+        case .files(let names): return names.contains(url.lastPathComponent.lowercased())
+        case .unknown: return true
+        }
+    }
+}
+
+enum ImporterState {
+    static var home: URL {
+        if let h = ProcessInfo.processInfo.environment["FUJI_IMPORT_HOME"] { return URL(fileURLWithPath: h) }
+        return FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/FujiImport")
+    }
+
+    /// Files the importer put in the destination and hasn't seen uploaded yet. Matched by name, not path, so a
+    /// symlink or renamed folder can only make more files count as waiting, never fewer.
+    static func uploading(home: URL = home) -> Uploading {
+        let url = home.appendingPathComponent("pending.json")
+        guard FileManager.default.fileExists(atPath: url.path) else { return .files([]) }
+        do {
+            let data = try Data(contentsOf: url)
+            guard let batches = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+                return .unknown("pending.json has an unexpected format")
+            }
+            var names = Set<String>()
+            for b in batches {
+                guard let files = b["files"] as? [String] else { return .unknown("pending.json has an unexpected format") }
+                for f in files { names.insert((f as NSString).lastPathComponent.lowercased()) }
+            }
+            return .files(names)
+        } catch {
+            return .unknown("pending.json can't be read: \(error.localizedDescription)")
+        }
+    }
+
+    /// The importer's destination folder, if it is installed.
+    static func destination(home: URL = home) -> URL? {
+        guard let data = try? Data(contentsOf: home.appendingPathComponent("config.json")),
+              let cfg = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let dest = cfg["destination"] as? String else { return nil }
+        return URL(fileURLWithPath: (dest as NSString).expandingTildeInPath)
+    }
+}
+
+// MARK: - Moving to the Trash
+
+protocol Trasher {
+    /// Moves the file away; returns where it went, if it can be put back.
+    func trash(_ url: URL) throws -> URL?
+    /// Puts it back. Must fail rather than overwrite a file at `original`.
+    func restore(_ trashed: URL, to original: URL) throws
+}
+
+struct PlanItem: Equatable {
+    let photoID: String
+    let mark: Mark
+    let files: [URL]
+}
+
+struct Plan: Equatable {
+    var items: [PlanItem] = []
+    var blocked: [(photoID: String, reason: String)] = []
+    var fileCount: Int { items.reduce(0) { $0 + $1.files.count } }
+
+    static func == (a: Plan, b: Plan) -> Bool {
+        a.items == b.items && a.blocked.map { "\($0.photoID)|\($0.reason)" } == b.blocked.map { "\($0.photoID)|\($0.reason)" }
+    }
+}
+
+extension Plan {
+    /// The files the Trash dialog is about, one photo per line ("DSCF1234.JPG, DSCF1234.RAF"), the first `limit`
+    /// in name order, so the person sees what goes and not only how many.
+    func fileList(limit: Int = 12) -> String {
+        let lines = items.map { $0.files.map(\.lastPathComponent).sorted().joined(separator: ", ") }.sorted()
+        var out = lines.prefix(limit).joined(separator: "\n")
+        if lines.count > limit { out += "\nand \(lines.count - limit) more" }
+        return out
+    }
+
+    /// What may be moved once the person has confirmed `confirmed`: the folder is listed again just before moving
+    /// (uploads may have started), and anything that changed since the dialog is left alone. A photo whose files
+    /// differ from what was confirmed (a RAW that has just arrived for a "Delete both", say) stays marked, so no
+    /// file the person didn't see in the dialog is ever moved.
+    func limited(to confirmed: Plan) -> Plan {
+        let agreed = Dictionary(confirmed.items.map { ($0.photoID, $0) }, uniquingKeysWith: { a, _ in a })
+        var out = Plan(items: [], blocked: blocked)
+        for item in items {
+            guard let c = agreed[item.photoID] else { continue }       // newly marked: not in the dialog
+            if c.mark == item.mark && Set(c.files) == Set(item.files) {
+                out.items.append(item)
+            } else {
+                out.blocked.append((item.photoID, "changed since you confirmed"))
+            }
+        }
+        return out
+    }
+
+    /// The confirmed photos that are neither moved nor held back by `self` (the plan made at the moment of moving):
+    /// their mark was cleared, or their files left the folder, between the dialog and the move.
+    func dropped(from confirmed: Plan) -> [String] {
+        let here = Set(items.map(\.photoID) + blocked.map(\.photoID))
+        return confirmed.items.map(\.photoID).filter { !here.contains($0) }
+    }
+}
+
+struct Trashed: Equatable {
+    let original: URL
+    let inTrash: URL?
+}
+
+struct ApplyResult {
+    var moved: [Trashed] = []
+    var failed: [(url: URL, error: String)] = []
+    /// Set when macOS refused a move for lack of permission. Moving stops there: every later file would be
+    /// refused the same way, and its photo keeps its mark for after the permission is fixed.
+    var denied: TrashDenial?
+    /// Set when the person stopped the move part-way (the Stop button).
+    var stopped = false
+    /// Files not tried because moving stopped (a refusal, or Stop). Their photos keep their marks.
+    var notTried = 0
+}
+
+/// macOS refused to move a file for lack of permission (not a missing or busy file): for an app outside
+/// the App Store this is the privacy approval for the cloud folder (Files & Folders), which belongs to one
+/// build of an ad-hoc-signed app. `detail` keeps the error's domain and code, which the message hides.
+struct TrashDenial: Equatable, Identifiable {
+    var id: String { file + "|" + detail }
+    let file: String
+    let message: String
+    let detail: String
+
+    static func from(_ error: Error, file: URL) -> TrashDenial? {
+        guard isPermission(error) else { return nil }
+        return TrashDenial(file: file.lastPathComponent, message: error.localizedDescription, detail: describe(error))
+    }
+
+    static func isPermission(_ error: Error) -> Bool {
+        var e: NSError? = error as NSError
+        while let n = e {
+            if n.domain == NSCocoaErrorDomain && (n.code == NSFileWriteNoPermissionError || n.code == NSFileReadNoPermissionError) { return true }
+            if n.domain == NSPOSIXErrorDomain && (n.code == Int(EPERM) || n.code == Int(EACCES)) { return true }
+            e = n.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        return false
+    }
+
+    /// "NSCocoaErrorDomain 513 ← NSPOSIXErrorDomain 1": every level of the error, for the log and the dialog.
+    static func describe(_ error: Error) -> String {
+        var parts: [String] = []
+        var e: NSError? = error as NSError
+        while let n = e, parts.count < 5 {
+            parts.append("\(n.domain) \(n.code)")
+            e = n.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        return parts.joined(separator: " ← ")
+    }
+}
+
+// MARK: - The culling session
+
+final class Session {
+    private(set) var folder: URL
+    private(set) var photos: [Photo] = [] { didSet { indexStale = true } }
+    /// Where each photo is in `photos`: marking looks a photo up on every key press, a folder holds thousands.
+    /// Rebuilt on first use after `photos` changes (moving a file edits `photos` in place once per file).
+    private var index: [String: Int] {
+        if indexStale {
+            indexCache = Dictionary(photos.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
+            indexStale = false
+        }
+        return indexCache
+    }
+    private var indexCache: [String: Int] = [:]
+    private var indexStale = true
+    private(set) var marks: [String: Mark] = [:]
+    private var signatures: [String: String] = [:]     // per mark: its photo's signature when it was marked
+    private(set) var uploading: Uploading = .files([])
+    /// Marks the last reload cleared because their photo's files changed (or were replaced) since they were set.
+    private(set) var clearedAsChanged: [String] = []
+    private var undoStack: [Step] = []
+    private var importerHome = ImporterState.home
+
+    private enum Step {
+        case mark(id: String, old: Mark?, oldSignature: String?)
+        case trash(moved: [Trashed], photos: [Photo], marks: [String: Mark], signatures: [String: String])
+    }
+
+    init(folder: URL, saved: [String: StoredMark] = [:]) {
+        self.folder = folder
+        self.marks = saved.mapValues(\.mark)
+        self.signatures = saved.mapValues(\.files)
+    }
+
+    /// The marks as they are saved between launches, each with the files it was set on.
+    var saved: [String: StoredMark] {
+        var out: [String: StoredMark] = [:]
+        for (id, m) in marks { if let sig = signatures[id] { out[id] = StoredMark(mark: m, files: sig) } }
+        return out
+    }
+
+    var canUndo: Bool { !undoStack.isEmpty }
+
+    /// Re-lists the folder and the importer's waiting files. A mark is dropped when its photo is gone, can't take
+    /// it any more, or isn't the same files it was set on (a size or date changed, or another photo took the name).
+    func reload(fileManager: FileManager = .default, importerHome home: URL? = nil) throws {
+        if let h = home { importerHome = h }
+        photos = try scanFolder(folder, fileManager: fileManager)
+        uploading = ImporterState.uploading(home: importerHome)
+        let byID = Dictionary(photos.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        clearedAsChanged = []
+        marks = marks.filter { id, mark in
+            guard let p = byID[id], Session.valid(mark, for: p) else { return false }
+            if signatures[id] != p.signature { clearedAsChanged.append(p.stem); return false }
+            return true
+        }
+        signatures = signatures.filter { marks[$0.key] != nil }
+    }
+
+    func photo(_ id: String) -> Photo? { index[id].map { photos[$0] } }
+
+    static func valid(_ mark: Mark, for p: Photo) -> Bool {
+        switch mark {
+        case .pick, .reject: return true
+        case .jpegOnly, .rawOnly: return p.hasPair     // keeping one half needs both halves
+        }
+    }
+
+    /// Sets or clears a mark. Returns false (and changes nothing) if the mark doesn't apply to this photo.
+    @discardableResult
+    func setMark(_ mark: Mark?, for id: String) -> Bool {
+        guard let p = photo(id) else { return false }
+        if let m = mark, !Session.valid(m, for: p) { return false }
+        let old = marks[id]
+        if old == mark { return true }
+        undoStack.append(.mark(id: id, old: old, oldSignature: signatures[id]))
+        marks[id] = mark
+        signatures[id] = mark == nil ? nil : p.signature
+        return true
+    }
+
+    func isUploading(_ p: Photo) -> Bool { p.members.contains { uploading.blocks($0) } }
+
+    /// Why a file's Nextcloud state rules out moving it: the server doesn't have it yet, or its upload failed.
+    static func cloudBlock(_ state: CloudState?) -> String? {
+        switch state {
+        case .uploading?, .waiting?: return "not uploaded to Nextcloud yet"
+        case .error(let m)?: return "Nextcloud upload error (\(m))"
+        default: return nil
+        }
+    }
+
+    /// What applying the marks would move. A photo is left whole if any of its files is still waiting in the
+    /// importer's pending.json, or if `cloud` (the File Provider's state, nil where unknown) says the server doesn't
+    /// have it yet or its upload failed. Files outside any cloud folder (.local) can be moved.
+    func plan(cloud: (URL) -> CloudState? = { _ in nil }) -> Plan {
+        var plan = Plan()
+        for p in photos {
+            guard let m = marks[p.id], m.removes else { continue }
+            let files: [URL]
+            switch m {
+            case .reject: files = p.members
+            case .jpegOnly: files = p.raw.map { [$0] } ?? []
+            case .rawOnly: files = p.jpeg.map { [$0] } ?? []
+            case .pick: files = []
+            }
+            if files.isEmpty { continue }
+            if p.members.contains(where: { uploading.blocks($0) }) {
+                let why: String
+                if case .unknown(let reason) = uploading { why = reason } else { why = "still uploading to Nextcloud" }
+                plan.blocked.append((p.id, why))
+                continue
+            }
+            if let why = p.members.compactMap({ Session.cloudBlock(cloud($0)) }).first {
+                plan.blocked.append((p.id, why))
+                continue
+            }
+            plan.items.append(PlanItem(photoID: p.id, mark: m, files: files))
+        }
+        return plan
+    }
+
+    /// Moves the planned files. A file that fails stays, with its photo still marked. One undo step for the lot.
+    /// `progress` is told after each file (files done, files planned), and `moved` as soon as a file is in the Trash
+    /// (the app logs it there and then, so quitting part-way never loses where a file went). When `stop` turns true,
+    /// moving ends after the photo in hand (a RAW never goes without its JPEG) and everything not tried keeps its
+    /// mark, as after a refusal. Runs off the main thread in the app: the caller must not touch the session until it
+    /// returns.
+    func apply(_ plan: Plan, trasher: Trasher, fileManager fm: FileManager = .default,
+               progress: (Int, Int) -> Void = { _, _ in }, moved: (Trashed) -> Void = { _ in },
+               stop: () -> Bool = { false }) -> ApplyResult {
+        var result = ApplyResult()
+        let photosBefore = photos, marksBefore = marks, signaturesBefore = signatures
+        let total = plan.fileCount
+        var done = 0
+        for item in plan.items {
+            if result.denied == nil && !result.stopped && stop() { result.stopped = true }
+            if result.denied != nil || result.stopped { result.notTried += item.files.count; continue }
+            var allMoved = true
+            for url in item.files {
+                if result.denied != nil { result.notTried += 1; allMoved = false; continue }
+                defer { done += 1; progress(done, total) }
+                guard fm.fileExists(atPath: url.path) else {
+                    result.failed.append((url, "no longer in the folder")); allMoved = false; continue
+                }
+                do {
+                    let to = try trasher.trash(url)
+                    let t = Trashed(original: url, inTrash: to)
+                    result.moved.append(t)
+                    moved(t)
+                    remove(url, from: item.photoID)
+                } catch {
+                    result.failed.append((url, error.localizedDescription)); allMoved = false
+                    if let d = TrashDenial.from(error, file: url) { result.denied = d }
+                }
+            }
+            if allMoved {
+                marks[item.photoID] = nil; signatures[item.photoID] = nil
+            } else if let p = photo(item.photoID) {
+                signatures[item.photoID] = p.signature     // what is left keeps its mark, to try again
+            }
+        }
+        photos.removeAll { $0.jpeg == nil && $0.raw == nil }
+        if !result.moved.isEmpty {
+            undoStack.append(.trash(moved: result.moved, photos: photosBefore, marks: marksBefore,
+                                    signatures: signaturesBefore))
+        }
+        return result
+    }
+
+    private func remove(_ url: URL, from id: String) {
+        guard let i = index[id], photos[i].id == id else { return }
+        if photos[i].jpeg == url { photos[i].jpeg = nil }
+        if photos[i].raw == url { photos[i].raw = nil }
+    }
+
+    /// Undoes the last mark, or puts back the files of the last apply. Returns what happened, for the status line.
+    /// Files that can't be put back (a file now has that name, or the Trash was emptied) are reported, not forced.
+    @discardableResult
+    func undo(trasher: Trasher) -> String? {
+        guard let step = undoStack.popLast() else { return nil }
+        switch step {
+        case let .mark(id, old, oldSignature):
+            marks[id] = old
+            signatures[id] = oldSignature
+            return "Undid mark on \(photo(id)?.stem ?? id)"
+        case let .trash(moved, photosBefore, marksBefore, signaturesBefore):
+            var failed: [String] = []
+            for t in moved {
+                guard let from = t.inTrash else { failed.append(t.original.lastPathComponent); continue }
+                do { try trasher.restore(from, to: t.original) } catch { failed.append(t.original.lastPathComponent) }
+            }
+            photos = photosBefore
+            marks = marksBefore
+            signatures = signaturesBefore
+            if failed.isEmpty { return "Put back \(moved.count) file\(moved.count == 1 ? "" : "s") from the Trash" }
+            // What really is in the folder now wins over the snapshot.
+            try? reload()
+            return "Put back \(moved.count - failed.count) of \(moved.count) files. Not restored: "
+                + failed.prefix(5).joined(separator: ", ") + (failed.count > 5 ? "…" : "")
+        }
+    }
+}
+
+// MARK: - Marks kept between launches
+
+/// Where Fuji Cull keeps its own files (FUJI_CULL_HOME overrides it, for tests and trying it out).
+enum AppSupport {
+    static var dir: URL {
+        if let h = ProcessInfo.processInfo.environment["FUJI_CULL_HOME"] { return URL(fileURLWithPath: h) }
+        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/FujiCull")
+    }
+}
+
+/// A mark as saved, with the files it was set on (Photo.signature).
+struct StoredMark: Codable, Equatable {
+    let mark: Mark
+    let files: String
+}
+
+struct MarkStore {
+    let url: URL
+
+    static var standard: MarkStore { MarkStore(url: AppSupport.dir.appendingPathComponent("marks.json")) }
+
+    /// Every folder's marks. `unreadable` when the file exists but can't be read or decoded (damaged, or the
+    /// earlier format without file signatures): saving then sets it aside instead of writing over it.
+    private func read() -> (all: [String: [String: StoredMark]], unreadable: Bool) {
+        guard FileManager.default.fileExists(atPath: url.path) else { return ([:], false) }
+        guard let data = try? Data(contentsOf: url),
+              let a = try? JSONDecoder().decode([String: [String: StoredMark]].self, from: data) else { return ([:], true) }
+        return (a, false)
+    }
+
+    func load(for folder: URL) -> [String: StoredMark] { read().all[folder.standardizedFileURL.path] ?? [:] }
+
+    func save(_ marks: [String: StoredMark], for folder: URL) throws {
+        let r = read()
+        if r.unreadable {
+            let aside = url.deletingLastPathComponent()
+                .appendingPathComponent("marks-unreadable-\(Int(Date().timeIntervalSince1970)).json")
+            try FileManager.default.moveItem(at: url, to: aside)
+        }
+        var a = r.all
+        a[folder.standardizedFileURL.path] = marks.isEmpty ? nil : marks
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try enc.encode(a).write(to: url, options: .atomic)
+    }
+}
+
+// MARK: - Trash log
+
+/// Every file moved to the Trash, appended to a log that survives quitting (⌘Z doesn't, and the Finder's Put Back
+/// isn't reliable for a batch). One JSON object per line: when, where the file was, and where it went in the Trash
+/// ("" if the provider gave no place), so a batch can always be found and put back by hand.
+struct TrashLog {
+    let url: URL
+
+    static var standard: TrashLog { TrashLog(url: AppSupport.dir.appendingPathComponent("trash-log.jsonl")) }
+
+    func append(_ moved: [Trashed], date: Date = Date()) throws {
+        guard !moved.isEmpty else { return }
+        let time = ISO8601DateFormatter().string(from: date)
+        var lines = Data()
+        for t in moved {
+            let entry = ["time": time, "original": t.original.path, "trash": t.inTrash?.path ?? ""]
+            lines.append(try JSONSerialization.data(withJSONObject: entry, options: [.sortedKeys]))
+            lines.append(0x0A)
+        }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        guard FileManager.default.fileExists(atPath: url.path) else { try lines.write(to: url); return }
+        let h = try FileHandle(forWritingTo: url)
+        defer { try? h.close() }
+        try h.seekToEnd()
+        try h.write(contentsOf: lines)
+    }
+}
+
+// MARK: - Sorted and new
+
+/// Which photos of a folder were sorted in an earlier pass, and which of the new ones were already looked at in this
+/// one. A photo is new until a pass that looked at it ends (a finished move to the Trash, or Mark All as Sorted), so
+/// the photos of the next card stand apart from the ones already gone through.
+struct ReviewState: Codable, Equatable {
+    /// Sorted in an earlier pass.
+    var sorted: Set<String> = []
+    /// New photos looked at (selected, or under a closed stack that was selected) in this pass.
+    var seen: Set<String> = []
+    /// Photos to edit later (E), in the To Edit view; a photo is edited once an edit file sits next to it.
+    var toEdit: Set<String> = []
+
+    init(sorted: Set<String> = [], seen: Set<String> = [], toEdit: Set<String> = []) {
+        self.sorted = sorted; self.seen = seen; self.toEdit = toEdit
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sorted = try c.decodeIfPresent(Set<String>.self, forKey: .sorted) ?? []
+        seen = try c.decodeIfPresent(Set<String>.self, forKey: .seen) ?? []
+        toEdit = try c.decodeIfPresent(Set<String>.self, forKey: .toEdit) ?? []
+    }
+}
+
+struct ReviewStore {
+    let url: URL
+
+    static var standard: ReviewStore { ReviewStore(url: AppSupport.dir.appendingPathComponent("sorted.json")) }
+
+    /// Every folder's state. A damaged file is never written over as if it were empty: what still reads is kept,
+    /// folder by folder, and the file as it was is copied aside first (sorted.json.damaged-<time>).
+    private func read() -> [String: ReviewState] {
+        guard let data = try? Data(contentsOf: url) else { return [:] }
+        if let all = try? JSONDecoder().decode([String: ReviewState].self, from: data) { return all }
+        setAside()
+        guard let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
+        var all: [String: ReviewState] = [:]
+        for (folder, value) in raw {
+            guard JSONSerialization.isValidJSONObject(value),
+                  let d = try? JSONSerialization.data(withJSONObject: value),
+                  let st = try? JSONDecoder().decode(ReviewState.self, from: d) else { continue }
+            all[folder] = st
+        }
+        return all
+    }
+
+    private func setAside() {
+        let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "")
+        let copy = url.deletingLastPathComponent().appendingPathComponent(url.lastPathComponent + ".damaged-" + stamp)
+        if !FileManager.default.fileExists(atPath: copy.path) { try? FileManager.default.copyItem(at: url, to: copy) }
+    }
+
+    /// Nil when the folder was never recorded (the first time, see Review.baseline).
+    func load(for folder: URL) -> ReviewState? { read()[folder.standardizedFileURL.path] }
+
+    func save(_ state: ReviewState, for folder: URL) throws {
+        var all = read()
+        all[folder.standardizedFileURL.path] = state
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.sortedKeys]
+        try enc.encode(all).write(to: url, options: .atomic)
+    }
+}
+
+enum Review {
+    /// The first time a folder is opened with this: photos taken up to the last move to the Trash from it, or up to
+    /// the newest marked photo, count as sorted (photos are gone through in time order); the rest are new.
+    static func baseline(photos: [Photo], marks: [String: Mark], lastMove: Date?) -> Set<String> {
+        let lastMarked = photos.filter { marks[$0.id] != nil }.map(\.date).max()
+        guard let cutoff = [lastMove, lastMarked].compactMap({ $0 }).max() else { return [] }
+        return Set(photos.filter { $0.date <= cutoff }.map(\.id))
+    }
+
+    /// The time of the last move to the Trash of a file in `folder`, from the trash log.
+    static func lastMove(in log: TrashLog, folder: URL) -> Date? {
+        guard let text = try? String(contentsOf: log.url, encoding: .utf8) else { return nil }
+        let prefix = folder.standardizedFileURL.path + "/"
+        let iso = ISO8601DateFormatter()
+        var last: Date?
+        for line in text.split(separator: "\n") {
+            guard let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: String],
+                  obj["original"]?.hasPrefix(prefix) == true, let t = obj["time"].flatMap(iso.date) else { continue }
+            if last.map({ t > $0 }) ?? true { last = t }
+        }
+        return last
+    }
+
+    /// The end of a pass: what was looked at or marked joins the sorted photos; photos no longer in the folder are
+    /// forgotten. New photos nobody looked at stay new.
+    static func finish(_ s: ReviewState, photos: [String], marked: Set<String>) -> ReviewState {
+        let present = Set(photos)
+        return ReviewState(sorted: s.sorted.union(s.seen).union(marked).intersection(present), seen: [],
+                           toEdit: s.toEdit.intersection(present))
+    }
+
+    /// File types an edit is saved as next to the photo (same name): Affinity's own documents, or a TIFF or PSD.
+    static let editTypes: Set<String> = ["afphoto", "afdesign", "tif", "tiff", "psd"]
+
+    /// Edited: an edit file with the photo's name sits next to it (DSCF1234.afphoto beside DSCF1234.JPG).
+    static func isEdited(_ p: Photo) -> Bool { p.others.contains { editTypes.contains($0.pathExtension.lowercased()) } }
+
+    /// How far the new photos are gone through: looked at or marked, of all new ones.
+    static func progress(photos: [String], state s: ReviewState, marks: [String: Mark]) -> (done: Int, total: Int) {
+        var done = 0, total = 0
+        for id in photos where !s.sorted.contains(id) {
+            total += 1
+            if s.seen.contains(id) || marks[id] != nil { done += 1 }
+        }
+        return (done, total)
+    }
+}
+
+// MARK: - Sharpness hint
+
+enum Sharpness {
+    /// How much fine detail the sharpest parts of a picture hold: the variance of the Laplacian (edge strength) in
+    /// tiles, taking a high percentile so a sharp subject on a soft background still scores high. `gray` is 8-bit
+    /// luminance, row by row. Only comparable between similar pictures, such as the frames of one burst.
+    static func score(gray: [UInt8], width w: Int, height h: Int, tile: Int = 32, percentile: Double = 0.9) -> Double {
+        var tiles = tileDetail(gray: gray, width: w, height: h, tile: tile).map(\.detail)
+        guard !tiles.isEmpty else { return 0 }
+        tiles.sort()
+        return tiles[min(tiles.count - 1, Int(Double(tiles.count - 1) * percentile))]
+    }
+
+    /// Where the picture holds the most fine detail: the centre of the best tile, normalised to 0...1 (top-left
+    /// origin). The fallback for F when the camera didn't record its focus point. nil for a flat picture.
+    static func sharpestSpot(gray: [UInt8], width w: Int, height h: Int, tile: Int = 48) -> CGPoint? {
+        guard let best = tileDetail(gray: gray, width: w, height: h, tile: tile).max(by: { $0.detail < $1.detail }),
+              best.detail > 0 else { return nil }
+        return CGPoint(x: best.center.x / Double(w), y: best.center.y / Double(h))
+    }
+
+    /// Variance of the Laplacian per tile, with each tile's centre in pixels.
+    static func tileDetail(gray: [UInt8], width w: Int, height h: Int, tile: Int) -> [(center: CGPoint, detail: Double)] {
+        guard w >= 3, h >= 3, tile > 0, gray.count >= w * h else { return [] }
+        var tiles: [(center: CGPoint, detail: Double)] = []
+        var ty = 1
+        while ty < h - 1 {
+            var tx = 1
+            while tx < w - 1 {
+                var sum = 0.0, sumSq = 0.0, n = 0.0
+                for y in ty..<min(ty + tile, h - 1) {
+                    let row = y * w
+                    for x in tx..<min(tx + tile, w - 1) {
+                        let i = row + x
+                        let l = 4 * Double(gray[i]) - Double(gray[i - 1]) - Double(gray[i + 1])
+                            - Double(gray[i - w]) - Double(gray[i + w])
+                        sum += l; sumSq += l * l; n += 1
+                    }
+                }
+                if n > 0 {
+                    let cx = Double(tx) + Double(min(tile, w - 1 - tx)) / 2
+                    let cy = Double(ty) + Double(min(tile, h - 1 - ty)) / 2
+                    tiles.append((CGPoint(x: cx, y: cy), sumSq / n - (sum / n) * (sum / n)))
+                }
+                tx += tile
+            }
+            ty += tile
+        }
+        return tiles
+    }
+
+    /// Photos taken within `gap` seconds of the one before form a burst. Chained: a burst lasts as long as the
+    /// shutter keeps firing, however long that is; only a pause longer than `gap` starts a new one. File times on
+    /// the card are FAT times (2 s steps), so a gap under ~3 s splits bursts that were never paused.
+    static func bursts(_ photos: [Photo], gap: TimeInterval = Stacks.defaultGap) -> [[String]] {
+        var out: [[String]] = []
+        var last: Date?
+        for p in photos.sorted(by: { ($0.date, $0.stem) < ($1.date, $1.stem) }) {
+            if let l = last, p.date.timeIntervalSince(l) <= gap { out[out.count - 1].append(p.id) } else { out.append([p.id]) }
+            last = p.date
+        }
+        return out
+    }
+
+    enum Hint: Equatable { case sharpest, soft }
+
+    /// Within each burst of two or more whose scores are all known: the sharpest frame, and frames well below it.
+    static func hints(photos: [Photo], scores: [String: Double], softBelow: Double = 0.55,
+                      gap: TimeInterval = Stacks.defaultGap) -> [String: Hint] {
+        hints(bursts: bursts(photos, gap: gap), scores: scores, softBelow: softBelow)
+    }
+
+    static func hints(bursts: [[String]], scores: [String: Double], softBelow: Double = 0.55) -> [String: Hint] {
+        var out: [String: Hint] = [:]
+        for burst in bursts where burst.count >= 2 {
+            let s = burst.compactMap { scores[$0] }
+            guard s.count == burst.count, let best = s.max(), best > 0 else { continue }
+            for id in burst {
+                let v = scores[id]!
+                if v == best { out[id] = .sharpest } else if v < best * softBelow { out[id] = .soft }
+            }
+        }
+        return out
+    }
+}
+
+// MARK: - Stacks
+
+/// Bursts drawn as one stack in the grid, as Photos and Lightroom stack them: one cover (the sharpest frame once
+/// they are measured), opened to see and mark the frames one by one. Only how the grid lays photos out: marks,
+/// plans and the Trash never look at stacks, and every mark stays on the one frame it was given to.
+enum Stacks {
+    static let gapKey = "burstGap"
+    static let enabledKey = "stackBursts"
+    static let defaultGap: TimeInterval = 4
+    static let gapRange: ClosedRange<Double> = 1...10
+
+    enum Entry: Equatable, Identifiable {
+        /// A photo outside any stack (or in a burst of which only it is shown).
+        case photo(String)
+        /// A closed stack: `frames` are the burst's shown frames in order, `cover` one of them; `key` names the burst.
+        case stack(cover: String, frames: [String], key: String)
+        /// One frame of an open stack, `index` counted from 0 among the burst's shown frames.
+        case frame(String, index: Int, count: Int, key: String)
+
+        /// The photo this entry stands for, and selects.
+        var id: String {
+            switch self {
+            case .photo(let i): return i
+            case .stack(let c, _, _): return c
+            case .frame(let i, _, _, _): return i
+            }
+        }
+        /// Every photo the entry stands for: one, or all the frames of a closed stack.
+        var photos: [String] {
+            if case .stack(_, let f, _) = self { return f }
+            return [id]
+        }
+    }
+
+    /// The key of a burst: its first frame, which doesn't change when frames are marked or measured.
+    static func key(_ burst: [String]) -> String { burst.first ?? "" }
+
+    /// The grid's entries for `shown` (photo ids, in grid order): each burst of two or more shown frames becomes
+    /// one stack where it starts, unless it is in `open`. The cover is the sharpest shown frame once every shown
+    /// frame is measured, else the first. Every shown photo is in exactly one entry.
+    static func entries(shown: [String], bursts: [[String]], open: Set<String>, scores: [String: Double]) -> [Entry] {
+        let shownSet = Set(shown)
+        var burstOf: [String: [String]] = [:]
+        for b in bursts where b.count >= 2 {
+            let visible = b.filter { shownSet.contains($0) }
+            guard visible.count >= 2 else { continue }
+            for id in visible { burstOf[id] = visible }
+        }
+        var out: [Entry] = []
+        var done = Set<String>()
+        for id in shown {
+            guard let frames = burstOf[id] else { out.append(.photo(id)); continue }
+            let key = key(bursts.first { $0.contains(id) } ?? frames)
+            if open.contains(key) {
+                out.append(.frame(id, index: frames.firstIndex(of: id) ?? 0, count: frames.count, key: key))
+            } else if !done.contains(key) {
+                done.insert(key)
+                out.append(.stack(cover: cover(frames, scores: scores), frames: frames, key: key))
+            }
+        }
+        return out
+    }
+
+    static func cover(_ frames: [String], scores: [String: Double]) -> String {
+        let s = frames.compactMap { scores[$0] }
+        guard s.count == frames.count, let best = s.max() else { return frames.first ?? "" }
+        return frames.first { scores[$0] == best } ?? frames[0]
+    }
+
+    /// What the frames of a closed stack other than its cover are marked with, for the cover to show: a stack never
+    /// hides that frames in it are marked for removal.
+    struct Summary: Equatable {
+        var removing = 0
+        var picks = 0
+    }
+
+    static func summary(frames: [String], cover: String, marks: [String: Mark]) -> Summary {
+        var s = Summary()
+        for id in frames where id != cover {
+            if marks[id]?.removes == true { s.removing += 1 } else if marks[id] == .pick { s.picks += 1 }
+        }
+        return s
+    }
+}
+
+/// How the grid lays its entries out, as Photos lays out its Days view: a section per day (when wanted), rows of
+/// `cols` entries, and an open stack on rows of its own inside one group, so its frames read as one burst and don't
+/// flow in among the photos either side. Only layout: what is shown and selected comes from the entries.
+enum GridLayout {
+    enum Item: Identifiable, Equatable {
+        case row([Stacks.Entry])
+        /// An open stack's frames, on rows of their own.
+        case stack(key: String, rows: [[Stacks.Entry]])
+
+        var id: String {
+            switch self {
+            case .row(let e): return "row:" + (e.first?.id ?? "")
+            case .stack(let k, _): return "stack:" + k
+            }
+        }
+        /// The rows as they are on screen, as photo ids (a closed stack is its cover).
+        var rows: [[String]] {
+            switch self {
+            case .row(let e): return [e.map(\.id)]
+            case .stack(_, let r): return r.map { $0.map(\.id) }
+            }
+        }
+    }
+
+    struct Section: Identifiable, Equatable {
+        let id: String
+        /// The day it holds, or nil when the grid isn't split by day.
+        let day: Date?
+        var items: [Item]
+        /// How many photos it holds, frames of closed stacks included.
+        var count: Int
+        /// Which part of a grid split into new and sorted photos it belongs to (nil when the grid isn't split).
+        var part: Part? = nil
+    }
+
+    enum Part: Equatable { case new, sorted }
+
+    /// `dayOf` gives an entry's day (start of the day); nil keeps everything in one section. Entries come in date
+    /// order, so a day's entries are together.
+    static func sections(_ entries: [Stacks.Entry], cols: Int, dayOf: ((Stacks.Entry) -> Date)? = nil) -> [Section] {
+        let cols = max(1, cols)
+        var out: [Section] = []
+        var i = 0
+        while i < entries.count {
+            let day = dayOf?(entries[i])
+            var j = i + 1
+            while j < entries.count, dayOf?(entries[j]) == day { j += 1 }
+            let part = Array(entries[i..<j])
+            var id = day.map { "day:\(Int($0.timeIntervalSince1970))" } ?? "all"
+            if out.contains(where: { $0.id == id }) { id += "#\(out.count)" }
+            out.append(Section(id: id, day: day, items: items(part, cols: cols), count: part.reduce(0) { $0 + $1.photos.count }))
+            i = j
+        }
+        return out
+    }
+
+    private static func items(_ part: [Stacks.Entry], cols: Int) -> [Item] {
+        var items: [Item] = [], row: [Stacks.Entry] = []
+        var k = 0
+        while k < part.count {
+            if case .frame(_, _, _, let key) = part[k] {
+                if !row.isEmpty { items.append(.row(row)); row = [] }
+                var frames: [Stacks.Entry] = []
+                while k < part.count, case .frame(_, _, _, let kk) = part[k], kk == key { frames.append(part[k]); k += 1 }
+                items.append(.stack(key: key, rows: stride(from: 0, to: frames.count, by: cols).map {
+                    Array(frames[$0..<min($0 + cols, frames.count)])
+                }))
+                continue
+            }
+            row.append(part[k]); k += 1
+            if row.count == cols { items.append(.row(row)); row = [] }
+        }
+        if !row.isEmpty { items.append(.row(row)) }
+        return items
+    }
+
+    /// Every row on screen, top to bottom, for the up and down arrows.
+    static func rows(_ sections: [Section]) -> [[String]] { sections.flatMap { $0.items.flatMap(\.rows) } }
+
+    /// The photo above (`by` -1) or below (+1) `id`: same column in the next row, or that row's last photo when it
+    /// is shorter, as the Finder's icon view moves. Nil at the top or bottom.
+    static func step(from id: String, rows: [[String]], by: Int) -> String? {
+        guard let r = rows.firstIndex(where: { $0.contains(id) }), let c = rows[r].firstIndex(of: id) else { return nil }
+        let t = r + by
+        guard rows.indices.contains(t), !rows[t].isEmpty else { return nil }
+        return rows[t][min(c, rows[t].count - 1)]
+    }
+}
+
+// MARK: - Focus point
+
+/// Where the camera focused, normalised to 0...1 in the upright image; `size` is the AF area's, when recorded.
+struct FocusArea: Equatable {
+    var center: CGPoint
+    var size: CGSize?
+}
+
+enum FocusPoint {
+    /// Fujifilm's maker note "FocusPixel" (tag 0x1031): x, y in the unrotated image. Returns it normalised to 0...1
+    /// in the upright image, or nil if it is missing or doesn't fit the image. How ImageIO exposes the tag (name or
+    /// number) is a guess, so both are tried.
+    static func normalised(makerFuji: [String: Any]?, width: Int, height: Int, orientation: Int) -> CGPoint? {
+        guard let d = makerFuji, width > 0, height > 0 else { return nil }
+        let raw = d["FocusPixel"] ?? d["4145"] ?? d["0x1031"]
+        let nums: [Double]
+        if let a = raw as? [NSNumber] { nums = a.map(\.doubleValue) }
+        else if let a = raw as? [Double] { nums = a }
+        else if let a = raw as? [Int] { nums = a.map(Double.init) }
+        else if let s = raw as? String { nums = s.split(whereSeparator: { " ,".contains($0) }).compactMap { Double($0) } }
+        else { return nil }
+        guard nums.count >= 2 else { return nil }
+        let x = nums[0] / Double(width), y = nums[1] / Double(height)
+        guard (0...1).contains(x), (0...1).contains(y) else { return nil }
+        return upright(CGPoint(x: x, y: y), orientation: orientation)
+    }
+
+    /// ImageIO's {ExifAux} "AFInfo", as macOS reads it from an X-T4 RAF: a flat array of AF areas, five values each,
+    /// e.g. [0.5450634, 0.475034, 0.04981884, 0.04993207, "f", <the same again>]. The four numbers are x, y, width
+    /// and height as fractions of the unrotated image, x, y being the area's top-left corner: on a sample focused on
+    /// a colour chart, corner + half the size lands on the chart's centre (0.57, 0.50), the corner itself doesn't.
+    /// The fifth value's meaning is unknown and ignored. Returns the first area that fits in the image.
+    static func area(exifAux: [String: Any]?, orientation: Int) -> FocusArea? {
+        guard let values = exifAux?["AFInfo"] as? [Any] else { return nil }
+        func number(_ v: Any) -> Double? {
+            if let s = v as? String { return Double(s) }
+            if let n = v as? NSNumber { return n.doubleValue }
+            return nil
+        }
+        var i = 0
+        while i + 4 <= values.count {
+            let n = values[i..<i + 4].compactMap(number)
+            i += 5
+            guard n.count == 4, n[2] > 0, n[3] > 0, n[0] >= 0, n[1] >= 0, n[0] + n[2] <= 1, n[1] + n[3] <= 1 else { continue }
+            let c = upright(CGPoint(x: n[0] + n[2] / 2, y: n[1] + n[3] / 2), orientation: orientation)
+            let sideways = orientation >= 5 && orientation <= 8
+            return FocusArea(center: c, size: sideways ? CGSize(width: n[3], height: n[2]) : CGSize(width: n[2], height: n[3]))
+        }
+        return nil
+    }
+
+    /// A normalised point in the unrotated image, moved to where it is once the photo stands upright.
+    static func upright(_ p: CGPoint, orientation: Int) -> CGPoint {
+        switch orientation {
+        case 3: return CGPoint(x: 1 - p.x, y: 1 - p.y)
+        case 6: return CGPoint(x: 1 - p.y, y: p.x)       // rotated 90° clockwise to stand upright
+        case 8: return CGPoint(x: p.y, y: 1 - p.x)
+        default: return p
+        }
+    }
+}
+
+// MARK: - Cloud sync state
+
+enum CloudState: Equatable {
+    case uploaded, uploading, waiting, local, missing
+    case error(String)
+
+    var isPending: Bool { self == .uploading || self == .waiting }
+    var isError: Bool { if case .error = self { return true } else { return false } }
+}
+
+/// What the folder's files add up to, for the line under the window title.
+struct SyncSummary: Equatable {
+    var total = 0, uploaded = 0, pending = 0, errors = 0, local = 0
+    var firstError: String?
+
+    init(_ states: [CloudState] = []) {
+        for s in states {
+            switch s {
+            case .uploaded: uploaded += 1
+            case .uploading, .waiting: pending += 1
+            case .local: local += 1
+            case .missing: continue
+            case .error(let m): errors += 1; if firstError == nil { firstError = m }
+            }
+            total += 1
+        }
+    }
+
+    var text: String {
+        if total == 0 { return "No photos" }
+        if local == total { return "Not in Nextcloud" }
+        if errors > 0 { return "Nextcloud: \(errors) upload error\(errors == 1 ? "" : "s")" }
+        if pending > 0 { return "Nextcloud: uploading \(pending) of \(total)" }
+        return "Nextcloud: all uploaded"
+    }
+
+    /// The state as the Finder and iCloud Drive show it: an SF Symbol, a few words for under the folder's name,
+    /// and the whole sentence for its tooltip.
+    var symbol: String? {
+        if total == 0 { return nil }
+        if local == total { return "icloud.slash" }
+        if errors > 0 { return "exclamationmark.icloud" }
+        if pending > 0 { return "icloud.and.arrow.up" }
+        return "checkmark.icloud"
+    }
+
+    var short: String {
+        if total == 0 { return "No photos" }
+        if local == total { return "Not in Nextcloud" }
+        if errors > 0 { return "\(errors) upload error\(errors == 1 ? "" : "s")" }
+        if pending > 0, let percent { return "\(uploaded.formatted()) of \(inCloud.formatted()) uploaded · \(percent)%" }
+        return "Uploaded"
+    }
+
+    /// The files Nextcloud keeps for this folder (everything but files only on this Mac).
+    var inCloud: Int { total - local }
+
+    /// The share uploaded as a whole percent, rounded down so it never says 100% while a file is still going up.
+    var percent: Int? { progress.map { Int(($0 * 100).rounded(.down)) } }
+
+    /// How far the uploads are, while some are still going (and none failed): the share of the folder's Nextcloud
+    /// files that are up, for a progress pie as the Finder draws one beside a file being copied.
+    var progress: Double? {
+        let inCloud = total - local
+        guard pending > 0, errors == 0, inCloud > 0 else { return nil }
+        return Double(uploaded) / Double(inCloud)
+    }
+
+    var detail: String {
+        if total == 0 { return "No photos in this folder" }
+        if local == total { return "This folder isn't in Nextcloud: nothing here is uploaded" }
+        if errors > 0 { return "Nextcloud couldn't upload \(errors) file\(errors == 1 ? "" : "s")" + (firstError.map { ": \($0)" } ?? "") }
+        if pending > 0 {
+            return "Nextcloud has \(uploaded.formatted()) of \((total - local).formatted()) files and is still uploading \(pending.formatted()). "
+                + "Those can't go to the Trash until it has them."
+        }
+        return "Nextcloud has all \(total) files"
+    }
+
+    /// The photo's worst state: an error, then a pending upload, else its files' common state.
+    static func worst(_ states: [CloudState]) -> CloudState? {
+        if let e = states.first(where: \.isError) { return e }
+        if let p = states.first(where: \.isPending) { return p }
+        return states.first
+    }
+}
+
+// MARK: - Shooting details
+
+enum ExifFormat {
+    static func shutter(_ seconds: Double) -> String {
+        guard seconds > 0 else { return "—" }
+        if seconds >= 1 { return seconds == seconds.rounded() ? "\(Int(seconds)) s" : String(format: "%.1f s", seconds) }
+        return "1/\(Int((1 / seconds).rounded())) s"
+    }
+    static func aperture(_ f: Double) -> String {
+        f == f.rounded() ? "ƒ/\(Int(f))" : String(format: "ƒ/%.1f", f)
+    }
+    static func focal(_ mm: Double, equivalent: Double?) -> String {
+        let base = mm == mm.rounded() ? "\(Int(mm)) mm" : String(format: "%.1f mm", mm)
+        guard let e = equivalent, e > 0, abs(e - mm) >= 1 else { return base }
+        return "\(base) (\(Int(e.rounded())) mm equiv.)"
+    }
+    static func bias(_ ev: Double) -> String {
+        if abs(ev) < 0.01 { return "0 EV" }
+        return String(format: "%@%.1f EV", ev > 0 ? "+" : "−", abs(ev)).replacingOccurrences(of: ".0 EV", with: " EV")
+    }
+    static func bytes(_ n: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: n, countStyle: .file)
+    }
+}

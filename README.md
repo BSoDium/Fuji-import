@@ -24,11 +24,12 @@ cd fuji-import
 - **Automatic:** insert a card. Each card gets **one notification that updates itself** as it goes, grouped per card in Notification Center. Only "safe to format" and problems make a sound:
   - 📥 **Importing from your 32 GB card**: keep the card in.
   - ☁️ **Uploading from your 32 GB card**: copied to the Mac, not yet on Nextcloud. Do not format.
-  - ✅ **Your 32 GB card is safe to format**: all your files have been backed up to Nextcloud. The card has been ejected. Last photo: 101-1122, 4 Dec 18:08.
+  - ✅ **Your 32 GB card is safe to format**: it has been ejected, you can take it out. All your files have been backed up to Nextcloud. Last photo: 101-1122, 4 Dec 18:08.
+  - ✅ **Your 32 GB card is safe to format, still mounted**: macOS couldn't eject it (or the Mac is locked, and macOS releases a card only after the unlock). Eject it in the Finder; Fuji Import also tries again every 5 minutes and updates the notification once it's out.
   - ⚠️ **Please do not format your 32 GB card**: something went wrong. These also open an alert, so they can't be missed.
 - **Button:** open **Fuji Import** (in `~/Applications`, or via Spotlight). It imports any inserted card and tells you where it stands. With no card in, it says whether uploads are finished.
 - **First run:** macOS asks to allow notifications from Fuji Import and access to the card: click **Allow**. If notifications were refused, turn them on in System Settings > Notifications > Fuji Import (until then, plain notifications are used).
-- **Eject:** a card is ejected once it is safe to format (not before), so you can pull it out and put it back in the camera. To turn this off, set `"eject_when_done": false` in `config.json`.
+- **Eject:** a card is ejected once it is safe to format (not before), so you can pull it out and put it back in the camera. If something holds it (Spotlight, Photos) Fuji Import tries again a few times; while the Mac is locked it waits for the unlock. The notification says "still mounted" until the card is out. To turn this off, set `"eject_when_done": false` in `config.json`.
 - **Change folder:** `/usr/bin/python3 "$HOME/Library/Application Support/FujiImport/fuji_import.py" --choose-folder`
 - **Uninstall:** `bash "$HOME/Library/Application Support/FujiImport/uninstall.sh"`
 
@@ -102,6 +103,7 @@ You are warned if a backup can't be written, or hasn't reached Nextcloud after a
 - `upload_status.swift`: reads upload state from the File Provider, compiled at install
 - `app/`: the Fuji Import app (button, permissions, notifications) and its icon, built at install
 - `install.sh`, `uninstall.sh`
+- `cull/`: Fuji Cull, a prototype app to cull JPEG+RAF pairs in the photo folder (not installed; see [cull/README.md](cull/README.md))
 - `tests/run.sh`: failure tests on virtual cards (crash, card removal, name clash, missing drive, two cards, eject, re-insertion, upload errors, settings backup and restore, other makes), then `tests/test_importer.py`. macOS only.
 - `tests/test_importer.py`: what happens after import (deleting, moving and editing in Nextcloud before and after upload, clock shifts, checksum failures, other makes' card layouts), on cards made of plain folders. Runs anywhere: `python3 tests/test_importer.py`
 - `tests/card-check.sh`: read-only check with a real card inserted
