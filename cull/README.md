@@ -1,6 +1,6 @@
 # Fuji Cull (prototype)
 
-A small Mac app to go through the photo folder Fuji Import fills, decide what to keep, and move the rest to the Trash. It shows each JPEG+RAF pair as one photo and lets you keep both halves, only the JPEG, only the RAW, or neither.
+A small Mac app to go through the photo folder Fuji Import fills, decide what to keep, and move the rest to the Trash. It shows each JPEG+RAF pair as one photo (a RAF alone is drawn from its embedded preview, but only when it is already on the Mac, never downloaded for a tile) and lets you keep both halves, only the JPEG, only the RAW, or neither.
 
 Status: **prototype, not installed by `install.sh`.** Built and tested on generated photos only, never on a real library. Core tests pass on macOS 27.2 (Swift 6.4); the window has been checked from screenshots the app draws of itself, not yet used by hand on real photos. Before the first real cull, try ⌘⌫ once on a throwaway copy inside the Nextcloud folder (see *Not tested* below).
 

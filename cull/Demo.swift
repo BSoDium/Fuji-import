@@ -188,11 +188,14 @@ enum Demo {
             files.append(u)
         }
         if s.raw {
-            // A placeholder: a RAF header and filler, never real RAW data (Fuji Cull never opens a RAW for the grid).
-            var data = Data("FUJIFILMCCD-RAW 0201FF383501".utf8)
-            data.append(Data(repeating: 0xA5, count: 16 * 1024))
+            // Not real RAW data. With a JPEG next to it the RAF is filler (the grid never opens it); alone, it holds
+            // the picture as JPEG bytes, which ImageIO reads like the preview embedded in a real RAF.
             let u = library.appendingPathComponent(s.stem + ".RAF")
-            try data.write(to: u)
+            if s.jpeg {
+                try (Data("FUJIFILMCCD-RAW 0201FF383501".utf8) + Data(repeating: 0xA5, count: 16 * 1024)).write(to: u)
+            } else {
+                try jpeg(s, to: u)
+            }
             files.append(u)
         }
         if s.edit {

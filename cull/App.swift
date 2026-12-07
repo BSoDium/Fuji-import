@@ -6,7 +6,7 @@ import ImageIO
 import QuartzCore
 import SwiftUI
 
-// MARK: - Previews (JPEG only)
+// MARK: - Previews (the JPEG, or a RAW's embedded preview when the RAW is on this Mac)
 
 final class Previews: @unchecked Sendable {
     static let shared = Previews()
@@ -25,10 +25,11 @@ final class Previews: @unchecked Sendable {
     /// spinner and no task.
     func cached(_ url: URL, maxPixels: Int) -> CGImage? { cache.object(forKey: Self.key(url, maxPixels)) }
 
-    /// A downsampled image of the JPEG. Reading it downloads it if Nextcloud keeps it online only; the RAW is never
-    /// touched (Photo.previewURL is the JPEG or nothing). A request whose tile has scrolled away before its turn
-    /// (the calling task is cancelled) is dropped without reading the file.
-    func image(_ url: URL, maxPixels: Int) async -> CGImage? {
+    /// A downsampled image of the JPEG. Reading it downloads it if Nextcloud keeps it online only. With `rawOnly`
+    /// (the photo has no JPEG) the file is a RAW: its small embedded preview is used, and only when the RAW is
+    /// already on this Mac, so drawing a tile never downloads one. A request whose tile has scrolled away before its
+    /// turn (the calling task is cancelled) is dropped without reading the file.
+    func image(_ url: URL, maxPixels: Int, rawOnly: Bool = false) async -> CGImage? {
         let key = Self.key(url, maxPixels)
         if let hit = cache.object(forKey: key) { return hit }
         guard await gate.enter() else { return nil }
@@ -36,10 +37,12 @@ final class Previews: @unchecked Sendable {
         if let hit = cache.object(forKey: key) { return hit }   // decoded by another tile while this one waited
         if Task.isCancelled { return nil }
         let img: CGImage? = await Task.detached(priority: .userInitiated) {
+            if rawOnly && !FullImages.isLocal(url) { return nil }
             guard let src = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary)
             else { return nil }
             let opts: [CFString: Any] = [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                // A RAW: the embedded preview if there is one (a full demosaic would be slow); a JPEG: always scaled.
+                (rawOnly ? kCGImageSourceCreateThumbnailFromImageIfAbsent : kCGImageSourceCreateThumbnailFromImageAlways): true,
                 kCGImageSourceCreateThumbnailWithTransform: true,   // camera orientation
                 kCGImageSourceThumbnailMaxPixelSize: maxPixels,
                 kCGImageSourceShouldCacheImmediately: true,
@@ -84,8 +87,10 @@ actor DecodeGate {
 }
 
 struct PreviewImage: View {
+    /// The file to draw: the JPEG, or for a RAW-only photo its RAW (`rawOnly`).
     let url: URL?
     let maxPixels: Int
+    var rawOnly = false
     @State private var image: CGImage?
     @State private var failed = false
 
@@ -95,11 +100,11 @@ struct PreviewImage: View {
         ZStack {
             if let image = shown {
                 Image(decorative: image, scale: 1).resizable().interpolation(.high).aspectRatio(contentMode: .fit)
-            } else if url == nil {
+            } else if url == nil || (rawOnly && failed) {
                 VStack(spacing: 6) {
                     Image(systemName: "camera.aperture").font(.system(size: 26, weight: .light))
                     Text("RAW only").font(.caption)
-                    Text("no preview, so it isn't downloaded").font(.caption2).foregroundStyle(.tertiary)
+                    Text("no preview, and it isn't downloaded for one").font(.caption2).foregroundStyle(.tertiary)
                 }.foregroundStyle(.secondary)
             } else if failed {
                 Image(systemName: "exclamationmark.triangle").foregroundStyle(.secondary)
@@ -111,7 +116,7 @@ struct PreviewImage: View {
             image = nil; failed = false
             guard let url else { return }
             if let hit = Previews.shared.cached(url, maxPixels: maxPixels) { image = hit; return }
-            let img = await Previews.shared.image(url, maxPixels: maxPixels)
+            let img = await Previews.shared.image(url, maxPixels: maxPixels, rawOnly: rawOnly)
             if Task.isCancelled { return }      // scrolled away: not a failure, it loads when it comes back
             image = img
             failed = img == nil
@@ -1707,7 +1712,7 @@ struct Tile: View, Equatable {
         VStack(spacing: 0) {
             ZStack {
                 Color.black.opacity(0.25)
-                PreviewImage(url: photo.previewURL, maxPixels: 720)
+                PreviewImage(url: photo.previewURL ?? photo.raw, maxPixels: 720, rawOnly: photo.jpeg == nil)
                     .opacity(mark == .reject ? 0.35 : 1)
             }
             .frame(maxWidth: .infinity)
@@ -2655,7 +2660,7 @@ struct BurstStrip: View {
     private func thumb(_ p: Photo) -> some View {
         let selected = p.id == current
         let mark = model.marks[p.id]
-        return PreviewImage(url: p.previewURL, maxPixels: 256)
+        return PreviewImage(url: p.previewURL ?? p.raw, maxPixels: 256, rawOnly: p.jpeg == nil)
             .frame(width: 90, height: 60)
             .background(Color.black)
             .clipShape(RoundedRectangle(cornerRadius: Self.thumbRadius, style: .continuous))
@@ -3180,7 +3185,7 @@ struct TrashSheet: View {
         return VStack(spacing: 4) {
             ZStack {
                 Color.black.opacity(0.3)
-                PreviewImage(url: p?.previewURL, maxPixels: 240)
+                PreviewImage(url: p.flatMap { $0.previewURL ?? $0.raw }, maxPixels: 240, rawOnly: p?.jpeg == nil)
                     .opacity(item.mark == .reject ? 0.45 : 1)
             }
             .aspectRatio(3 / 2, contentMode: .fit)

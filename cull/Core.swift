@@ -36,7 +36,8 @@ struct Photo: Identifiable, Equatable {
     }
 
     var hasPair: Bool { jpeg != nil && raw != nil }
-    /// Previews come from the JPEG only. A RAW-only photo has no preview rather than a downloaded RAW.
+    /// The JPEG. A RAW-only photo has none here: tiles then try the RAW's embedded preview, but only if it is
+    /// already on this Mac (PreviewImage rawOnly), never a downloaded RAW.
     var previewURL: URL? { jpeg }
     var members: [URL] { [jpeg, raw].compactMap { $0 } }
 }
