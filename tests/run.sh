@@ -195,6 +195,7 @@ hdiutil detach -force -quiet "$OTHER"; hdiutil detach -force -quiet "$MAC"
 SONY="$T/vols/Untitled"; mkcard "$T/sony.dmg" 50m "$SONY"     # a Sony used only for video: no DCIM
 mkdir -p "$SONY/PRIVATE/M4ROOT/CLIP" "$SONY/PRIVATE/M4ROOT/THMBNL"; echo sony > "$SONY/PRIVATE/M4ROOT/CLIP/C0001.MP4"
 echo meta > "$SONY/PRIVATE/M4ROOT/CLIP/C0001M01.XML"; echo thumb > "$SONY/PRIVATE/M4ROOT/THMBNL/C0001T01.JPG"
+/usr/bin/python3 -c 'import json,sys; p=sys.argv[1]; c=json.load(open(p)); c["extensions"]+=["mp4"]; json.dump(c,open(p,"w"))' "$T/home/config.json"
 run; grep -qx sony "$T/dest/C0001.MP4" 2>/dev/null && ok "FAT card with only Sony XAVC video imported" || bad "Sony video card not imported"
 [ ! -e "$T/dest/C0001T01.JPG" ] && ok "Sony clip thumbnail left out" || bad "clip thumbnail imported"
 hdiutil detach -force -quiet "$SONY"
