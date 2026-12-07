@@ -2054,10 +2054,10 @@ struct NewHeader: View {
     var body: some View {
         HStack(alignment: .center, spacing: 10) {
             // An icon as tall as the two lines of text beside it (the heading already says what this is).
-            Image(systemName: "photo.badge.plus")
-                .symbolRenderingMode(.hierarchical)
-                .font(.system(size: 30, weight: .regular))
-                .foregroundStyle(Color.accentColor)
+            Image(systemName: "photo.stack")
+                .symbolRenderingMode(.monochrome)
+                .font(.system(size: 28, weight: .light))
+                .foregroundStyle(.secondary)
                 .frame(width: 38)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
