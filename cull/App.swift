@@ -650,6 +650,11 @@ final class CullModel: ObservableObject {
     /// also be one to edit.
     func toggleEdit() {
         guard let sel = selection, let p = photo(sel), !trashBusy else { return }
+        if marks[sel] == .reject {
+            status = "\(p.stem) is marked Delete both, so it can't be edited. Press U to clear the mark first."
+            NSSound.beep()
+            return
+        }
         if toEdit.contains(sel) {
             toEdit.remove(sel)
             status = "\(p.stem) taken off the photos to edit."
@@ -912,7 +917,7 @@ final class CullModel: ObservableObject {
     func toggleRAW() {
         guard let p = selected, p.raw != nil else { status = "No RAW for this photo."; return }
         showRAW.toggle()
-        if showRAW { status = "Developing \(p.raw!.lastPathComponent) with macOS's RAW engine (Nextcloud downloads it first if needed)" }
+        if showRAW { status = "Showing \(p.raw!.lastPathComponent), developed by macOS. Tab goes back to the JPEG." }
     }
 
     func zoomToFocus() {
@@ -1007,11 +1012,20 @@ final class CullModel: ObservableObject {
         if !loupe, case .stack(let cover, let frames, _)? = selectedEntry, cover == p.id { others = frames.count - 1 }
         let target = (m != nil && marks[p.id] == m) ? nil : m      // same key again clears it
         guard s.setMark(target, for: p.id) else {
-            status = "\(p.stem) has no \(p.jpeg == nil ? "JPEG" : "RAW"): keeping one half needs both."
-            NSSound.beep()
+            // J or R on a photo that is already only one file: there is no other half to delete, so nothing to mark.
+            let only = p.jpeg == nil ? "RAW" : "JPEG"
+            status = "\(p.stem) is only a \(only), so there is no other file to remove. P keeps it, X deletes it."
             return
         }
-        status = target.map { "\(p.stem): \($0.label)" } ?? "\(p.stem): mark cleared"
+        // A deleted photo can't be edited; a RAW kept alone is there to be developed, so it joins To Edit.
+        var editNote = ""
+        if target == .reject, toEdit.contains(p.id) {
+            toEdit.remove(p.id); editNote = ", taken off To Edit"
+        } else if target == .rawOnly, !toEdit.contains(p.id) {
+            toEdit.insert(p.id); editNote = ", added to To Edit"
+        }
+        if !editNote.isEmpty { saveReview() }
+        status = target.map { "\(p.stem): \($0.label)\(editNote)" } ?? "\(p.stem): mark cleared"
         if others > 0 { status += " (this frame only, not the \(others) other\(others == 1 ? "" : "s") in its burst)" }
         let wasShown = navigationIDs
         syncMarks()
@@ -1509,8 +1523,10 @@ struct ChipBackground<S: Shape>: ViewModifier {
         if style == .flat {
             content.background {
                 ZStack {
-                    shape.fill(Color.black.opacity(0.46))
+                    shape.fill(Color.black.opacity(0.62))
                     if let tint { shape.fill(tint.opacity(stain.fill + 0.1)) }
+                    // The light glass catches along its top edge.
+                    shape.fill(LinearGradient(colors: [.white.opacity(0.16), .clear], startPoint: .top, endPoint: .center))
                 }
             }
         } else {
@@ -1532,8 +1548,14 @@ extension View {
         if #available(macOS 26, *), !SelfSnapshot.drawsItself {
             // Glass's own tint is absorbed by a busy photo underneath (even at 60% the chips stayed the photo's
             // colour), so the stain is also a translucent fill of the colour on the glass, under the label.
-            self.background { if let tint { shape.fill(tint.opacity(stain.fill)) } }
-                .glassEffect(.regular.tint(tint?.opacity(stain.glass)), in: shape)
+            self.background {
+                ZStack {
+                    // A calm base under the glass: a busy photo behind it would put noise behind the label.
+                    shape.fill(Color.black.opacity(0.3))
+                    if let tint { shape.fill(tint.opacity(stain.fill)) }
+                }
+            }
+            .glassEffect(.regular.tint(tint?.opacity(stain.glass)), in: shape)
         } else {
             self.background {
                 ZStack {
@@ -1805,16 +1827,19 @@ struct GridPane: View {
     /// The grid's width while the details panel is closed. As in the Finder, opening the panel doesn't reflow the
     /// grid: it keeps this width and the area scrolls sideways instead.
     @State private var settledWidth: CGFloat = 0
+    /// The panel is sliding out: the grid keeps its width until it has finished, so the tiles don't re-flow on every
+    /// frame of the animation (and the grid is laid out once, not thirty times).
+    @State private var panelClosing = false
 
     var body: some View {
         GeometryReader { geo in
-            let width = model.showInfo ? max(geo.size.width, settledWidth) : geo.size.width
+            let width = (model.showInfo || panelClosing) ? max(geo.size.width, settledWidth) : geo.size.width
             let cols = max(1, Int((width - 2 * gap + gap) / (tile + gap)))
             let tileWidth = max(100, floor((width - 2 * gap - CGFloat(cols - 1) * gap) / CGFloat(cols)))
             let sections = model.sections(cols: cols)
             let leads = Self.leads(sections)
             ScrollViewReader { proxy in
-                let sideways = width > geo.size.width + 0.5
+                let sideways = !panelClosing && width > geo.size.width + 0.5
                 ScrollView(sideways ? [.vertical, .horizontal] : .vertical) {
                     LazyVStack(alignment: .leading, spacing: gap) {
                         ForEach(sections) { section in
@@ -1850,7 +1875,15 @@ struct GridPane: View {
                 // sideways offset, so after Fit Photos to Window the grid sat shifted right, half under the panel.
                 .id(sideways)
                 .onAppear { if settledWidth == 0 { settledWidth = geo.size.width } }   // not again on each new scroll view
-                .onChange(of: geo.size.width) { _, w in if !model.showInfo { settledWidth = w } }
+                .onChange(of: geo.size.width) { _, w in if !model.showInfo && !panelClosing { settledWidth = w } }
+                .onChange(of: model.showInfo) { _, open in
+                    guard !open else { return }
+                    panelClosing = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                        panelClosing = false
+                        settledWidth = geo.size.width
+                    }
+                }
                 .onChange(of: model.refit) { _, _ in settledWidth = geo.size.width }   // like the Finder's Clean Up
                 // On the next turn, against the layout as it is then: a stack opened by the same change (revealSelection)
                 // has no rows to scroll to yet.
@@ -2561,7 +2594,15 @@ struct LoupePane: View {
                          onClick: { pt in model.toggleZoom(at: pt) },
                          onCenterChange: { pt in model.zoomCenter = pt })
                 .overlay(alignment: .topLeading) {
-                    if let m = model.marks[p.id] { MarkLabel(mark: m).scaleEffect(1.2, anchor: .topLeading).padding(14) }
+                    HStack(spacing: 4) {
+                        if let m = model.marks[p.id] { MarkLabel(mark: m) }
+                        if model.toEdit.contains(p.id) {
+                            let done = Review.isEdited(p)
+                            GlassChip(text: done ? "Edited" : "To Edit", symbol: done ? "checkmark" : "pencil",
+                                      tint: done ? .green : .blue, stain: .faint)
+                        }
+                    }
+                    .scaleEffect(1.2, anchor: .topLeading).padding(14)
                 }
                 .overlay(alignment: .topTrailing) { modeLabel(p).padding(12) }
                 if let frames = model.burstFrames(of: p.id) {
@@ -2837,7 +2878,7 @@ enum Details {
             let make = (tiff[kCGImagePropertyTIFFMake] as? String ?? "").trimmingCharacters(in: .whitespaces)
             let model = (tiff[kCGImagePropertyTIFFModel] as? String ?? "").trimmingCharacters(in: .whitespaces)
             let camera = model.lowercased().hasPrefix(make.lowercased().prefix(4)) ? model : "\(make) \(model)"
-            if !camera.trimmingCharacters(in: .whitespaces).isEmpty { gear.append(.init(label: "Camera", value: camera.capitalizedFujifilm)) }
+            if !camera.trimmingCharacters(in: .whitespaces).isEmpty { gear.append(.init(label: "Model", value: camera.capitalizedFujifilm)) }
             if let lens = exif[kCGImagePropertyExifLensModel] as? String ?? aux["LensModel"] as? String {
                 gear.append(.init(label: "Lens", value: lens))
             }
