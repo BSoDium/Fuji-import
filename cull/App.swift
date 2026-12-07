@@ -2723,14 +2723,14 @@ struct BurstStrip: View {
     private func markDot(_ m: Mark) -> some View {
         let (icon, color): (String, Color) = {
             switch m {
-            case .pick: return ("star.fill", .yellow)
-            case .reject: return ("trash.fill", .red)
-            case .jpegOnly: return ("photo.fill", .orange)
+            case .pick: return ("star", .yellow)
+            case .reject: return ("trash", .red)
+            case .jpegOnly: return ("photo", .orange)
             case .rawOnly: return ("camera.aperture", .orange)
             }
         }()
         return Image(systemName: icon)
-            .font(.system(size: 9, weight: .bold))
+            .font(.system(size: 9, weight: .semibold))
             .foregroundStyle(color.softened)
             .frame(width: 16, height: 16)
             .background(Circle().fill(.black.opacity(0.5)))
