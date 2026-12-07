@@ -1551,7 +1551,7 @@ struct ChipBackground<S: Shape>: ViewModifier {
         if style == .flat {
             content.background {
                 ZStack {
-                    shape.fill(Color.black.opacity(0.7))
+                    shape.fill(Color.black.opacity(0.55))
                     if let tint { shape.fill(tint.opacity(stain.fill + 0.1)) }
                     // The light glass catches along its top edge.
                     shape.fill(LinearGradient(colors: [.white.opacity(0.16), .clear], startPoint: .top, endPoint: .center))
@@ -2701,16 +2701,11 @@ struct LoupePane: View {
     private func modeLabel(_ p: Photo) -> some View {
         let source = model.showRAW && p.raw != nil ? "RAW" : (p.jpeg != nil ? "JPEG" : "RAW")
         let zoom = model.actualSize ? "100%" : "Fit"
-        // The pill never changes size while a photo loads: the spinner hangs to its left, and only shows if the load
-        // takes noticeable time (a quick load used to flash it, and shift the text, on every photo).
+        // The spinner for a slow load is the one in the middle of the photo, not a second one here.
         return Text(loading && (model.showRAW || p.jpeg == nil) ? "Loading RAW…" : "\(source) · \(zoom)")
             .font(.system(size: 11, weight: .medium))
             .padding(.horizontal, 8).padding(.vertical, 4)
             .glassChip(in: Capsule())
-            .overlay(alignment: .leading) {
-                if slowLoad { ProgressView().controlSize(.mini).offset(x: -22).transition(.opacity) }
-            }
-            .animation(.easeOut(duration: 0.15), value: slowLoad)
     }
 
     /// The quick preview at once, then the full image. The RAW only when asked for (Tab), or for a RAW-only photo
