@@ -119,11 +119,14 @@ mv "$T/home/upload-status" "$T/upload-status.real"
 printf '#!/bin/sh\nwhile IFS= read -r p; do printf "error:offline\\t%%s\\n" "$p"; done\n' > "$T/home/upload-status"; chmod +x "$T/home/upload-status"
 echo "offline photo" > "$CARD/DCIM/100_FUJI/DSCF0014.JPG"; L=$(wc -l < "$T/home/import.log"); run; run --check
 tail -n +$((L+1)) "$T/home/import.log" | grep -q "PROBLEM.*could not upload" && bad "alarm for a short outage" || ok "no alarm during the grace period"
-[ -d "$CARD/DCIM" ] && ok "card kept in while upload fails" || bad "card ejected before upload"
+since() { tail -n +$((L+1)) "$T/home/import.log"; }
+[ ! -d "$CARD/DCIM" ] && since | grep -q "You can take out your" && ! since | grep -q "is safe to format" \
+  && ok "card ejected once copied, not called safe while the upload fails" || bad "copied card not ejected, or called safe"
 FUJI_IMPORT_ERROR_GRACE=0 run --check
 grep -q "PROBLEM.*could not upload 1 file (offline)" "$T/home/import.log" && ok "lasting error alerted" || bad "lasting error not alerted"
 mv "$T/upload-status.real" "$T/home/upload-status"; run --check
-[ ! -d "$CARD/DCIM" ] && ok "safe and ejected once the upload went through" || bad "not ejected after recovery"
+since | grep -q "Everything from your .* is on Nextcloud. .*if you haven't taken photos on it since" \
+  && ok "once uploaded, the removed card is described by what was imported from it" || bad "no upload confirmation after recovery"
 
 echo "11. Settings backup: dated files, never rewritten"
 B="$T/backup"

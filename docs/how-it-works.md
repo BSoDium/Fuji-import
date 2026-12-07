@@ -67,7 +67,7 @@ You are warned if a backup can't be written, or hasn't reached Nextcloud after a
 Settings live in `~/Library/Application Support/FujiImport/config.json`.
 
 - **Change the photo folder:** `/usr/bin/python3 "$HOME/Library/Application Support/FujiImport/fuji_import.py" --choose-folder`
-- **Don't eject cards when done:** set `"eject_when_done": false`. Otherwise a card is ejected once it is safe to format (not before). If something holds it (Spotlight, Photos) Fuji Import tries again a few times; while the Mac is locked it waits for the unlock, and the notification says "still mounted" until the card is out.
+- **When cards are ejected:** a card is ejected as soon as every photo is copied to the Mac and checked, so you can take it out while the upload goes on (a card that still holds a file Fuji Import doesn't import, or that has a "please check", stays in). To keep cards in until they are safe to format, set `"eject_when_copied": false`. To turn ejecting off, set `"eject_when_done": false`. If something holds it (Spotlight, Photos) Fuji Import tries again a few times; while the Mac is locked it waits for the unlock, and the notification says "still mounted" until the card is out.
 - **File types:** the `extensions` list. Running the installer again adds types it hasn't offered before; types you added stay, and types you removed stay removed.
 
 Renaming or moving the photo folder inside Nextcloud is followed automatically. If it can't be found, you're asked to pick a folder.
