@@ -1991,17 +1991,33 @@ struct DayHeader: View {
 struct SortProgress: View {
     @EnvironmentObject var model: CullModel
     var width: CGFloat = 90
+    /// The text under the bar, as one small block (the filter bar), instead of beside it (the full-screen info bar).
+    var stacked = false
 
     var body: some View {
         let p = model.sortProgress
         if p.total > 0 {
-            HStack(spacing: 8) {
-                ProgressView(value: Double(p.done), total: Double(p.total))
-                    .progressViewStyle(.linear).controlSize(.small).frame(width: width)
-                Text(p.done == p.total ? "All \(p.total.formatted()) new sorted" : "\(p.done.formatted()) of \(p.total.formatted()) new sorted")
-                    .monospacedDigit().foregroundStyle(.secondary)
+            let text = Text(p.done == p.total ? "All \(p.total.formatted()) new sorted" : "\(p.done.formatted()) of \(p.total.formatted()) new sorted")
+                .monospacedDigit().foregroundStyle(.secondary)
+            Group {
+                if stacked {
+                    VStack(alignment: .leading, spacing: 3) {
+                        ProgressView(value: Double(p.done), total: Double(p.total))
+                            .progressViewStyle(.linear).controlSize(.small)
+                        text.font(.system(size: 11)).lineLimit(1)
+                    }
+                    .frame(width: width)
+                } else {
+                    HStack(spacing: 8) {
+                        ProgressView(value: Double(p.done), total: Double(p.total))
+                            .progressViewStyle(.linear).controlSize(.small).frame(width: width)
+                        text
+                    }
+                }
             }
             .help("New photos you've looked at or marked, of all photos imported since you last sorted. They join the sorted ones when you move the marked photos to the Trash.")
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(p.done) of \(p.total) new photos sorted")
         }
     }
 }
@@ -3366,7 +3382,7 @@ struct FilterBar: View {
                 Text("\(e.done.formatted()) of \(e.total.formatted()) edited").monospacedDigit().foregroundStyle(.secondary)
                     .help("A photo counts as edited once an Affinity, TIFF or PSD file with its name sits next to it")
             } else {
-                SortProgress().font(.system(size: 12)).fixedSize()
+                SortProgress(width: 150, stacked: true).fixedSize()
             }
             Spacer(minLength: 12)
             viewMenu
