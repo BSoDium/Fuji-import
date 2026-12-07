@@ -2711,7 +2711,7 @@ struct BurstStrip: View {
             .background(Color.black)
             .clipShape(RoundedRectangle(cornerRadius: Self.thumbRadius, style: .continuous))
             .opacity(mark?.removes == true ? 0.45 : 1)
-            .overlay(alignment: .topLeading) {
+            .overlay(alignment: .bottomLeading) {
                 if let mark { markDot(mark).padding(Self.badgeInset) }
             }
             .overlay(alignment: .bottomTrailing) {
@@ -2736,7 +2736,8 @@ struct BurstStrip: View {
     private static let thumbRadius: CGFloat = 9
     private static let badgeInset: CGFloat = 4
 
-    /// The same chip as the grid's, symbol only: one look for a mark wherever it is drawn.
+    /// A monochrome symbol in the mark's colour (star, trash, ...) on a soft dark disc, so it reads on any photo
+    /// without a glass pill's stain.
     private func markDot(_ m: Mark) -> some View {
         let (icon, color): (String, Color) = {
             switch m {
@@ -2746,7 +2747,11 @@ struct BurstStrip: View {
             case .rawOnly: return ("camera.aperture", .orange)
             }
         }()
-        return GlassChip(text: "", symbol: icon, tint: color, stain: m == .pick ? .faint : .standard)
+        return Image(systemName: icon)
+            .font(.system(size: 9, weight: .bold))
+            .foregroundStyle(color.softened)
+            .frame(width: 16, height: 16)
+            .background(Circle().fill(.black.opacity(0.5)))
     }
 }
 
