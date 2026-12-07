@@ -2691,6 +2691,7 @@ struct BurstStrip: View {
     private func thumb(_ p: Photo) -> some View {
         let selected = p.id == current
         let mark = model.marks[p.id]
+        let sharpest = model.hints[p.id] == .sharpest
         return PreviewImage(url: p.previewURL ?? p.raw, maxPixels: 256, rawOnly: p.jpeg == nil)
             .frame(width: 90, height: 60)
             .background(Color.black)
@@ -2698,7 +2699,7 @@ struct BurstStrip: View {
             // and a deeper one from the bottom left corner, where the mark sits. The white mark reads on a bright
             // frame without a badge behind it. Inside the clip, so it follows the rounded corner.
             .overlay {
-                if mark != nil {
+                if mark != nil || sharpest {
                     ZStack {
                         LinearGradient(stops: [.init(color: .black.opacity(0.3), location: 0),
                                                .init(color: .black.opacity(0.12), location: 0.45),
@@ -2713,14 +2714,13 @@ struct BurstStrip: View {
             }
             .clipShape(RoundedRectangle(cornerRadius: Self.thumbRadius, style: .continuous))
             .opacity(mark?.removes == true ? 0.45 : 1)
+            // The marks, and the sharpest frame's note, in one row on the shade: same white, same size, same baseline.
             .overlay(alignment: .bottomLeading) {
-                if let mark { markDot(mark).padding(Self.badgeInset) }
-            }
-            .overlay(alignment: .bottomTrailing) {
-                if model.hints[p.id] == .sharpest {
-                    Image(systemName: "scope").font(.system(size: 9, weight: .bold)).foregroundStyle(.green).padding(Self.badgeInset)
-                        .help("The sharpest frame of the burst")
+                HStack(spacing: 6) {
+                    if let mark { markDot(mark) }
+                    if sharpest { sharpestNote }
                 }
+                .padding(Self.badgeInset)
             }
             .overlay {
                 RoundedRectangle(cornerRadius: Self.thumbRadius, style: .continuous)
@@ -2737,6 +2737,18 @@ struct BurstStrip: View {
     /// The thumbnail's corner, and how far a badge sits in from it.
     private static let thumbRadius: CGFloat = 9
     private static let badgeInset: CGFloat = 4
+
+    /// "Sharpest" with a sparkle: the frame with the most fine detail in the burst. Same white as the marks.
+    private var sharpestNote: some View {
+        HStack(spacing: 3) {
+            Image(systemName: "sparkle").resizable().scaledToFit().fontWeight(.semibold).frame(width: 10, height: 10)
+                .frame(width: 16, height: 16)
+            Text("Sharpest").font(.system(size: 9, weight: .semibold))
+        }
+        .foregroundStyle(.white)
+        .shadow(color: .black.opacity(0.4), radius: 1.5)
+        .help("The sharpest frame of the burst: the most fine detail in the JPEG")
+    }
 
     /// A monochrome white outline symbol (star, trash, ...); the shade under it is the thumbnail's own.
     /// Each symbol is fitted into the same 10 pt square, so they look the same size whatever their shape. A symbol's
