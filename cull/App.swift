@@ -2070,7 +2070,7 @@ struct NewHeader: View {
                     .font(.system(size: 12)).foregroundStyle(.secondary)
             }
             Spacer(minLength: 12)
-            Button { model.markAllSorted() } label: { Label { Text("Mark All as Sorted") } icon: { DoubleCheck() } }
+            Button { model.markAllSorted() } label: { Label("Mark All as Sorted", systemImage: "checkmark.circle") }
                 .controlSize(.small)
                 .help("You're done with these: they join the sorted photos, and only the next card's photos show as new")
         }
@@ -2127,7 +2127,7 @@ struct NewLine: View {
             Wave().stroke(Color.accentColor.opacity(0.65), style: StrokeStyle(lineWidth: 1, lineCap: .round)).frame(height: 3)
             // A soft tint of the line's blue, the same height as the pill: part of the divider, not a grey control on it.
             Button { model.markAllSorted() } label: {
-                Label { Text("Mark All as Sorted") } icon: { DoubleCheck() }
+                Label("Mark All as Sorted", systemImage: "checkmark.circle")
                     .font(.system(size: 12, weight: .medium)).foregroundStyle(Color.accentColor)
                     .padding(.horizontal, 9).padding(.vertical, 3)
                     .background(Capsule().fill(Color.accentColor.opacity(0.14)))
@@ -2139,22 +2139,6 @@ struct NewLine: View {
         .padding(.vertical, 6)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("New photos start here: \(count)")
-    }
-}
-
-/// Two bold checkmarks, the second offset from the first, as in a messenger's "read": done with all of them. SF Symbols
-/// has no double check, and the small ticks of its list symbols disappear at this size.
-struct DoubleCheck: View {
-    var body: some View {
-        ZStack {
-            Image(systemName: "checkmark").offset(x: -2.5)
-            Image(systemName: "checkmark").offset(x: 2.5)
-        }
-        // Semibold at the label's size, in a box as wide as the two ticks: no slack on either side, so the capsule's
-        // padding is the icon's only margin, equal to the text's on the other end.
-        .font(.system(size: 10, weight: .semibold))
-        .frame(width: 15, height: 12)
-        .accessibilityHidden(true)
     }
 }
 
