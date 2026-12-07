@@ -1848,14 +1848,26 @@ enum Motion {
     }
 }
 
+/// The grid's chips are flat while it scrolls and glass when it stops. A modifier of its own, so the grid's body stays
+/// small enough for the compiler.
+struct GridChips: ViewModifier {
+    @State private var scrolling = false
+    func body(content: Content) -> some View {
+        content
+            .environment(\.chipStyle, ChipStyle.grid(scrolling: scrolling))
+            .onScrollPhaseChange { _, phase in
+                let now = phase != .idle
+                if now != scrolling { scrolling = now }
+            }
+    }
+}
+
 struct GridPane: View {
     @EnvironmentObject var model: CullModel
     /// Every tile takes part, by photo id: a tile that moves to another row slides there, and a stack's frames
     /// come out of (and go back into) its cover.
     @Namespace private var pile
     private let tile: CGFloat = 210, gap: CGFloat = 10
-    /// The grid is being scrolled: its chips are flat until it stops, then turn to glass.
-    @State private var scrolling = false
     /// The grid's width while the details panel is closed. As in the Finder, opening the panel doesn't reflow the
     /// grid: it keeps this width and the area scrolls sideways instead.
     @State private var settledWidth: CGFloat = 0
@@ -1899,11 +1911,7 @@ struct GridPane: View {
                     .padding(gap)
                     .frame(width: width, alignment: .leading)
                 }
-                .environment(\.chipStyle, ChipStyle.grid(scrolling: scrolling))
-                .onScrollPhaseChange { _, phase in
-                    let now = phase != .idle
-                    if now != scrolling { scrolling = now }
-                }
+                .modifier(GridChips())
                 // A new scroll view when sideways scrolling comes or goes: changing the axes of the same one kept its
                 // sideways offset, so after Fit Photos to Window the grid sat shifted right, half under the panel.
                 .id(sideways)
