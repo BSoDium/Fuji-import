@@ -2046,10 +2046,10 @@ struct ToolbarProgress: View {
         } else if model.filter == .toEdit {
             let e = model.editProgress
             Text("\(e.done.formatted()) of \(e.total.formatted()) edited").monospacedDigit()
-                .font(.system(size: 11)).foregroundStyle(.secondary).padding(.horizontal, 10)
+                .font(.system(size: 11)).foregroundStyle(.secondary).padding(.horizontal, 4)
                 .help("A photo counts as edited once an Affinity, TIFF or PSD file with its name sits next to it")
         } else {
-            SortProgress(width: 130, stacked: true).fixedSize().padding(.horizontal, 10)
+            SortProgress(width: 130, stacked: true).fixedSize().padding(.horizontal, 4)
         }
     }
 }
@@ -2937,6 +2937,22 @@ struct TrailingSpacer: CustomizableToolbarContent {
     }
 }
 
+/// The progress sits on the bare title bar, right-aligned on the title's line, and apart from the glass group that
+/// holds Move to Trash and Details: no background of its own, and a gap before that group.
+struct ProgressToolbarItem: CustomizableToolbarContent {
+    let model: CullModel
+
+    var body: some CustomizableToolbarContent {
+        if #available(macOS 26, *) {
+            ToolbarItem(id: "progress", placement: .automatic) { ToolbarProgress().environmentObject(model) }
+                .sharedBackgroundVisibility(.hidden)
+            ToolbarSpacer(.fixed)
+        } else {
+            ToolbarItem(id: "progress", placement: .automatic) { ToolbarProgress().environmentObject(model) }
+        }
+    }
+}
+
 struct SyncTitleItem: CustomizableToolbarContent {
     let folder: URL?
     let summary: SyncSummary
@@ -3754,7 +3770,7 @@ struct ContentView: View {
             // The one action that applies the marks, so it says what it does and how many, in words, rather than an
             // icon only: red once something is marked for removal, as a destructive default action is.
             // How far the new photos are sorted (or edited, in To Edit): beside the action it leads to.
-            ToolbarItem(id: "progress", placement: .automatic) { ToolbarProgress().environmentObject(model) }
+            ProgressToolbarItem(model: model)
             ToolbarItem(id: "trash", placement: .automatic) {
                 let n = model.count(.removing)
                 Button { model.prepareTrash() } label: {
