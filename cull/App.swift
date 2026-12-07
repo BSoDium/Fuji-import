@@ -2014,7 +2014,13 @@ struct NewHeader: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 10) {
-            Circle().fill(Color.accentColor).frame(width: 9, height: 9)
+            // An icon as tall as the two lines of text beside it (the heading already says what this is).
+            Image(systemName: "photo.badge.plus")
+                .symbolRenderingMode(.hierarchical)
+                .font(.system(size: 30, weight: .regular))
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 38)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text("New").font(.system(size: 20, weight: .bold))
                 Text("\(count.formatted()) photo\(count == 1 ? "" : "s") imported since you last sorted")
