@@ -3415,12 +3415,28 @@ struct FilterBar: View {
             Toggle("Show Sorted Earlier", isOn: Binding(get: { model.showSorted }, set: { v in withAnimation(Motion.stack) { model.showSorted = v } }))
                 .disabled(model.newStyle != .sections)
         } label: {
-            BarLabel("View", symbol: "rectangle.grid.2x2")
+            ViewMenuLabel()
         }
         .menuStyle(.button)
-        .buttonStyle(.accessoryBar)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
         .fixedSize()
+        // The label's own padding hangs out into the bar's, so the word View ends as far from the window's edge as the
+        // tabs begin from the other edge.
+        .padding(.trailing, -8)
         .help("Group by day, stack bursts, and how new photos are set apart")
+    }
+}
+
+/// The View menu's label: plain, with a soft capsule under the pointer, and no padding of its own beyond the capsule.
+struct ViewMenuLabel: View {
+    @State private var hover = false
+    var body: some View {
+        BarLabel("View", symbol: "rectangle.grid.2x2")
+            .padding(.horizontal, 8).padding(.vertical, 4)
+            .background(Capsule().fill(Color.primary.opacity(hover ? 0.08 : 0)))
+            .contentShape(Capsule())
+            .onHover { hover = $0 }
     }
 }
 
