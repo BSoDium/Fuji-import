@@ -1581,13 +1581,19 @@ struct GlassChip: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            Image(systemName: symbol)
-            Text(text)
+            if text.isEmpty {
+                // Symbol only (a burst thumbnail's mark): the symbol is centred in a box of its own, and the chip is
+                // as tall as a labelled one, so it is a round chip of the same glass.
+                Image(systemName: symbol).frame(width: 14, height: 14)
+            } else {
+                Image(systemName: symbol)
+                Text(text)
+            }
         }
         .foregroundStyle(labelColor)
         .font(.system(size: 11, weight: .semibold))
         .imageScale(.small)
-        .padding(.horizontal, 8).padding(.vertical, 4)
+        .padding(.horizontal, text.isEmpty ? 4 : 8).padding(.vertical, 4)
         .chipBackground(in: Capsule(), tint: tint, stain: stain)
         // The lit edge glass has on screen, which the stain alone flattens.
         .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
@@ -2706,11 +2712,11 @@ struct BurstStrip: View {
             .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     }
 
-    /// The thumbnail's corner, and how far a badge sits in from it. The badge's own corner is the difference, so the
-    /// two curves run parallel (nested) instead of a round pill in a tightly rounded corner.
+    /// The thumbnail's corner, and how far a badge sits in from it.
     private static let thumbRadius: CGFloat = 9
     private static let badgeInset: CGFloat = 4
 
+    /// The same chip as the grid's, symbol only: one look for a mark wherever it is drawn.
     private func markDot(_ m: Mark) -> some View {
         let (icon, color): (String, Color) = {
             switch m {
@@ -2720,11 +2726,7 @@ struct BurstStrip: View {
             case .rawOnly: return ("camera.aperture", .orange)
             }
         }()
-        // The glyph is fitted into a box of its own, so every symbol sits centred whatever its metrics.
-        return Image(systemName: icon).resizable().scaledToFit().fontWeight(.bold).foregroundStyle(.white)
-            .frame(width: 9, height: 9)
-            .frame(width: 18, height: 18)
-            .background(RoundedRectangle(cornerRadius: Self.thumbRadius - Self.badgeInset, style: .continuous).fill(color))
+        return GlassChip(text: "", symbol: icon, tint: color, stain: m == .pick ? .faint : .standard)
     }
 }
 
