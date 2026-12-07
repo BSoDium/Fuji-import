@@ -157,6 +157,18 @@ test("loupe develops the RAW of a RAW-only photo, and labels a lone file's delet
     check(Mark.pick.label(for: s.photo("b")!) == "Pick", "pick unchanged")
 }
 
+test("undo says which photo's mark it took back, and nothing for a Trash move") {
+    let d = tempDir()
+    touch(d, "A.JPG"); touch(d, "A.RAF"); touch(d, "B.JPG"); touch(d, "B.RAF")
+    let s = try session(d)
+    check(s.lastUndoneMarkID == nil, "nothing undone yet")
+    s.setMark(.pick, for: "a"); s.setMark(.reject, for: "b")
+    _ = s.undo(trasher: FakeTrash())
+    check(s.lastUndoneMarkID == "b" && s.marks["b"] == nil && s.marks["a"] == .pick, "last mark first")
+    _ = s.undo(trasher: FakeTrash())
+    check(s.lastUndoneMarkID == "a" && s.marks["a"] == nil, "then the one before")
+}
+
 test("undo a mark") {
     let d = tempDir()
     touch(d, "A.JPG"); touch(d, "A.RAF")
