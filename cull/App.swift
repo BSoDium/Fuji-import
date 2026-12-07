@@ -2090,13 +2090,13 @@ struct NewLine: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Wave().stroke(Color.accentColor, style: StrokeStyle(lineWidth: 1.5, lineCap: .round)).frame(width: 28, height: 6)
+            Wave().stroke(Color.accentColor.opacity(0.65), style: StrokeStyle(lineWidth: 1, lineCap: .round)).frame(width: 28, height: 3)
             Text("New · \(count.formatted()) photo\(count == 1 ? "" : "s")")
                 .font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
                 .padding(.horizontal, 9).padding(.vertical, 3)
                 .background(Capsule().fill(Color.accentColor))
                 .fixedSize()
-            Wave().stroke(Color.accentColor, style: StrokeStyle(lineWidth: 1.5, lineCap: .round)).frame(height: 6)
+            Wave().stroke(Color.accentColor.opacity(0.65), style: StrokeStyle(lineWidth: 1, lineCap: .round)).frame(height: 3)
             Button { model.markAllSorted() } label: { Label("Mark All as Sorted", systemImage: "checklist.checked") }.controlSize(.small).fixedSize()
         }
         .padding(.vertical, 6)
@@ -2107,7 +2107,7 @@ struct NewLine: View {
 
 /// A gentle wave across the rect, for the New line.
 struct Wave: Shape {
-    var wavelength: CGFloat = 10
+    var wavelength: CGFloat = 12
     func path(in r: CGRect) -> Path {
         var p = Path()
         let a = r.height / 2, mid = r.midY
