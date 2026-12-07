@@ -2065,7 +2065,8 @@ struct NewHeader: View {
             // An icon as tall as the two lines of text beside it (the heading already says what this is).
             Image(systemName: "photo.stack")
                 .symbolRenderingMode(.monochrome)
-                .font(.system(size: 28, weight: .light))
+                .symbolVariant(.none)       // the outline, never the filled variant
+                .font(.system(size: 28, weight: .thin))
                 .foregroundStyle(.secondary)
                 .frame(width: 38)
                 .accessibilityHidden(true)
