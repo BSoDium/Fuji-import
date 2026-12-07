@@ -2134,10 +2134,8 @@ struct ToolbarProgress: View {
     @EnvironmentObject var model: CullModel
 
     var body: some View {
-        // In the loupe the info bar already shows it.
-        if model.loupe {
-            EmptyView()
-        } else if model.filter == .toEdit {
+        // The same place in the grid and in full screen.
+        if model.filter == .toEdit {
             let e = model.editProgress
             Text("\(e.done.formatted()) of \(e.total.formatted()) edited").monospacedDigit()
                 .font(.system(size: 11)).foregroundStyle(.secondary).padding(.horizontal, 4)
@@ -2701,7 +2699,6 @@ struct LoupePane: View {
                             .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                     Spacer()
-                    SortProgress(width: 70).font(.caption)
                     if let pos = model.position {
                         Text("\(pos.index.formatted()) of \(pos.total.formatted())").font(.caption).monospacedDigit()
                             .foregroundStyle(.secondary)
@@ -3293,7 +3290,7 @@ struct TrashProgress: View {
 }
 
 /// The confirmation before anything goes to the Trash: which photos, as thumbnails with what goes from each, the
-/// totals, and what stays and why. Cancel is the safe default (Escape); moving takes a click or ⌘⌫ again.
+/// totals, and what stays and why. Escape cancels; Return (or ⌘⌫) moves, and the button is the solid red primary of the sheet.
 struct TrashSheet: View {
     @EnvironmentObject var model: CullModel
     @Environment(\.dismiss) private var dismiss
@@ -3386,10 +3383,19 @@ struct TrashSheet: View {
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction)
+                // The primary action of a confirmation: solid, the default (Return), and the same softened red as the
+                // toolbar's button. Cancel stays on Escape; ⌘⌫ still confirms, as it opened the sheet.
                 Button(model.needsFolderGrant ? "Move to Trash…" : "Move to Trash", role: .destructive) {
                     model.confirmTrash(plan)      // the plan shown here, handed over: the sheet turns into the progress
                 }
-                .keyboardShortcut(.delete, modifiers: .command)
+                .buttonStyle(.borderedProminent)
+                .tint(Color.red.opacity(0.72))
+                .keyboardShortcut(.defaultAction)
+                .background {
+                    Button("") { model.confirmTrash(plan) }
+                        .keyboardShortcut(.delete, modifiers: .command)
+                        .opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
+                }
             }
             .controlSize(.large)
         }
