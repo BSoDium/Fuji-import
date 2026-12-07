@@ -2040,13 +2040,16 @@ struct ToolbarProgress: View {
     @EnvironmentObject var model: CullModel
 
     var body: some View {
-        if model.filter == .toEdit {
+        // In the loupe the info bar already shows it.
+        if model.loupe {
+            EmptyView()
+        } else if model.filter == .toEdit {
             let e = model.editProgress
             Text("\(e.done.formatted()) of \(e.total.formatted()) edited").monospacedDigit()
-                .font(.system(size: 11)).foregroundStyle(.secondary)
+                .font(.system(size: 11)).foregroundStyle(.secondary).padding(.horizontal, 10)
                 .help("A photo counts as edited once an Affinity, TIFF or PSD file with its name sits next to it")
         } else {
-            SortProgress(width: 130, stacked: true).fixedSize()
+            SortProgress(width: 130, stacked: true).fixedSize().padding(.horizontal, 10)
         }
     }
 }
@@ -3943,7 +3946,6 @@ struct FujiCullApp: App {
                     .keyboardShortcut(.rightArrow, modifiers: [.command, .option]).disabled(!model.stackBursts)
                 Button("Collapse All Stacks") { withAnimation(Motion.stack) { model.openAllStacks(false) } }
                     .keyboardShortcut(.leftArrow, modifiers: [.command, .option]).disabled(!model.stackBursts)
-                Divider()
             }
             CommandMenu("Photo") {
                 Button("Pick") { model.mark(.pick) }
