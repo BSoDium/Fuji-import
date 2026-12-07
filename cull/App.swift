@@ -2692,6 +2692,14 @@ struct BurstStrip: View {
         return PreviewImage(url: p.previewURL ?? p.raw, maxPixels: 256, rawOnly: p.jpeg == nil)
             .frame(width: 90, height: 60)
             .background(Color.black)
+            // A soft shade over the bottom left corner, as Apple lays under text on photos of any brightness: the
+            // mark stays legible without a badge behind it. Inside the clip, so it follows the rounded corner.
+            .overlay {
+                if mark != nil {
+                    RadialGradient(colors: [.black.opacity(0.55), .black.opacity(0.25), .clear], center: .bottomLeading,
+                                   startRadius: 0, endRadius: 46)
+                }
+            }
             .clipShape(RoundedRectangle(cornerRadius: Self.thumbRadius, style: .continuous))
             .opacity(mark?.removes == true ? 0.45 : 1)
             .overlay(alignment: .bottomLeading) {
@@ -2719,8 +2727,7 @@ struct BurstStrip: View {
     private static let thumbRadius: CGFloat = 9
     private static let badgeInset: CGFloat = 4
 
-    /// A monochrome white outline symbol (star, trash, ...) on a soft dark disc, so it reads on any photo
-    /// without a glass pill's stain.
+    /// A monochrome white outline symbol (star, trash, ...); the shade under it is the thumbnail's own.
     private func markDot(_ m: Mark) -> some View {
         let icon: String = {
             switch m {
@@ -2734,7 +2741,7 @@ struct BurstStrip: View {
             .font(.system(size: 9, weight: .semibold))
             .foregroundStyle(.white)
             .frame(width: 16, height: 16)
-            .background(Circle().fill(.black.opacity(0.5)))
+            .shadow(color: .black.opacity(0.35), radius: 1.5)
     }
 }
 
