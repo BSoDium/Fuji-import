@@ -67,7 +67,7 @@ You are warned if a backup can't be written, or hasn't reached Nextcloud after a
 Settings live in `~/Library/Application Support/FujiImport/config.json`.
 
 - **Change the photo folder:** `/usr/bin/python3 "$HOME/Library/Application Support/FujiImport/fuji_import.py" --choose-folder`
-- **Don't eject cards when done:** set `"eject_when_done": false`.
+- **Don't eject cards when done:** set `"eject_when_done": false`. Otherwise a card is ejected once it is safe to format (not before). If something holds it (Spotlight, Photos) Fuji Import tries again a few times; while the Mac is locked it waits for the unlock, and the notification says "still mounted" until the card is out.
 - **File types:** the `extensions` list. Running the installer again adds types it hasn't offered before; types you added stay, and types you removed stay removed.
 
 Renaming or moving the photo folder inside Nextcloud is followed automatically. If it can't be found, you're asked to pick a folder.
@@ -90,6 +90,7 @@ cd fuji-import
 - `upload_status.swift`: reads upload state from the File Provider, compiled at install
 - `app/`: the Fuji Import app (button, permissions, notifications) and its icon, built at install
 - `install.sh`, `uninstall.sh`: install, update and remove (`Install Fuji Import.command` and `Uninstall Fuji Import.command` run them from the Finder)
+- `cull/`: Fuji Cull, the app to cull JPEG+RAF pairs in the photo folder (built separately; see [cull/README.md](../cull/README.md))
 - `tests/run.sh`: failure tests on virtual cards (crash, card removal, name clash, missing drive, two cards, eject, re-insertion, upload errors, settings backup and restore, other makes), then `tests/test_importer.py`. macOS only.
 - `tests/test_importer.py`: what happens after import (deleting, moving and editing in Nextcloud before and after upload, clock shifts, checksum failures, other makes' card layouts), on cards made of plain folders. Runs anywhere: `python3 tests/test_importer.py`
 - `tests/card-check.sh`: read-only check with a real card inserted
