@@ -2512,6 +2512,8 @@ struct LoupePane: View {
     @EnvironmentObject var model: CullModel
     @State private var shown: LoupeImage?
     @State private var loading = false
+    /// Loading for long enough that a spinner is worth showing.
+    @State private var slowLoad = false
 
     // A photo is judged on a dark surround whatever the system appearance, as in a darkroom or Lightroom's loupe:
     // a light surround makes a photo look darker than it is. The grid and the window follow the system.
@@ -2570,20 +2572,24 @@ struct LoupePane: View {
     private func modeLabel(_ p: Photo) -> some View {
         let source = model.showRAW && p.raw != nil ? "RAW" : (p.jpeg != nil ? "JPEG" : "RAW")
         let zoom = model.actualSize ? "100%" : "Fit"
-        return HStack(spacing: 6) {
-            if loading { ProgressView().controlSize(.mini) }
-            Text(loading && model.showRAW ? "Loading RAW…" : "\(source) · \(zoom)")
-        }
-        .font(.system(size: 11, weight: .medium))
-        .padding(.horizontal, 8).padding(.vertical, 4)
-        .glassChip(in: Capsule())
+        // The pill never changes size while a photo loads: the spinner hangs to its left, and only shows if the load
+        // takes noticeable time (a quick load used to flash it, and shift the text, on every photo).
+        return Text(loading && model.showRAW ? "Loading RAW…" : "\(source) · \(zoom)")
+            .font(.system(size: 11, weight: .medium))
+            .padding(.horizontal, 8).padding(.vertical, 4)
+            .glassChip(in: Capsule())
+            .overlay(alignment: .leading) {
+                if slowLoad { ProgressView().controlSize(.mini).offset(x: -22).transition(.opacity) }
+            }
+            .animation(.easeOut(duration: 0.15), value: slowLoad)
     }
 
     /// The quick preview at once, then the full image. The RAW only when asked for (Tab), or for a RAW-only photo
     /// once you zoom in.
     private func load(_ p: Photo) async {
         loading = true
-        defer { loading = false }
+        defer { loading = false; slowLoad = false }
+        Task { try? await Task.sleep(nanoseconds: 400_000_000); if loading { slowLoad = true } }
         let wantRAW = model.showRAW && p.raw != nil
         if let j = p.jpeg {
             let size = FullImages.pixelSize(j) ?? .zero
@@ -2652,19 +2658,19 @@ struct BurstStrip: View {
         return PreviewImage(url: p.previewURL, maxPixels: 256)
             .frame(width: 90, height: 60)
             .background(Color.black)
-            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: Self.thumbRadius, style: .continuous))
             .opacity(mark?.removes == true ? 0.45 : 1)
             .overlay(alignment: .topLeading) {
-                if let mark { markDot(mark).padding(3) }
+                if let mark { markDot(mark).padding(Self.badgeInset) }
             }
             .overlay(alignment: .bottomTrailing) {
                 if model.hints[p.id] == .sharpest {
-                    Image(systemName: "scope").font(.system(size: 9, weight: .bold)).foregroundStyle(.green).padding(3)
+                    Image(systemName: "scope").font(.system(size: 9, weight: .bold)).foregroundStyle(.green).padding(Self.badgeInset)
                         .help("The sharpest frame of the burst")
                 }
             }
             .overlay {
-                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                RoundedRectangle(cornerRadius: Self.thumbRadius, style: .continuous)
                     .strokeBorder(selected ? Color.accentColor : .white.opacity(0.15), lineWidth: selected ? 2.5 : 1)
             }
             .contentShape(Rectangle())
@@ -2675,6 +2681,11 @@ struct BurstStrip: View {
             .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     }
 
+    /// The thumbnail's corner, and how far a badge sits in from it. The badge's own corner is the difference, so the
+    /// two curves run parallel (nested) instead of a round pill in a tightly rounded corner.
+    private static let thumbRadius: CGFloat = 9
+    private static let badgeInset: CGFloat = 4
+
     private func markDot(_ m: Mark) -> some View {
         let (icon, color): (String, Color) = {
             switch m {
@@ -2684,8 +2695,11 @@ struct BurstStrip: View {
             case .rawOnly: return ("camera.aperture", .orange)
             }
         }()
-        return Image(systemName: icon).font(.system(size: 8, weight: .bold)).foregroundStyle(.white)
-            .frame(width: 16, height: 16).background(Circle().fill(color))
+        // The glyph is fitted into a box of its own, so every symbol sits centred whatever its metrics.
+        return Image(systemName: icon).resizable().scaledToFit().fontWeight(.bold).foregroundStyle(.white)
+            .frame(width: 9, height: 9)
+            .frame(width: 18, height: 18)
+            .background(RoundedRectangle(cornerRadius: Self.thumbRadius - Self.badgeInset, style: .continuous).fill(color))
     }
 }
 
@@ -3427,12 +3441,7 @@ struct FilterBar: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            FilterSegments(
-                selection: $model.filter,
-                titles: Filter.allCases.map { f in "\(f.short)  \(model.count(f).formatted())" },
-                tips: Filter.allCases.enumerated().map { i, f in "Show \(f.phrase(model.count(f))) (⌘\(i + 1))" })
-            .fixedSize()
-            .accessibilityLabel("Show")
+            FilterTabs()
             Spacer(minLength: 12)
             if model.filter == .toEdit {
                 let e = model.editProgress
@@ -3535,6 +3544,35 @@ struct FilterCounts: View {
 /// segment as wide as the widest label plus 14 pt a side, as Photos gives Years / Months / Days / All Photos equal
 /// segments. SwiftUI's segmented Picker sizes each segment to its text with tight insets, which cramped
 /// "To Remove". The width is measured in the semibold the selected segment uses, so selecting never clips.
+/// The filters as tabs in the current macOS style: text with its count, the chosen one in a soft capsule, no frame
+/// and no dividers (the classic segmented control with its separators is the look of an older macOS).
+struct FilterTabs: View {
+    @EnvironmentObject var model: CullModel
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(Array(Filter.allCases.enumerated()), id: \.element) { i, f in
+                let chosen = model.filter == f
+                Button { model.filter = f } label: {
+                    HStack(spacing: 5) {
+                        Text(f.short).fontWeight(chosen ? .semibold : .regular)
+                        Text(model.count(f).formatted()).foregroundStyle(.secondary).monospacedDigit()
+                    }
+                    .padding(.horizontal, 11).padding(.vertical, 4)
+                    .background(Capsule().fill(Color.primary.opacity(chosen ? 0.1 : 0)))
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Show \(f.phrase(model.count(f))) (⌘\(i + 1))")
+                .accessibilityLabel("\(f.rawValue), \(model.count(f))")
+                .accessibilityAddTraits(chosen ? [.isButton, .isSelected] : .isButton)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Show")
+    }
+}
+
 struct FilterSegments: NSViewRepresentable {
     @Binding var selection: Filter
     let titles: [String]
