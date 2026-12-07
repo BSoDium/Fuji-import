@@ -1328,7 +1328,7 @@ final class CullModel: ObservableObject {
                 selectStart()
             }
         }
-        status = "Demo library: generated photos. Help ▸ Demo shows upload states, the permission dialogs and more."
+        status = "Demo library: \(Demo.usesSamplePhotos ? "sample photos" : "generated photos"). Help ▸ Demo shows upload states, the permission dialogs and more."
     }
 
     /// Back to the real folder (the last one opened, else the importer's).

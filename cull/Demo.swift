@@ -98,6 +98,9 @@ enum Demo {
         return AppSupport.dir.appendingPathComponent("DemoPhotos")
     }
 
+    /// Whether real sample photos are given (otherwise the scenes are generated).
+    static var usesSamplePhotos: Bool { !pool.isEmpty }
+
     /// The sample photos, decoded once at most 1800 px on the long side, in a fixed shuffled order.
     private static let pool: [CGImage] = {
         let exts: Set<String> = ["jpg", "jpeg", "png", "heic"]
@@ -149,7 +152,8 @@ enum Demo {
                     let kind = Double.random(in: 0...1, using: &rng)
                     if kind < 0.01 { s.jpeg = false } else if kind < 0.03 { s.raw = false } else if kind < 0.04 { s.edit = true }
                     out.append(s)
-                    t += burst ? 1 : Double.random(in: 6...75, using: &rng)
+                    // Frames of a burst a second apart; after its last frame a pause, so the next photo isn't stacked with it.
+                    t += burst && f < frames - 1 ? 1 : Double.random(in: burst ? 20...90 : 6...75, using: &rng)
                 }
                 made += frames
                 scene += 1
