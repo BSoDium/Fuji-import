@@ -316,6 +316,8 @@ final class CullModel: ObservableObject {
     private var panelClosingRun = 0
     /// The keyboard shortcuts popover (footer button, Help ▸ Keyboard Shortcuts).
     @Published var showKeys = false
+    /// The welcome sheet: shown once at first launch, and from Help ▸ Welcome to Fuji Cull.
+    @Published var showWelcome = false
     @Published var refit = 0                // bumped to lay the grid out again for the window as it is now
     @Published private(set) var cloud: [String: CloudState] = [:]    // per photo: its files' worst state
     @Published private(set) var syncSummary = SyncSummary()
@@ -668,7 +670,7 @@ final class CullModel: ObservableObject {
     func toggleEdit() {
         guard let sel = selection, let p = photo(sel), !trashBusy else { return }
         if marks[sel] == .reject {
-            status = "\(p.stem) is marked Delete both, so it can't be edited. Press U to clear the mark first."
+            status = "\(p.stem) is marked \(Mark.reject.label(for: p)), so it can't be edited. Press U to clear the mark first."
             NSSound.beep()
             return
         }
@@ -1043,7 +1045,7 @@ final class CullModel: ObservableObject {
             toEdit.remove(p.id); editNote = ", taken off To Edit"     // R again undoes what R did
         }
         if !editNote.isEmpty { saveReview() }
-        status = target.map { "\(p.stem): \($0.label)\(editNote)" } ?? "\(p.stem): mark cleared\(editNote)"
+        status = target.map { "\(p.stem): \($0.label(for: p))\(editNote)" } ?? "\(p.stem): mark cleared\(editNote)"
         if others > 0 { status += " (this frame only, not the \(others) other\(others == 1 ? "" : "s") in its burst)" }
         let wasShown = navigationIDs
         syncMarks()
@@ -1518,7 +1520,15 @@ struct HalvesBadges: View {
 /// marked folder crawl. The grid's tiles use the flat style unless `gridChips` is set to "glass"; the loupe keeps glass.
 enum ChipStyle: String {
     case glass, flat
-    static var grid: ChipStyle { ChipStyle(rawValue: UserDefaults.standard.string(forKey: "gridChips") ?? "") ?? .flat }
+    /// The grid's chips: real glass while the grid is at rest, flat while it scrolls (hundreds of live blurs per frame is
+    /// what made a marked folder crawl). `gridChips` = "flat" or "glass" fixes one style.
+    static func grid(scrolling: Bool) -> ChipStyle {
+        switch UserDefaults.standard.string(forKey: "gridChips") {
+        case "flat": return .flat
+        case "glass": return .glass
+        default: return scrolling ? .flat : .glass
+        }
+    }
 }
 
 private struct ChipStyleKey: EnvironmentKey { static let defaultValue = ChipStyle.glass }
@@ -1541,7 +1551,7 @@ struct ChipBackground<S: Shape>: ViewModifier {
         if style == .flat {
             content.background {
                 ZStack {
-                    shape.fill(Color.black.opacity(0.88))
+                    shape.fill(Color.black.opacity(0.7))
                     if let tint { shape.fill(tint.opacity(stain.fill + 0.1)) }
                     // The light glass catches along its top edge.
                     shape.fill(LinearGradient(colors: [.white.opacity(0.16), .clear], startPoint: .top, endPoint: .center))
@@ -1569,7 +1579,7 @@ extension View {
             self.background {
                 ZStack {
                     // A calm base under the glass: a busy photo behind it would put noise behind the label.
-                    shape.fill(Color.black.opacity(0.3))
+                    shape.fill(Color.black.opacity(0.18))
                     if let tint { shape.fill(tint.opacity(stain.fill)) }
                 }
             }
@@ -1647,6 +1657,7 @@ struct SharpnessBadge: View {
 
 struct MarkLabel: View {
     let mark: Mark
+    let photo: Photo
     var body: some View {
         let (icon, color): (String, Color) = {
             switch mark {
@@ -1656,7 +1667,7 @@ struct MarkLabel: View {
             case .rawOnly: return ("camera.aperture", .orange)
             }
         }()
-        GlassChip(text: mark.label, symbol: icon, tint: color, stain: mark == .pick ? .faint : .standard)
+        GlassChip(text: mark.label(for: photo), symbol: icon, tint: color, stain: mark == .pick ? .faint : .standard)
     }
 }
 
@@ -1717,7 +1728,7 @@ struct Tile: View, Equatable {
     /// What VoiceOver says for the tile, as one element: the name, the files, the mark and every badge in words.
     private var spoken: String {
         var parts = [photo.stem, photo.hasPair ? "JPEG and RAW" : (photo.jpeg != nil ? "JPEG only" : "RAW only")]
-        if let mark { parts.append(mark.label) }
+        if let mark { parts.append(mark.label(for: photo)) }
         if let edited { parts.append(edited ? "edited" : "to edit") }
         if case .closed(let n, let s)? = stack {
             parts.append("stack of \(n)")
@@ -1760,7 +1771,7 @@ struct Tile: View, Equatable {
             .clipped()
             .overlay(alignment: .topLeading) {
                 HStack(spacing: 4) {
-                    if let mark { MarkLabel(mark: mark) }
+                    if let mark { MarkLabel(mark: mark, photo: photo) }
                     if let edited {
                         GlassChip(text: edited ? "Edited" : "To Edit", symbol: edited ? "checkmark" : "pencil",
                                   tint: edited ? .green : .blue, stain: .faint)
@@ -1843,6 +1854,8 @@ struct GridPane: View {
     /// come out of (and go back into) its cover.
     @Namespace private var pile
     private let tile: CGFloat = 210, gap: CGFloat = 10
+    /// The grid is being scrolled: its chips are flat until it stops, then turn to glass.
+    @State private var scrolling = false
     /// The grid's width while the details panel is closed. As in the Finder, opening the panel doesn't reflow the
     /// grid: it keeps this width and the area scrolls sideways instead.
     @State private var settledWidth: CGFloat = 0
@@ -1886,7 +1899,11 @@ struct GridPane: View {
                     .padding(gap)
                     .frame(width: width, alignment: .leading)
                 }
-                .environment(\.chipStyle, ChipStyle.grid)
+                .environment(\.chipStyle, ChipStyle.grid(scrolling: scrolling))
+                .onScrollPhaseChange { _, phase in
+                    let now = phase != .idle
+                    if now != scrolling { scrolling = now }
+                }
                 // A new scroll view when sideways scrolling comes or goes: changing the axes of the same one kept its
                 // sideways offset, so after Fit Photos to Window the grid sat shifted right, half under the panel.
                 .id(sideways)
@@ -2608,7 +2625,7 @@ struct LoupePane: View {
                          onCenterChange: { pt in model.zoomCenter = pt })
                 .overlay(alignment: .topLeading) {
                     HStack(spacing: 4) {
-                        if let m = model.marks[p.id] { MarkLabel(mark: m) }
+                        if let m = model.marks[p.id] { MarkLabel(mark: m, photo: p) }
                         if model.toEdit.contains(p.id) {
                             let done = Review.isEdited(p)
                             GlassChip(text: done ? "Edited" : "To Edit", symbol: done ? "checkmark" : "pencil",
@@ -2620,7 +2637,7 @@ struct LoupePane: View {
                 .overlay(alignment: .topTrailing) { modeLabel(p).padding(12) }
                 // A load that takes a moment (a RAW still on Nextcloud) shows it is working, in the middle of the photo.
                 .overlay {
-                    if slowLoad && (shownID != p.id || model.showRAW) {
+                    if slowLoad && (shownID != p.id || model.showRAW || p.jpeg == nil) {
                         ProgressView().controlSize(.regular)
                             .padding(14).glassChip(in: Circle())
                             .transition(.opacity)
@@ -2674,7 +2691,7 @@ struct LoupePane: View {
         let zoom = model.actualSize ? "100%" : "Fit"
         // The pill never changes size while a photo loads: the spinner hangs to its left, and only shows if the load
         // takes noticeable time (a quick load used to flash it, and shift the text, on every photo).
-        return Text(loading && model.showRAW ? "Loading RAW…" : "\(source) · \(zoom)")
+        return Text(loading && (model.showRAW || p.jpeg == nil) ? "Loading RAW…" : "\(source) · \(zoom)")
             .font(.system(size: 11, weight: .medium))
             .padding(.horizontal, 8).padding(.vertical, 4)
             .glassChip(in: Capsule())
@@ -2690,7 +2707,12 @@ struct LoupePane: View {
         loading = true
         defer { loading = false; slowLoad = false }
         Task { try? await Task.sleep(nanoseconds: 400_000_000); if loading { slowLoad = true } }
-        let wantRAW = model.showRAW && p.raw != nil
+        let wantRAW = loupeWantsRAW(showRAW: model.showRAW, hasJPEG: p.jpeg != nil, hasRAW: p.raw != nil)
+        // A RAW-only photo: its embedded preview at once if the file is on this Mac, while the RAW is developed.
+        if p.jpeg == nil, let r = p.raw, let quick = await Previews.shared.image(r, maxPixels: 2048, rawOnly: true) {
+            let size = FullImages.pixelSize(r) ?? CGSize(width: quick.width, height: quick.height)
+            if !Task.isCancelled { shown = LoupeImage(image: quick, fullSize: size, isFull: false, isRAW: true); shownID = p.id }
+        }
         if let j = p.jpeg {
             let size = FullImages.pixelSize(j) ?? .zero
             if !wantRAW, let quick = await Previews.shared.image(j, maxPixels: 2048), size != .zero {
@@ -2704,7 +2726,6 @@ struct LoupePane: View {
             }
         }
         if let r = p.raw, wantRAW || p.jpeg == nil {
-            if !wantRAW { shown = nil; shownID = nil; return }      // RAW only and not asked for: no download
             if let img = await FullImages.shared.raw(r), !Task.isCancelled {
                 shown = LoupeImage(image: img, fullSize: CGSize(width: img.width, height: img.height), isFull: true, isRAW: true); shownID = p.id
             } else if !Task.isCancelled {
@@ -2800,9 +2821,9 @@ struct BurstStrip: View {
             }
             .contentShape(Rectangle())
             .onTapGesture { model.selection = p.id }
-            .help(p.stem + (mark.map { " · " + $0.label } ?? ""))
+            .help(p.stem + (mark.map { " · " + $0.label(for: p) } ?? ""))
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Frame \((frames.firstIndex(of: p.id) ?? 0) + 1) of \(frames.count), \(p.stem)" + (mark.map { ", " + $0.label } ?? ""))
+            .accessibilityLabel("Frame \((frames.firstIndex(of: p.id) ?? 0) + 1) of \(frames.count), \(p.stem)" + (mark.map { ", " + $0.label(for: p) } ?? ""))
             .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     }
 
@@ -3529,7 +3550,7 @@ struct TrashPermissionSheet: View {
 /// Shortcuts (⌘/), so the footer itself only needs the few keys used all the time.
 enum KeyList {
     static let groups: [(title: String, keys: [(String, String)])] = [
-        ("Mark", [("P", "Pick"), ("X", "Delete both"), ("J", "Keep the JPEG"), ("R", "Keep the RAW"), ("U", "Clear the mark"),
+        ("Mark", [("P", "Pick"), ("X", "Delete (both files of a pair)"), ("J", "Keep the JPEG"), ("R", "Keep the RAW"), ("U", "Clear the mark"),
                   ("E", "Add to or remove from To Edit")]),
         ("Look", [("Space", "Look closer"), ("S", "Open or close a stack"), ("I", "Details"), ("←  →  ↑  ↓", "Move"),
                   ("Z", "Actual size (in full screen)"), ("F", "Focus point (in full screen)"), ("Tab", "Developed RAW (in full screen)"),
@@ -3537,6 +3558,73 @@ enum KeyList {
         ("Files", [("A", "Open in Affinity"), ("⌘⌫", "Move marked photos to the Trash"), ("⌘Z", "Undo")]),
         ("Filters", [("⌘1 – ⌘5", "All, Unmarked, Picks, To Remove, To Edit")]),
     ]
+}
+
+/// The first thing a new user sees, and Help ▸ Welcome to Fuji Cull: what the app is for, in four steps, then the
+/// keys that matter. Written for someone who has never culled a card, not as a list of shortcuts.
+struct WelcomeSheet: View {
+    @EnvironmentObject var model: CullModel
+    @Environment(\.dismiss) private var dismiss
+
+    private struct Step: Identifiable {
+        let symbol: String, title: String, text: String, keys: [String]
+        var id: String { title }
+    }
+    private let steps: [Step] = [
+        .init(symbol: "photo.on.rectangle", title: "Look through your photos",
+              text: "Move with the arrow keys. Press Space to look at one photo closely, and Space or Esc to come back.",
+              keys: ["← →", "Space"]),
+        .init(symbol: "star", title: "Decide on each photo",
+              text: "P picks a keeper. X deletes it (both its JPEG and RAW). J keeps only the JPEG and R keeps only the RAW, for a pair. U clears your decision. Marking moves you on to the next photo.",
+              keys: ["P", "X", "J", "R", "U"]),
+        .init(symbol: "pencil", title: "Set aside the ones to edit",
+              text: "E adds a photo to To Edit, so you can find it again later. A opens it in Affinity. Keeping only the RAW puts it in To Edit for you.",
+              keys: ["E", "A"]),
+        .init(symbol: "trash", title: "Clean up when you're done",
+              text: "Nothing is deleted while you mark. When you are finished, Move to Trash (top right, or ⌘⌫) shows you exactly what will go, and ⌘Z brings it back.",
+              keys: ["⌘⌫", "⌘Z"]),
+    ]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Welcome to Fuji Cull").font(.system(size: 22, weight: .semibold))
+                Text("Go through a card's photos quickly, keep the good ones, and move the rest to the Trash.")
+                    .foregroundStyle(.secondary)
+            }
+            VStack(alignment: .leading, spacing: 14) {
+                ForEach(steps) { step in
+                    HStack(alignment: .top, spacing: 12) {
+                        Image(systemName: step.symbol).font(.system(size: 18, weight: .regular))
+                            .foregroundStyle(.tint).frame(width: 26)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(step.title).font(.system(size: 13, weight: .semibold))
+                            Text(step.text).font(.system(size: 12)).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            HStack(spacing: 6) {
+                                ForEach(step.keys, id: \.self) { k in
+                                    Text(k).font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                                        .padding(.horizontal, 5).padding(.vertical, 1.5)
+                                        .background(Color.primary.opacity(0.1), in: RoundedRectangle(cornerRadius: 4))
+                                }
+                            }
+                            .padding(.top, 2)
+                        }
+                    }
+                }
+            }
+            Text("The bar above the photos filters them, and groups of shots taken in a burst fold into one stack: press S to open it.")
+                .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Button("All Shortcuts") { dismiss(); model.showKeys = true }
+                Spacer()
+                Button("Get Started") { dismiss() }.keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
+            }
+            Text("You can open this again from Help.").font(.caption).foregroundStyle(.tertiary)
+        }
+        .padding(24)
+        .frame(width: 480)
+    }
 }
 
 /// A key as a small keycap and what it does.
@@ -3892,7 +3980,7 @@ struct ContentView: View {
                         .padding(.horizontal, 5)    // room left of the icon and right of the text, inside the capsule
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(n == 0 ? .secondary : .red)
+                .tint(n == 0 ? .secondary : Color.red.opacity(0.72))     // red, but not shouting from the title bar
                 .disabled(n == 0)
                 .help(n == 0 ? "Mark photos with X, J or R, then move them to the Trash here (⌘⌫)"
                              : "Move the \(n) photo\(n == 1 ? "" : "s") marked for removal to the Trash (⌘⌫)")
@@ -3924,6 +4012,13 @@ struct ContentView: View {
         .sheet(isPresented: Binding(get: { model.trashStep != nil },
                                     set: { if !$0, !model.trashBusy { model.trashStep = nil } })) {
             TrashFlowSheet().environmentObject(model)
+        }
+        .sheet(isPresented: $model.showWelcome) { WelcomeSheet().environmentObject(model) }
+        .onAppear {
+            if !SelfSnapshot.drawsItself, !UserDefaults.standard.bool(forKey: "welcomeSeen") {
+                UserDefaults.standard.set(true, forKey: "welcomeSeen")
+                model.showWelcome = true
+            }
         }
         .modifier(TitleWithSyncState(folder: model.folder, fallback: subtitle))
     }
@@ -4098,6 +4193,7 @@ struct FujiCullApp: App {
         }
         .commands {
             CommandGroup(after: .help) {
+                Button("Welcome to Fuji Cull") { model.showWelcome = true }
                 Button("Keyboard Shortcuts") { model.showKeys.toggle() }.keyboardShortcut("/", modifiers: .command)
                 Divider()
                 if model.isDemo {
@@ -4367,7 +4463,7 @@ enum SelfSnapshot {
             // FUJI_CULL_BENCH_MARKS=0.4 marks that share of the photos first (FUJI_CULL_HOME or the demo only).
             if let f = Double(env["FUJI_CULL_BENCH_MARKS"] ?? ""), let model = CullModel.current {
                 model.demoMarkRandom(f)
-                report += "marked \(model.count(.removing)) to remove, \(model.count(.picks)) picks; grid chips \(ChipStyle.grid.rawValue)\n"
+                report += "marked \(model.count(.removing)) to remove, \(model.count(.picks)) picks; grid chips \(ChipStyle.grid(scrolling: false).rawValue)\n"
             }
             if let n = Int(env["FUJI_CULL_MARK_BENCH"] ?? ""), let model = CullModel.current {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) {

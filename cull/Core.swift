@@ -54,6 +54,18 @@ enum Mark: String, Codable, CaseIterable {
         }
     }
     var removes: Bool { self != .pick }
+
+    /// The label for this photo: "Delete both" only where there are two files to delete.
+    func label(for p: Photo) -> String {
+        guard self == .reject, !p.hasPair else { return label }
+        return p.jpeg == nil ? "Delete RAW" : "Delete JPEG"
+    }
+}
+
+/// What the loupe develops. A photo with a JPEG shows the JPEG, and its RAW only when asked for (Tab). A RAW-only
+/// photo has nothing else to show, so its RAW is developed at once (Nextcloud downloads it if needed).
+func loupeWantsRAW(showRAW: Bool, hasJPEG: Bool, hasRAW: Bool) -> Bool {
+    hasRAW && (showRAW || !hasJPEG)
 }
 
 /// Lists a folder without reading any file's contents (names, sizes and dates only).

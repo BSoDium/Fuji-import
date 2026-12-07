@@ -143,6 +143,20 @@ test("keep-one-half needs both halves; pick and delete work on any photo") {
     check(!s.setMark(.pick, for: "zzz"), "unknown photo")
 }
 
+test("loupe develops the RAW of a RAW-only photo, and labels a lone file's delete by its file") {
+    check(loupeWantsRAW(showRAW: false, hasJPEG: false, hasRAW: true), "RAW-only: develop at once")
+    check(!loupeWantsRAW(showRAW: false, hasJPEG: true, hasRAW: true), "pair: JPEG first")
+    check(loupeWantsRAW(showRAW: true, hasJPEG: true, hasRAW: true), "pair, Tab: RAW")
+    check(!loupeWantsRAW(showRAW: true, hasJPEG: true, hasRAW: false), "no RAW: nothing to develop")
+    let d = tempDir()
+    touch(d, "A.JPG"); touch(d, "A.RAF"); touch(d, "B.JPG"); touch(d, "C.RAF")
+    let s = try session(d)
+    check(Mark.reject.label(for: s.photo("a")!) == "Delete both", "pair")
+    check(Mark.reject.label(for: s.photo("b")!) == "Delete JPEG", "lone JPEG")
+    check(Mark.reject.label(for: s.photo("c")!) == "Delete RAW", "lone RAW")
+    check(Mark.pick.label(for: s.photo("b")!) == "Pick", "pick unchanged")
+}
+
 test("undo a mark") {
     let d = tempDir()
     touch(d, "A.JPG"); touch(d, "A.RAF")
