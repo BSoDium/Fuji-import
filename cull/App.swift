@@ -2128,12 +2128,13 @@ struct NewLine: View {
             // A soft tint of the line's blue, the same height as the pill: part of the divider, not a grey control on it.
             Button { model.markAllSorted() } label: {
                 HStack(spacing: 5) {
-                    Image(systemName: "checkmark.circle").offset(y: -1)
+                    // A box of its own (not the text's metrics): the circle is 16 pt in a 22 pt capsule, so its gap to
+                    // the capsule's end is the same 3 pt as above and below, and the two curves are concentric.
+                    Image(systemName: "checkmark.circle").resizable().scaledToFit().frame(width: 16, height: 16)
                     Text("Mark All as Sorted")
                 }
                 .font(.system(size: 12, weight: .medium)).foregroundStyle(Color.accentColor)
-                // The icon nests in the capsule's end: its gap to the edge is about the gap above and below it.
-                .padding(.leading, 4).padding(.trailing, 10).padding(.vertical, 3)
+                .padding(.leading, 3).padding(.trailing, 10).padding(.vertical, 3)
                 .background(Capsule().fill(Color.accentColor.opacity(0.14)))
                 .contentShape(Capsule())
             }
