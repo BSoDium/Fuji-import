@@ -2027,7 +2027,7 @@ struct NewHeader: View {
                     .font(.system(size: 12)).foregroundStyle(.secondary)
             }
             Spacer(minLength: 12)
-            Button("Mark All as Sorted") { model.markAllSorted() }
+            Button { model.markAllSorted() } label: { Label("Mark All as Sorted", systemImage: "checklist.checked") }
                 .controlSize(.small)
                 .help("You're done with these: they join the sorted photos, and only the next card's photos show as new")
         }
@@ -2081,7 +2081,7 @@ struct NewLine: View {
                 .background(Capsule().fill(Color.accentColor))
                 .fixedSize()
             Wave().stroke(Color.accentColor, style: StrokeStyle(lineWidth: 1.5, lineCap: .round)).frame(height: 6)
-            Button("Mark All as Sorted") { model.markAllSorted() }.controlSize(.small).fixedSize()
+            Button { model.markAllSorted() } label: { Label("Mark All as Sorted", systemImage: "checklist.checked") }.controlSize(.small).fixedSize()
         }
         .padding(.vertical, 6)
         .accessibilityElement(children: .contain)
