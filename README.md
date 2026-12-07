@@ -20,7 +20,7 @@ Other cloud apps that show up under Locations in the Finder (iCloud Drive, Googl
 
 ## Install
 
-1. **Download.** Go to the [latest release](https://github.com/BSoDium/fuji-import/releases/latest) and click **Fuji-Import-….zip** under *Assets*. Your Mac unzips it into a **Fuji Import** folder in Downloads (if it doesn't, double-click the zip).
+1. **Download.** Go to the [latest release](https://github.com/BSoDium/Fuji-import/releases/latest) and click **Fuji-Import-….zip** under *Assets*. Your Mac unzips it into a **Fuji Import** folder in Downloads (if it doesn't, double-click the zip).
 2. **Run the installer.** In that folder, double-click **Install Fuji Import**.
    - The first time, macOS says it can't check the file and won't open it. That's expected: see [Opening a downloaded app or installer](#opening-a-downloaded-app-or-installer) just below, then double-click it again.
    - If macOS asks to install the **Command Line Tools**, click **Install** and wait until it's done (it's free, from Apple, and can take 10 minutes or more). Then double-click **Install Fuji Import** again.
@@ -74,7 +74,7 @@ Fuji Cull is a separate app for going through the photos Fuji Import brought in.
 
 It never deletes a photo that hasn't finished uploading, so it can't undo a "safe to format".
 
-Fuji Cull is still a preview: it needs macOS 14 or later and a Mac with Apple silicon (M1 or later). To try it, download **Fuji-Cull-….zip** from the [latest release](https://github.com/BSoDium/fuji-import/releases/latest), drag **Fuji Cull** into Applications, and open it as described in [Opening a downloaded app](#opening-a-downloaded-app-or-installer). If a release has no Fuji Cull download, it isn't ready yet.
+Fuji Cull is still a preview: it needs macOS 14 or later and a Mac with Apple silicon (M1 or later). To try it, download **Fuji-Cull-….zip** from the [latest release](https://github.com/BSoDium/Fuji-import/releases/latest), drag **Fuji Cull** into Applications, and open it as described in [Opening a downloaded app](#opening-a-downloaded-app-or-installer). If a release has no Fuji Cull download, it isn't ready yet.
 
 Fuji Cull isn't set up by the Fuji Import installer. More about it, and its keyboard keys, in [cull/README.md](cull/README.md).
 
@@ -86,7 +86,7 @@ Double-click **Uninstall Fuji Import** in the downloaded folder. Your photos, an
 
 ## Questions and problems
 
-- **Something went wrong, or you have a question:** [open an issue](https://github.com/BSoDium/fuji-import/issues/new/choose). Say what you did, what you expected, and what you saw. Never post photos or files you don't want public.
+- **Something went wrong, or you have a question:** [open an issue](https://github.com/BSoDium/Fuji-import/issues/new/choose). Say what you did, what you expected, and what you saw. Never post photos or files you don't want public.
 - **What happens if the card is pulled out, the Mac crashes or the network drops?** See [what happens when things go wrong](docs/how-it-works.md#what-happens-when-things-go-wrong). In short: nothing is ever written to your card, nothing in your folder is overwritten, and a card is only called safe once every file on it was seen uploaded.
 - **How it works, settings, other cameras, installing from the source code:** [docs/how-it-works.md](docs/how-it-works.md).
 - **Want to help?** See [CONTRIBUTING.md](CONTRIBUTING.md).
