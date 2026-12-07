@@ -2127,11 +2127,15 @@ struct NewLine: View {
             Wave().stroke(Color.accentColor.opacity(0.65), style: StrokeStyle(lineWidth: 1, lineCap: .round)).frame(height: 3)
             // A soft tint of the line's blue, the same height as the pill: part of the divider, not a grey control on it.
             Button { model.markAllSorted() } label: {
-                Text("Mark All as Sorted")
-                    .font(.system(size: 12, weight: .medium)).foregroundStyle(Color.accentColor)
-                    .padding(.horizontal, 9).padding(.vertical, 3)
-                    .background(Capsule().fill(Color.accentColor.opacity(0.14)))
-                    .contentShape(Capsule())
+                HStack(spacing: 5) {
+                    Image(systemName: "checkmark.circle")
+                    Text("Mark All as Sorted")
+                }
+                .font(.system(size: 12, weight: .medium)).foregroundStyle(Color.accentColor)
+                // The icon nests in the capsule's end: its gap to the edge is about the gap above and below it.
+                .padding(.leading, 5).padding(.trailing, 10).padding(.vertical, 3)
+                .background(Capsule().fill(Color.accentColor.opacity(0.14)))
+                .contentShape(Capsule())
             }
             .buttonStyle(.plain).fixedSize()
             .help("You're done with these: they join the sorted photos, and only the next card's photos show as new")
