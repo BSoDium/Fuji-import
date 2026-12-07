@@ -2129,14 +2129,14 @@ struct NewLine: View {
             Button { model.markAllSorted() } label: {
                 HStack(spacing: 5) {
                     // A box of its own (not the text's metrics), measured on screen: the symbol draws its circle a
-                    // little inside its box, so a 17 pt box gives a 16 pt circle. In the capsule's fixed 22 pt height
-                    // and 3 pt in from its end, the circle is concentric with the capsule's round end, 3 pt from it
+                    // little inside its box, so a 15 pt box gives a 14 pt circle. In the capsule's fixed 22 pt height
+                    // and 4 pt in from its end, the circle is concentric with the capsule's round end, 4 pt from it
                     // on the left, top and bottom.
-                    Image(systemName: "checkmark.circle").resizable().scaledToFit().frame(width: 17, height: 17)
+                    Image(systemName: "checkmark.circle").resizable().scaledToFit().frame(width: 15, height: 15)
                     Text("Mark All as Sorted")
                 }
                 .font(.system(size: 12, weight: .medium)).foregroundStyle(Color.accentColor)
-                .padding(.leading, 3).padding(.trailing, 10).frame(height: 22)
+                .padding(.leading, 4).padding(.trailing, 10).frame(height: 22)
                 .background(Capsule().fill(Color.accentColor.opacity(0.14)))
                 .contentShape(Capsule())
             }
