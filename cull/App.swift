@@ -934,7 +934,6 @@ final class CullModel: ObservableObject {
     func toggleRAW() {
         guard let p = selected, p.raw != nil else { status = "No RAW for this photo."; return }
         showRAW.toggle()
-        if showRAW { status = "Showing \(p.raw!.lastPathComponent), developed by macOS. Tab goes back to the JPEG." }
     }
 
     func zoomToFocus() {
@@ -2590,6 +2589,8 @@ struct ZoomView: NSViewRepresentable {
 struct LoupePane: View {
     @EnvironmentObject var model: CullModel
     @State private var shown: LoupeImage?
+    /// The photo `shown` belongs to: the focus frame is drawn only on its own photo, never ahead of it.
+    @State private var shownID: String?
     @State private var loading = false
     /// Loading for long enough that a spinner is worth showing.
     @State private var slowLoad = false
@@ -2602,7 +2603,7 @@ struct LoupePane: View {
         if let p = model.selected {
             VStack(spacing: 0) {
                 ZoomView(image: shown, actualSize: model.actualSize, center: model.zoomCenter,
-                         recenter: model.recenter, focus: model.showFocus ? model.focusPoint : nil,
+                         recenter: model.recenter, focus: model.showFocus && shownID == p.id ? model.focusPoint : nil,
                          onClick: { pt in model.toggleZoom(at: pt) },
                          onCenterChange: { pt in model.zoomCenter = pt })
                 .overlay(alignment: .topLeading) {
@@ -2617,6 +2618,15 @@ struct LoupePane: View {
                     .scaleEffect(1.2, anchor: .topLeading).padding(14)
                 }
                 .overlay(alignment: .topTrailing) { modeLabel(p).padding(12) }
+                // A load that takes a moment (a RAW still on Nextcloud) shows it is working, in the middle of the photo.
+                .overlay {
+                    if slowLoad && (shownID != p.id || model.showRAW) {
+                        ProgressView().controlSize(.regular)
+                            .padding(14).glassChip(in: Circle())
+                            .transition(.opacity)
+                    }
+                }
+                .animation(.easeOut(duration: 0.15), value: slowLoad)
                 if let frames = model.burstFrames(of: p.id) {
                     BurstStrip(frames: frames, current: p.id)
                 }
@@ -2684,19 +2694,19 @@ struct LoupePane: View {
         if let j = p.jpeg {
             let size = FullImages.pixelSize(j) ?? .zero
             if !wantRAW, let quick = await Previews.shared.image(j, maxPixels: 2048), size != .zero {
-                shown = LoupeImage(image: quick, fullSize: size, isFull: false, isRAW: false)
+                shown = LoupeImage(image: quick, fullSize: size, isFull: false, isRAW: false); shownID = p.id
             }
             if !wantRAW, let full = await FullImages.shared.jpeg(j) {
                 guard !Task.isCancelled else { return }
-                shown = LoupeImage(image: full, fullSize: CGSize(width: full.width, height: full.height), isFull: true, isRAW: false)
+                shown = LoupeImage(image: full, fullSize: CGSize(width: full.width, height: full.height), isFull: true, isRAW: false); shownID = p.id
                 model.prefetchNeighbours()
                 return
             }
         }
         if let r = p.raw, wantRAW || p.jpeg == nil {
-            if !wantRAW { shown = nil; return }      // RAW only and not asked for: no download
+            if !wantRAW { shown = nil; shownID = nil; return }      // RAW only and not asked for: no download
             if let img = await FullImages.shared.raw(r), !Task.isCancelled {
-                shown = LoupeImage(image: img, fullSize: CGSize(width: img.width, height: img.height), isFull: true, isRAW: true)
+                shown = LoupeImage(image: img, fullSize: CGSize(width: img.width, height: img.height), isFull: true, isRAW: true); shownID = p.id
             } else if !Task.isCancelled {
                 model.status = "\(r.lastPathComponent) couldn't be developed by macOS."
             }
