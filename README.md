@@ -74,6 +74,47 @@ Fuji Cull is a separate app for going through the photos Fuji Import brought in.
 
 It never deletes a photo that hasn't finished uploading, so it can't undo a "safe to format".
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/cull-grid-dark.jpg">
+  <img src="docs/images/cull-grid-light.jpg" alt="Fuji Cull window: a grid of photos, some marked Keep JPEG only, Keep RAW only or Delete both, with filters for Unmarked, Picks, To Remove and To Edit along the top and a Move 482 to Trash button">
+</picture>
+
+*Going through a day's photos. Each tile shows whether its JPEG and RAW will be kept; bursts are folded into stacks (the small number on a tile), and the bar at the top right shows how many new photos you've sorted.*
+
+<table>
+<tr>
+<td width="50%">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/cull-full-screen-dark.jpg">
+  <img src="docs/images/cull-full-screen-light.jpg" alt="A single photo shown large, with its file name and RAW label below">
+</picture>
+
+*Space shows one photo large. Z zooms to 100% to check focus, Tab switches between the JPEG and the RAW.*
+
+</td>
+<td width="50%">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/cull-trash-dark.jpg">
+  <img src="docs/images/cull-trash-light.jpg" alt="The Move to Trash summary: how many photos lose both files, their RAW or their JPEG, with thumbnails and Cancel and Move to Trash buttons">
+</picture>
+
+*Nothing is deleted until you say so. Move to Trash first shows exactly what will go, and ⌘Z puts it back.*
+
+</td>
+</tr>
+</table>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/cull-welcome-dark.jpg">
+  <img src="docs/images/cull-welcome-light.jpg" alt="The welcome sheet explaining the keys: look through photos, decide on each one, set aside the ones to edit, clean up when done" width="720">
+</picture>
+
+*The first time you open it, Fuji Cull explains its handful of keys.*
+
+<sub>Screenshots of the demo library, with free sample photos from Pexels ([credits](docs/images/CREDITS.md)). Your own photos never leave your Mac or Nextcloud.</sub>
+
 Fuji Cull is still a preview: it needs macOS 14 or later and a Mac with Apple silicon (M1 or later). To try it, download **Fuji-Cull-….zip** from the [latest release](https://github.com/BSoDium/Fuji-import/releases/latest), drag **Fuji Cull** into Applications, and open it as described in [Opening a downloaded app](#opening-a-downloaded-app-or-installer). If a release has no Fuji Cull download, it isn't ready yet.
 
 Fuji Cull isn't set up by the Fuji Import installer. More about it, and its keyboard keys, in [cull/README.md](cull/README.md).
