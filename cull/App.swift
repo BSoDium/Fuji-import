@@ -2749,10 +2749,10 @@ struct BurstStrip: View {
 
     /// "Sharpest" with a sparkle: the frame with the most fine detail in the burst. Same white as the marks.
     private var sharpestNote: some View {
-        HStack(spacing: 3) {
-            Image(systemName: "sparkle").resizable().scaledToFit().fontWeight(.semibold).frame(width: 10, height: 10)
-                .offset(y: -1)   // measured: without it the sparkle sat 0.75 pt below the marks' symbols
-                .frame(width: 16, height: 16)
+        // A symbol next to a word is set like text: SF Symbols share the text's baseline and cap height, so
+        // aligning on the first baseline puts its optical centre on the word's. No hand-made nudge.
+        HStack(alignment: .firstTextBaseline, spacing: 3) {
+            Image(systemName: "sparkle").font(.system(size: 9, weight: .semibold)).frame(width: 11)
             Text("Sharpest").font(.system(size: 9, weight: .semibold)).fixedSize()
         }
         .foregroundStyle(.white)
@@ -2775,17 +2775,22 @@ struct BurstStrip: View {
         }()
         // The star and the trash say what they are; the two "keep one half" marks don't, so they carry a short word.
         let word: String? = m == .jpegOnly ? "Keep JPEG" : m == .rawOnly ? "Keep RAW" : nil
-        return HStack(spacing: 3) {
-            Image(systemName: icon)
-                .resizable().scaledToFit()
-                .fontWeight(.semibold)
-                .frame(width: 10, height: 10)
-                .offset(nudge)
-                .frame(width: 16, height: 16)
-            if let word { Text(word).font(.system(size: 9, weight: .semibold)).fixedSize() }
+        if let word {
+            return AnyView(HStack(alignment: .firstTextBaseline, spacing: 3) {
+                Image(systemName: icon).font(.system(size: 9, weight: .semibold)).frame(width: 11)
+                Text(word).font(.system(size: 9, weight: .semibold)).fixedSize()
+            }
+            .foregroundStyle(.white)
+            .shadow(color: .black.opacity(0.4), radius: 1.5))
         }
-        .foregroundStyle(.white)
-        .shadow(color: .black.opacity(0.4), radius: 1.5)
+        return AnyView(Image(systemName: icon)
+            .resizable().scaledToFit()
+            .fontWeight(.semibold)
+            .frame(width: 10, height: 10)
+            .offset(nudge)
+            .frame(width: 16, height: 16)
+            .foregroundStyle(.white)
+            .shadow(color: .black.opacity(0.4), radius: 1.5))
     }
 }
 
