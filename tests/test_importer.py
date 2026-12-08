@@ -1313,5 +1313,21 @@ class EarlyRemoval(Importer):
         self.assertNotIn("is safe to format", self.log())
 
 
+class OldAppHelper(unittest.TestCase):
+    """The new alert and choose-folder commands sent to an older Fuji Import.app, which runs the importer for any
+    command it doesn't know: that run must stop at once (exit 70), so the AppleScript fallback shows the alert or
+    the folder chooser instead of a second import run that could lose the alert or say everything is backed up."""
+
+    def test_run_started_by_a_helper_command_does_nothing(self):
+        import subprocess
+        t = Path(tempfile.mkdtemp(prefix="fuji-import-helper-"))
+        self.addCleanup(shutil.rmtree, t, ignore_errors=True)
+        env = dict(os.environ, FUJI_IMPORT_HOME=str(t / "home"), FUJI_IMPORT_VOLUMES=str(t / "vols"),
+                   FUJI_IMPORT_QUIET="1", FUJI_IMPORT_HELPER="1")
+        r = subprocess.run([sys.executable, str(REPO / "fuji_import.py"), "--manual"], env=env, timeout=30)
+        self.assertEqual(r.returncode, 70)
+        self.assertFalse((t / "home").exists())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

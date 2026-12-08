@@ -92,8 +92,23 @@ def notify(headline, detail="", kind="start", card=None):
         osascript("on run a", 'display notification (item 2 of a) with title "Fuji Import" subtitle (item 1 of a)'
                   + sound, "end run", args=[headline, detail])
     if problem:
-        osascript("on run a", "display alert (item 1 of a) message (item 2 of a) as warning", "end run",
-                  args=[headline.lstrip("⚠️ "), detail], wait=False)
+        alert(headline.lstrip("⚠️ "), detail)
+
+
+# Set for the app's alert and choose-folder commands. An older Fuji Import.app (this script updated, the app not, e.g.
+# an install.sh that stopped at the app's build) doesn't know them and runs this script instead: main() then exits 70
+# at once, so the AppleScript fallback shows the alert or the chooser, rather than a second run that could lose the
+# alert or tell "All your files have been backed up" after a problem.
+HELPER_ENV = dict(os.environ, FUJI_IMPORT_HELPER="1")
+
+
+def alert(title, detail):
+    """A warning alert that stays until it is closed: in Fuji Import's own name and icon when the app is there, else
+    (or if the app fails) from AppleScript, as before. Doesn't wait for it to be closed."""
+    fallback = ('osascript -e "on run a" -e "display alert (item 1 of a) message (item 2 of a) as warning" '
+                '-e "end run" "$1" "$2"')
+    subprocess.Popen(["/bin/sh", "-c", f'"$0" alert "$1" "$2" || {fallback}', str(NOTIFIER), title, detail],
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=HELPER_ENV)
 
 
 # ---------------------------------------------------------------- files
@@ -397,9 +412,19 @@ def check_backup():
 
 
 def choose_folder(cfg, why="Please choose where your photos should be saved."):
-    r = subprocess.run(["osascript", "-e", "on run a", "-e", "POSIX path of (choose folder with prompt (item 1 of a))",
-                        "-e", "end run", why], capture_output=True, text=True)
-    if r.returncode:
+    # The Open panel in Fuji Import's own name when the app is there (exit 1: cancelled); AppleScript's otherwise.
+    r = None
+    if NOTIFIER.exists():
+        try:
+            r = subprocess.run([str(NOTIFIER), "choose-folder", why], capture_output=True, text=True, env=HELPER_ENV)
+        except OSError:
+            r = None
+        if r and r.returncode not in (0, 1):
+            r = None
+    if r is None:
+        r = subprocess.run(["osascript", "-e", "on run a", "-e", "POSIX path of (choose folder with prompt (item 1 of a))",
+                            "-e", "end run", why], capture_output=True, text=True)
+    if r.returncode or not r.stdout.strip():
         return None
     path = Path(r.stdout.strip().rstrip("/"))
     cfg.update(destination=str(path), destination_inode=path.stat().st_ino)
@@ -1339,6 +1364,8 @@ def nextcloud_running():
 # ---------------------------------------------------------------- main
 
 def main():
+    if os.environ.get("FUJI_IMPORT_HELPER"):    # started by an old app given a command it doesn't know (HELPER_ENV)
+        sys.exit(70)
     for d in (HOME_DIR, STAGING):
         d.mkdir(parents=True, exist_ok=True)
     cfg = load_config()

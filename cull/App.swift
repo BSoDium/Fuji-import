@@ -2446,23 +2446,33 @@ struct TileMenu: View {
 
     var body: some View {
         let many = model.bulk && model.isSelected(id)
-        if many { Text("\(model.selectedPhotoIDs.count.formatted()) Photos Selected") }
-        Button("Pick", systemImage: "star", action: run { model.mark(.pick) })
-        Button("Delete JPEG and RAW", systemImage: "trash", action: run { model.mark(.reject) })
-        Button("Keep JPEG Only", systemImage: "photo", action: run { model.mark(.jpegOnly) })
-        Button("Keep RAW Only", systemImage: "camera.aperture", action: run { model.mark(.rawOnly) })
-        Button("Clear Mark", systemImage: "xmark.circle", action: run { model.mark(nil) })
+        // No symbols beside the commands: macOS 27's menus (and its HIG) keep icons for the few items a symbol
+        // makes clearer, and a column of them beside every mark only slowed reading. With several photos selected,
+        // the menu says so in a section heading, as the Finder's does, rather than in a disabled item.
+        if many {
+            Section("\(model.selectedPhotoIDs.count.formatted()) Photos Selected") { marks }
+        } else {
+            marks
+        }
         Divider()
-        Button("Add to or Remove from To Edit", systemImage: "pencil", action: run { model.toggleEdit() })
+        Button("Add to or Remove from To Edit", action: run { model.toggleEdit() })
         Divider()
-        Button("Mark as Sorted", systemImage: "checkmark.circle", action: run { model.markSelection(sorted: true) })
-        Button("Mark as New", systemImage: "sparkles", action: run { model.markSelection(sorted: false) })
+        Button("Mark as Sorted", action: run { model.markSelection(sorted: true) })
+        Button("Mark as New", action: run { model.markSelection(sorted: false) })
         Divider()
-        Button("Show in Finder", systemImage: "folder", action: run { model.showInFinder() })
+        Button("Show in Finder", action: run { model.showInFinder() })
         if many {
             Divider()
-            Button("Deselect All", systemImage: "rectangle.dashed") { model.deselectAll() }
+            Button("Deselect All") { model.deselectAll() }
         }
+    }
+
+    @ViewBuilder private var marks: some View {
+        Button("Pick", action: run { model.mark(.pick) })
+        Button("Delete JPEG and RAW", action: run { model.mark(.reject) })
+        Button("Keep JPEG Only", action: run { model.mark(.jpegOnly) })
+        Button("Keep RAW Only", action: run { model.mark(.rawOnly) })
+        Button("Clear Mark", action: run { model.mark(nil) })
     }
 }
 
@@ -2473,8 +2483,8 @@ struct DayHeader: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(title).font(.system(size: 15, weight: .semibold)).foregroundStyle(.primary)
-            Text("\(count.formatted()) photo\(count == 1 ? "" : "s")").font(.system(size: 12)).foregroundStyle(.secondary)
+            Text(title).font(.title3.weight(.semibold)).foregroundStyle(.primary)
+            Text("\(count.formatted()) photo\(count == 1 ? "" : "s")").font(.callout).foregroundStyle(.secondary)
                 .monospacedDigit()
         }
         .padding(.top, 8).padding(.bottom, 0).padding(.horizontal, 2)
@@ -2511,7 +2521,7 @@ struct SortProgress: View {
                     VStack(alignment: .leading, spacing: 3) {
                         ProgressView(value: Double(p.done), total: Double(p.total))
                             .progressViewStyle(.linear).controlSize(.small)
-                        text.font(.system(size: 11)).lineLimit(1)
+                        text.font(.subheadline).lineLimit(1)
                     }
                     .frame(width: width)
                 } else {
@@ -2538,7 +2548,7 @@ struct ToolbarProgress: View {
         if model.filter == .toEdit {
             let e = model.editProgress
             Text("\(e.done.formatted()) of \(e.total.formatted()) edited").monospacedDigit()
-                .font(.system(size: 11)).foregroundStyle(.secondary).padding(.horizontal, 4)
+                .font(.subheadline).foregroundStyle(.secondary).padding(.horizontal, 4)
                 .help("A photo counts as edited once an Affinity, TIFF or PSD file with its name sits next to it")
         } else {
             SortProgress(width: 130, stacked: true).fixedSize().padding(.horizontal, 4)
@@ -2565,7 +2575,7 @@ struct NewHeader: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text("New").font(.system(size: 20, weight: .bold))
                 Text("\(count.formatted()) photo\(count == 1 ? "" : "s") imported since you last sorted")
-                    .font(.system(size: 12)).foregroundStyle(.secondary)
+                    .font(.callout).foregroundStyle(.secondary)
             }
             Spacer(minLength: 12)
             Button { model.markAllSorted() } label: { Text("Mark All as Sorted") }
@@ -2590,13 +2600,14 @@ struct SortedHeader: View {
             Button { withAnimation(Motion.stack) { model.showSorted.toggle() } } label: {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
+                        .font(.callout.weight(.semibold)).foregroundStyle(.secondary)
                         .rotationEffect(.degrees(folded ? 0 : 90))
-                    Text("Sorted Earlier").font(.system(size: 15, weight: .semibold))
-                    Text("\(count.formatted()) photo\(count == 1 ? "" : "s")").font(.system(size: 12)).foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                    Text("Sorted Earlier").font(.title3.weight(.semibold))
+                    Text("\(count.formatted()) photo\(count == 1 ? "" : "s")").font(.callout).foregroundStyle(.secondary)
                         .monospacedDigit()
                     Spacer()
-                    Text(folded ? "Show" : "Hide").font(.system(size: 12)).foregroundStyle(.tint)
+                    Text(folded ? "Show" : "Hide").font(.callout).foregroundStyle(.tint)
                 }
                 .contentShape(Rectangle())
             }
@@ -3425,19 +3436,24 @@ struct InfoPanel: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 if let p = model.selected {
-                    Text(p.stem).font(.system(size: 15, weight: .semibold, design: .monospaced))
+                    Text(p.stem).font(.title3.weight(.semibold).monospaced())
+                        .textSelection(.enabled)
+                        .accessibilityAddTraits(.isHeader)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     ForEach(sections) { s in
                         VStack(alignment: .leading, spacing: 7) {
-                            Text(s.title.uppercased())
-                                .font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+                            // Headings in sentence case and the label colour, as the inspectors of macOS 26 and 27
+                            // head their groups; small capitals in grey were the look of older releases.
+                            Text(s.title)
+                                .font(.subheadline.weight(.semibold))
+                                .accessibilityAddTraits(.isHeader)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             ForEach(s.rows) { r in
                                 if s.title == "Files" {
                                     // A file name is too long to share a line with its state: one under the other.
                                     VStack(alignment: .leading, spacing: 1) {
-                                        Text(r.label).font(.system(size: 11.5, design: .monospaced))
-                                        Text(r.value).font(.system(size: 11)).foregroundStyle(.secondary)
+                                        Text(r.label).font(.subheadline.monospaced())
+                                        Text(r.value).font(.subheadline).foregroundStyle(.secondary)
                                     }
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                 } else {
@@ -3448,7 +3464,7 @@ struct InfoPanel: View {
                                         Text(r.value).multilineTextAlignment(.trailing).textSelection(.enabled)
                                             .fixedSize(horizontal: false, vertical: true).layoutPriority(1)
                                     }
-                                    .font(.system(size: 11.5))
+                                    .font(.subheadline)
                                 }
                             }
                         }
@@ -3456,7 +3472,9 @@ struct InfoPanel: View {
                         if s.id != sections.last?.id { Divider().opacity(0.5) }
                     }
                 } else {
-                    Text("No photo selected").foregroundStyle(.secondary)
+                    ContentUnavailableView("No Photo Selected", systemImage: "photo",
+                                           description: Text("Select a photo to see how it was taken and where its files are."))
+                        .padding(.top, 40)
                 }
             }
             .padding(16)
@@ -3541,7 +3559,7 @@ struct SyncTitleItem: CustomizableToolbarContent {
         if let folder {
             VStack(alignment: .leading, spacing: 1) {
                 Text(folder.lastPathComponent)
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.title3.weight(.semibold))
                     .lineLimit(1).truncationMode(.middle)
                 if let symbol = summary.symbol {
                     HStack(spacing: 4) {
@@ -3559,7 +3577,7 @@ struct SyncTitleItem: CustomizableToolbarContent {
                         }
                         Text(summary.short).foregroundStyle(.secondary).monospacedDigit()
                     }
-                    .font(.system(size: 11))
+                    .font(.subheadline)
                     .lineLimit(1)
                 }
             }
@@ -3611,6 +3629,57 @@ struct Wedge: Shape {
     }
 }
 
+/// One set of measures for every sheet, so the Trash flow, the permission help and the welcome line up when one
+/// replaces another: the 20 pt margin of macOS's own alerts and sheets, the symbol column, and one text inset.
+enum SheetMetrics {
+    static let padding: CGFloat = 20
+    static let width: CGFloat = 460
+    static let spacing: CGFloat = 16
+    static let symbolWidth: CGFloat = 36
+    static let gutter: CGFloat = 12
+    /// Where the title's text starts, for what sits under it (a progress bar).
+    static let textInset: CGFloat = symbolWidth + gutter
+    /// A well inside the sheet: the sheet's corner less its margin would be too tight a radius at this size, so a
+    /// fixed 10 pt, as Apple's sheets round their inset lists.
+    static let wellRadius: CGFloat = 10
+}
+
+/// A sheet's heading as macOS lays out an alert's: a symbol on the leading side, the question or what is happening
+/// in the title style, and one line of detail under it. Text styles, not point sizes, so it follows the system's.
+struct SheetHeader: View {
+    let symbol: String
+    var multicolor = false
+    let title: Text
+    let detail: Text
+
+    var body: some View {
+        HStack(alignment: .top, spacing: SheetMetrics.gutter) {
+            Image(systemName: symbol)
+                .font(.largeTitle.weight(.regular))
+                .symbolRenderingMode(multicolor ? .multicolor : .monochrome)
+                .foregroundStyle(multicolor ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+                .frame(width: SheetMetrics.symbolWidth)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                title.font(.title3.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+                detail.font(.callout).foregroundStyle(.secondary)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+extension View {
+    /// An inset well (a list of thumbnails, a command to copy): the system's own quiet fill and separator line, which
+    /// follow light and dark and grow stronger with Increase Contrast, rather than fixed shades of grey.
+    func wellBackground(cornerRadius: CGFloat) -> some View {
+        background(Color(nsColor: .quaternarySystemFill), in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.5))
+    }
+}
+
 /// The Trash flow's one sheet: checking, then the confirmation, then the move's progress, or what to do about a
 /// refusal. Checking and moving can't be dismissed (they end by themselves; moving has Stop).
 struct TrashFlowSheet: View {
@@ -3652,17 +3721,8 @@ struct TrashProgress: View {
     var stopping = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .top, spacing: 12) {
-                Image(systemName: "trash")
-                    .font(.system(size: 26, weight: .regular))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 36)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(title).font(.system(size: 15, weight: .semibold))
-                    Text(detail).font(.system(size: 12)).foregroundStyle(.secondary).monospacedDigit()
-                }
-            }
+        VStack(alignment: .leading, spacing: SheetMetrics.spacing) {
+            SheetHeader(symbol: "trash", title: Text(title), detail: Text(detail).monospacedDigit())
             Group {
                 if let fraction {
                     ProgressView(value: fraction).animation(.linear(duration: 0.1), value: fraction)
@@ -3670,7 +3730,7 @@ struct TrashProgress: View {
                     ProgressView().progressViewStyle(.linear)
                 }
             }
-            .padding(.leading, 48)
+            .padding(.leading, SheetMetrics.textInset)
             HStack {
                 Spacer()
                 if let stop {
@@ -3683,8 +3743,8 @@ struct TrashProgress: View {
             .controlSize(.large)
             .frame(minHeight: 28)
         }
-        .padding(20)
-        .frame(width: 460)
+        .padding(SheetMetrics.padding)
+        .frame(width: SheetMetrics.width)
         .accessibilityElement(children: .contain)
     }
 }
@@ -3718,20 +3778,11 @@ struct TrashSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .top, spacing: 12) {
-                Image(systemName: "trash")
-                    .font(.system(size: 26, weight: .regular))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 36)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Move \(plan.fileCount) file\(plan.fileCount == 1 ? "" : "s") to the Trash?")
-                        .font(.system(size: 15, weight: .semibold))
-                    Text("From \(plan.items.count) photo\(plan.items.count == 1 ? "" : "s") · "
-                         + ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))
-                        .font(.system(size: 12)).foregroundStyle(.secondary).monospacedDigit()
-                }
-            }
+        VStack(alignment: .leading, spacing: SheetMetrics.spacing) {
+            SheetHeader(symbol: "trash",
+                        title: Text("Move \(plan.fileCount) file\(plan.fileCount == 1 ? "" : "s") to the Trash?"),
+                        detail: Text("From \(plan.items.count) photo\(plan.items.count == 1 ? "" : "s") · "
+                                     + ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)).monospacedDigit())
 
             VStack(alignment: .leading, spacing: 6) {
                 row(plan.items.filter { $0.mark == .reject && $0.files.count > 1 }.count, "photo", "JPEG and RAW", symbol: "trash", tint: .red)
@@ -3749,8 +3800,7 @@ struct TrashSheet: View {
                 .padding(8)
             }
             .frame(height: plan.items.count > 4 ? 226 : 120)   // one or two full rows of 120 pt thumbnails with names
-            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.08)))
+            .wellBackground(cornerRadius: SheetMetrics.wellRadius)
 
             VStack(alignment: .leading, spacing: 6) {
                 if model.needsFolderGrant, let f = model.folder {
@@ -3776,7 +3826,7 @@ struct TrashSheet: View {
                       systemImage: "arrow.uturn.backward")
                     .foregroundStyle(.secondary)
             }
-            .font(.system(size: 11))
+            .font(.subheadline)
             .fixedSize(horizontal: false, vertical: true)
 
             HStack {
@@ -3799,8 +3849,8 @@ struct TrashSheet: View {
             }
             .controlSize(.large)
         }
-        .padding(20)
-        .frame(width: 460)
+        .padding(SheetMetrics.padding)
+        .frame(width: SheetMetrics.width)
     }
 
     @ViewBuilder private func row(_ n: Int, _ noun: String, _ what: String, symbol: String, tint: Color) -> some View {
@@ -3810,7 +3860,7 @@ struct TrashSheet: View {
             } icon: {
                 Image(systemName: symbol).foregroundStyle(tint).frame(width: 18)
             }
-            .font(.system(size: 12))
+            .font(.callout)
         }
     }
 
@@ -3828,7 +3878,7 @@ struct TrashSheet: View {
                 if let p { HalvesBadges(photo: p, mark: item.mark).environment(\.colorScheme, .dark).padding(3) }
             }
             Text(p?.stem ?? item.photoID)
-                .font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
+                .font(.caption.monospaced()).foregroundStyle(.secondary)
                 .lineLimit(1).truncationMode(.middle)
         }
         .help(item.files.map(\.lastPathComponent).sorted().joined(separator: ", "))
@@ -3913,20 +3963,10 @@ struct TrashPermissionSheet: View {
     private var resetCommand: String { "tccutil reset All \(bundleID)" }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .top, spacing: 12) {
-                Image(systemName: "lock.trianglebadge.exclamationmark")
-                    .font(.system(size: 26, weight: .regular))
-                    .symbolRenderingMode(.multicolor)
-                    .frame(width: 36)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("macOS didn’t let Fuji Cull move files to the Trash")
-                        .font(.system(size: 15, weight: .semibold))
-                    Text("Nothing else was tried. Your photos are where they were, and every mark is kept.")
-                        .font(.system(size: 12)).foregroundStyle(.secondary)
-                }
-            }
-            .fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: SheetMetrics.spacing) {
+            SheetHeader(symbol: "lock.trianglebadge.exclamationmark", multicolor: true,
+                        title: Text("macOS didn’t let Fuji Cull move files to the Trash"),
+                        detail: Text("Nothing else was tried. Your photos are where they were, and every mark is kept."))
 
             VStack(alignment: .leading, spacing: 10) {
                 step(1, "Open Privacy & Security, then Files & Folders, and turn on Fuji Cull’s access to Nextcloud.")
@@ -3935,12 +3975,11 @@ struct TrashPermissionSheet: View {
                      : "If Fuji Cull isn’t listed, or its access is already on, clear its old approval: copy the command below, paste it in Terminal and press Return.")
                 HStack(spacing: 8) {
                     Text(resetCommand)
-                        .font(.system(size: 11, design: .monospaced))
+                        .font(.subheadline.monospaced())
                         .textSelection(.enabled)
                         .padding(.horizontal, 8).padding(.vertical, 5)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
-                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.08)))
+                        .wellBackground(cornerRadius: 6)
                     Button(copied ? "Copied" : "Copy") {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(resetCommand, forType: .string)
@@ -3950,11 +3989,11 @@ struct TrashPermissionSheet: View {
                 .padding(.leading, 26)
                 step(3, "Quit and reopen Fuji Cull, allow access to Nextcloud when macOS asks, then press ⌘⌫ again.")
             }
-            .font(.system(size: 12))
+            .font(.callout)
             .fixedSize(horizontal: false, vertical: true)
 
             Text("\(denial.file): \(denial.message) (\(denial.detail))")
-                .font(.system(size: 10.5)).foregroundStyle(.tertiary)
+                .font(.caption).foregroundStyle(.secondary)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
 
@@ -3979,18 +4018,21 @@ struct TrashPermissionSheet: View {
             }
             .controlSize(.large)
         }
-        .padding(20)
-        .frame(width: 460)
+        .padding(SheetMetrics.padding)
+        .frame(width: SheetMetrics.width)
     }
 
     private func step(_ n: Int, _ text: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text("\(n)")
-                .font(.system(size: 11, weight: .semibold, design: .rounded)).monospacedDigit()
+                .font(.subheadline.weight(.semibold)).fontDesign(.rounded).monospacedDigit()
                 .frame(width: 18, height: 18)
-                .background(Color.primary.opacity(0.08), in: Circle())
+                .background(Color(nsColor: .quaternarySystemFill), in: Circle())
+                .accessibilityHidden(true)
             Text(text)
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Step \(n): \(text)")
     }
 }
 
@@ -4022,10 +4064,10 @@ struct WelcomeSheet: View {
     }
     private let steps: [Step] = [
         .init(symbol: "photo.on.rectangle", title: "Look through your photos",
-              text: "Move with the arrow keys. Press Space to look at one photo closely, and Space or Esc to come back.",
-              keys: ["← →", "Space"]),
+              text: "Move with the arrow keys, and press Space to look closer (Space or Esc comes back). Shots taken in a burst fold into one stack: S opens it.",
+              keys: ["← →", "Space", "S"]),
         .init(symbol: "star", title: "Decide on each photo",
-              text: "P picks a keeper. X deletes it (both its JPEG and RAW). J keeps only the JPEG and R keeps only the RAW, for a pair. U clears your decision. Marking moves you on to the next photo. To decide on many at once, select them (⌘-click, Shift-click, drag or ⌘A) and press the key once.",
+              text: "P picks a keeper, X deletes both its JPEG and RAW, J keeps only the JPEG and R only the RAW. U clears it. Select several (⌘-click, Shift-click, drag or ⌘A) to mark them at once.",
               keys: ["P", "X", "J", "R", "U"]),
         .init(symbol: "pencil", title: "Set aside the ones to edit",
               text: "E adds a photo to To Edit, so you can find it again later. A opens it in Affinity. Keeping only the RAW puts it in To Edit for you.",
@@ -4036,59 +4078,99 @@ struct WelcomeSheet: View {
     ]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Welcome to Fuji Cull").font(.system(size: 22, weight: .semibold))
-                Text("Go through a card's photos quickly, keep the good ones, and move the rest to the Trash.")
-                    .foregroundStyle(.secondary)
-            }
-            VStack(alignment: .leading, spacing: 14) {
+        // As Apple's own welcome sheets (TV, Music, Freeform) are laid out: everything on one leading edge, the app's
+        // icon, a large title and a short introduction, then the steps, and the one way on centred at the bottom.
+        VStack(alignment: .leading, spacing: 0) {
+            Image(nsImage: NSApp.applicationIconImage)
+                .resizable().interpolation(.high)
+                .frame(width: 88, height: 88)
+                .padding(.leading, -6)          // the icon's artwork sits inside a transparent margin: line it up
+                .accessibilityHidden(true)
+            Text("Welcome to Fuji Cull")
+                .font(.largeTitle.weight(.bold))
+                .padding(.top, 12)
+                .accessibilityAddTraits(.isHeader)
+            Text("Go through a card’s photos quickly, keep the good ones, and move the rest to the Trash.")
+                .font(.body)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 6)
+
+            VStack(alignment: .leading, spacing: 24) {
                 ForEach(steps) { step in
-                    HStack(alignment: .top, spacing: 12) {
-                        Image(systemName: step.symbol).font(.system(size: 18, weight: .regular))
-                            .foregroundStyle(.tint).frame(width: 26)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(step.title).font(.system(size: 13, weight: .semibold))
-                            Text(step.text).font(.system(size: 12)).foregroundStyle(.secondary)
+                    HStack(alignment: .top, spacing: 14) {
+                        Image(systemName: step.symbol)
+                            .font(.title2.weight(.regular))
+                            .symbolRenderingMode(.hierarchical)
+                            .foregroundStyle(.tint)
+                            .frame(width: 28, alignment: .leading)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(step.title).font(.headline)
+                            Text(step.text).font(.callout).foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                             HStack(spacing: 6) {
-                                ForEach(step.keys, id: \.self) { k in
-                                    Text(k).font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                                        .padding(.horizontal, 5).padding(.vertical, 1.5)
-                                        .background(Color.primary.opacity(0.1), in: RoundedRectangle(cornerRadius: 4))
-                                }
+                                ForEach(step.keys, id: \.self) { k in KeyCap(key: k, title: nil, small: false) }
                             }
-                            .padding(.top, 2)
+                            .padding(.top, 4)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("Keys: " + step.keys.map(KeyCap.spoken).joined(separator: ", "))
                         }
                     }
+                    .accessibilityElement(children: .combine)
                 }
             }
-            Text("The bar above the photos filters them, and groups of shots taken in a burst fold into one stack: press S to open it.")
-                .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            HStack {
-                Button("All Shortcuts") { dismiss(); model.showKeys = true }
-                Spacer()
-                Button("Get Started") { dismiss() }.keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
+            .padding(.top, 36)          // room between the introduction and the steps
+
+            Text("You can open this again from the Help menu.")
+                .font(.callout).foregroundStyle(.secondary)
+                .padding(.top, 28)
+
+            // One row on the trailing side, as Apple's own sheets end: the secondary link, then the solid primary
+            // button (Return).
+            HStack(alignment: .center, spacing: 20) {
+                Spacer(minLength: 0)
+                Button("Show All Keyboard Shortcuts") { dismiss(); model.showKeys = true }
+                    .buttonStyle(.link)
+                    .font(.callout)
+                Button { dismiss() } label: { Text("Get Started").frame(minWidth: 140) }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.extraLarge)
+                    .keyboardShortcut(.defaultAction)
             }
-            Text("You can open this again from Help.").font(.caption).foregroundStyle(.tertiary)
+            .padding(.top, 32)
         }
-        .padding(24)
-        .frame(width: 480)
+        .padding(.horizontal, 48).padding(.top, 32).padding(.bottom, 32)
+        .frame(width: 560, alignment: .leading)
     }
 }
 
 /// A key as a small keycap and what it does.
+/// VoiceOver reads the key's name ("Command Delete"), not its symbols, which it would skip or spell out.
 struct KeyCap: View {
     let key: String
-    let title: String
+    let title: String?
     var small = true
     var body: some View {
         HStack(spacing: 4) {
-            Text(key).font(.system(size: small ? 10 : 11, weight: .semibold, design: .rounded))
-                .padding(.horizontal, 4).padding(.vertical, 1)
-                .background(Color.primary.opacity(0.1), in: RoundedRectangle(cornerRadius: 3))
-            Text(title).font(.system(size: small ? 10.5 : 12))
+            Text(key).font((small ? Font.caption : Font.subheadline).weight(.semibold)).fontDesign(.rounded)
+                .padding(.horizontal, small ? 4 : 5).padding(.vertical, small ? 1 : 1.5)
+                .background(Color(nsColor: .quaternarySystemFill), in: RoundedRectangle(cornerRadius: small ? 3 : 4, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: small ? 3 : 4, style: .continuous)
+                    .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.5))
+            if let title { Text(title).font(small ? .caption : .callout) }
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title.map { "\(Self.spoken(key)): \($0)" } ?? Self.spoken(key))
+    }
+
+    /// A key's name as said aloud.
+    static func spoken(_ key: String) -> String {
+        let names: [(String, String)] = [("⌘", "Command "), ("⇧", "Shift "), ("⌥", "Option "), ("⌃", "Control "),
+                                         ("⌫", "Delete"), ("←", "Left "), ("→", "Right "), ("↑", "Up "), ("↓", "Down "),
+                                         ("–", " to ")]
+        var s = key
+        for (symbol, name) in names { s = s.replacingOccurrences(of: symbol, with: name) }
+        return s.split(separator: " ").joined(separator: " ")
     }
 }
 
@@ -4123,7 +4205,8 @@ struct ShortcutsPopover: View {
         VStack(alignment: .leading, spacing: 14) {
             ForEach(KeyList.groups, id: \.title) { g in
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(g.title).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+                    Text(g.title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                        .accessibilityAddTraits(.isHeader)
                     ForEach(g.keys, id: \.0) { k, v in KeyCap(key: k, title: v, small: false) }
                 }
             }
@@ -4153,7 +4236,7 @@ struct FilterBar: View {
             Spacer(minLength: 12)
             viewMenu
         }
-        .font(.system(size: 12))
+        .font(.callout)
         .lineLimit(1)
         .padding(.horizontal, 10).padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -4234,7 +4317,7 @@ struct FilterCounts: View {
                 .foregroundStyle(model.filter == f ? Color.primary : Color.secondary)
             return i == 0 ? part : text + Text("  ·  ").foregroundStyle(Color(nsColor: .tertiaryLabelColor)) + part
         }
-        .font(.system(size: 11).monospacedDigit())
+        .font(.subheadline.monospacedDigit())
         .lineLimit(1)
         .accessibilityLabel(Filter.allCases.map { f in f.phrase(model.count(f)) }.joined(separator: ", "))
     }
@@ -4363,11 +4446,21 @@ struct ContentView: View {
                 .frame(width: 300)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if model.folder == nil {
-                VStack(spacing: 12) {
-                    Text("Choose the folder your photos are imported to.").foregroundStyle(.secondary)
-                    Button("Choose Folder…") { model.chooseFolder() }.keyboardShortcut(.defaultAction)
-                    Button("Try the Demo Library") { model.openDemo() }.buttonStyle(.link)
-                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                // The system's empty state, as Photos or Mail show one: a symbol, a title, a line of help and the
+                // actions, centred, rather than a bare sentence and buttons.
+                ContentUnavailableView {
+                    Label("No Photo Folder", systemImage: "photo.on.rectangle.angled")
+                } description: {
+                    Text("Choose the folder Fuji Import puts your photos in, or any folder of JPEG and RAW files.")
+                } actions: {
+                    Button("Choose Folder…") { model.chooseFolder() }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                        .keyboardShortcut(.defaultAction)
+                    Button("Try the Demo Library") { model.openDemo() }
+                        .buttonStyle(.link)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if model.loupe {
                 LoupePane()
             } else if model.visible.isEmpty {
@@ -4407,7 +4500,7 @@ struct ContentView: View {
         .toolbar(id: "cull.2") {
             // Folder button first, then the title, as the Finder puts its navigation buttons before the title.
             ToolbarItem(id: "folder", placement: .navigation) {
-                Button { model.chooseFolder() } label: { Label("Folder", systemImage: "folder") }
+                Button { model.chooseFolder() } label: { Label("Open Folder", systemImage: "folder") }
                     .help("Choose the folder to cull (⌘O)")
             }
             SyncTitleItem(folder: model.folder, summary: model.syncSummary)
@@ -4486,18 +4579,18 @@ struct ContentView: View {
                 // Several photos selected: how many, as the Finder's "3 of 24 selected", in the accent colour so it reads
                 // as a mode (marks now go on all of them).
                 Label(sel, systemImage: "checkmark.circle.fill")
-                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                    .font(.subheadline.weight(.medium).monospacedDigit())
                     .foregroundStyle(.tint)
                     .fixedSize()
                     .help("Marks, E and the context menu act on every selected photo. Esc selects one photo again.")
             } else if countStyle == .bar, counts, let line = shownLine {
                 // The counts are in the bar; the footer says what the grid holds, as the Finder's "24 items".
-                Text(line).font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary).fixedSize()
+                Text(line).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary).fixedSize()
             }
-            Text(model.status).lineLimit(1).truncationMode(.tail).font(.system(size: 11))
+            Text(model.status).lineLimit(1).truncationMode(.tail).font(.subheadline)
                 .foregroundStyle(Color.primary.opacity(0.8))
                 .frame(minWidth: 0, idealWidth: keys == nil ? 0 : 60, maxWidth: .infinity, alignment: .leading)
-            if let keys {
+            if let keys, model.folder != nil {     // no photos yet: no keys to explain
                 KeyHelp(loupe: model.loupe, compact: keys == .compact).fixedSize()
             }
         }
@@ -4605,7 +4698,12 @@ struct FujiCullApp: App {
                 .environmentObject(model)
                 .frame(minHeight: 520)
         }
+        .defaultSize(width: 1280, height: 820)
         .commands {
+            // Fuji Cull ▸ About: what the app is, its licence, and that it has nothing to do with Fujifilm itself.
+            CommandGroup(replacing: .appInfo) {
+                Button("About Fuji Cull") { AboutPanel.show() }
+            }
             CommandGroup(replacing: .undoRedo) {
                 Button("Undo") { model.undo() }.keyboardShortcut("z").disabled(!model.canUndo)
             }
@@ -4652,7 +4750,7 @@ struct FujiCullApp: App {
                 Divider()
                 Button("Add to or Remove from To Edit") { model.toggleEdit() }
                 Button("Open in Affinity") { model.openInAffinity() }
-                Button("Show Details") { model.showInfo.toggle() }.keyboardShortcut("i")
+                Button(model.showInfo ? "Hide Details" : "Show Details") { model.showInfo.toggle() }.keyboardShortcut("i")
                 Button("Show in Finder") { model.showInFinder() }.keyboardShortcut("r", modifiers: [.command, .shift])
                 Divider()
                 Button("Mark All as Sorted") { model.markAllSorted() }.disabled(model.folder == nil)
@@ -4662,7 +4760,10 @@ struct FujiCullApp: App {
             }
         }
         .commands {
-            CommandGroup(after: .help) {
+            // Replaces the stock "Fuji Cull Help" item, which only says help isn't available: it opens the guide.
+            CommandGroup(replacing: .help) {
+                Button("Fuji Cull Help") { NSWorkspace.shared.open(AboutPanel.guide) }
+                Divider()
                 Button("Welcome to Fuji Cull") { model.showWelcome = true }
                 Button("Keyboard Shortcuts") { model.showKeys.toggle() }.keyboardShortcut("/", modifiers: .command)
                 Divider()
@@ -4695,11 +4796,42 @@ struct FujiCullApp: App {
     }
 }
 
-/// Fuji Cull ▸ Settings (⌘,): how bursts are grouped.
+/// The standard About panel, with a line on what the app is and where its guide and licence are.
+@MainActor
+enum AboutPanel {
+    static let guide = URL(string: "https://github.com/BSoDium/Fuji-import/blob/main/cull/README.md")!
+
+    static func show() {
+        let body = NSMutableAttributedString(
+            string: "Go through a card’s RAW and JPEG photos, keep the good ones, and move the rest to the Trash.\n\n",
+            attributes: [.font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize), .foregroundColor: NSColor.labelColor])
+        body.append(NSAttributedString(string: "Fuji Cull Guide", attributes: [
+            .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize), .link: guide]))
+        body.append(NSAttributedString(
+            string: "\n\nOpen source under the MIT License. Not made by or affiliated with Fujifilm.",
+            attributes: [.font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize), .foregroundColor: NSColor.secondaryLabelColor]))
+        let centred = NSMutableParagraphStyle()
+        centred.alignment = .center
+        body.addAttribute(.paragraphStyle, value: centred, range: NSRange(location: 0, length: body.length))
+        NSApp.orderFrontStandardAboutPanel(options: [.credits: body])
+        NSApp.activate()
+    }
+}
+
+/// Fuji Cull ▸ Settings (⌘,): how the grid is laid out (the View menu's choices, found here too, as Apple's apps
+/// keep them in both) and how bursts are grouped.
 struct SettingsView: View {
     @EnvironmentObject var model: CullModel
     var body: some View {
         Form {
+            Section("Grid") {
+                Toggle("Group by day", isOn: $model.groupByDay)
+                Picker("New photos", selection: $model.newStyle) {
+                    ForEach(NewStyle.allCases) { s in Text(s.title).tag(s) }
+                }
+                Toggle("Show photos sorted earlier", isOn: $model.showSorted)
+                    .disabled(model.newStyle != .sections)
+            }
             Section {
                 Toggle("Stack bursts", isOn: $model.stackBursts)
                 Picker("Longest pause in a burst", selection: $model.burstGap) {
@@ -4708,6 +4840,8 @@ struct SettingsView: View {
                     }
                 }
                 .disabled(!model.stackBursts)
+            } header: {
+                Text("Bursts")
             } footer: {
                 Text("Photos form one burst as long as each follows the one before within this time, however long the "
                      + "burst lasts. Camera file times are in 2-second steps, so keep it at 3 seconds or more. "
@@ -4851,6 +4985,8 @@ enum SelfSnapshot {
         let env = ProcessInfo.processInfo.environment
         let delay = Double(env["FUJI_CULL_SNAPSHOT_DELAY"] ?? "") ?? 4
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            // In front, as a window being used is: the key window's controls (the default button) draw in colour.
+            NSApp.activate()
             guard let window = NSApp.windows.first(where: { $0.isVisible && $0.toolbar != nil })
                 ?? NSApp.windows.first(where: \.isVisible) else {
                 try? "no window\n".write(toFile: base + ".txt", atomically: true, encoding: .utf8)
@@ -4858,6 +4994,7 @@ enum SelfSnapshot {
             }
             // FUJI_CULL_SNAPSHOT_WIDTH=900 sizes the window first; FUJI_CULL_SNAPSHOT_INFO=1 opens the details panel.
             // Always sized (1360 x 900 unless asked): a run would otherwise get the size the last one left behind.
+            window.makeKeyAndOrderFront(nil)     // before sizing: ordering front would fit the window to a small screen
             var f = window.frame
             f.size.width = Double(env["FUJI_CULL_SNAPSHOT_WIDTH"] ?? "") ?? 1360
             let h = Double(env["FUJI_CULL_SNAPSHOT_HEIGHT"] ?? "") ?? 900
@@ -4882,7 +5019,8 @@ enum SelfSnapshot {
             }
             if env["FUJI_CULL_SNAPSHOT_LOUPE"] == "burst" { CullModel.current?.snapshotLoupeBurst() }
             if let b = env["FUJI_CULL_SNAPSHOT_BULK"] { CullModel.current?.snapshotBulk(b) }
-            var report = "window: \(Int(window.frame.width))x\(Int(window.frame.height)) title: \(window.title) subtitle: \(window.subtitle)\n"
+            var report = "window: \(Int(window.frame.width))x\(Int(window.frame.height)) title: \(window.title) subtitle: \(window.subtitle)"
+                + " screen: \(NSScreen.main.map { "\(Int($0.frame.width))x\(Int($0.frame.height))" } ?? "none")\n"
             let original = window.toolbar?.displayMode
             if let tb = window.toolbar {
                 report += "toolbar display mode at launch: \(name(tb.displayMode)), customisable: \(tb.allowsUserCustomization)\n"
@@ -4910,13 +5048,46 @@ enum SelfSnapshot {
                 if let original { window.toolbar?.displayMode = original }
                 UserDefaults.standard.set(originalStyle, forKey: "filterStyle")
                 if window.toolbar == nil { report += write(window, to: base + ".png") ? "wrote \(base).png\n" : "" }
+                // FUJI_CULL_SNAPSHOT_SETTINGS=1: the Settings window, drawn by itself.
+                if env["FUJI_CULL_SNAPSHOT_SETTINGS"] == "1" {
+                    // As if Fuji Cull ▸ Settings… were chosen (SwiftUI refuses the old showSettingsWindow: action).
+                    if let menu = NSApp.mainMenu?.items.first?.submenu,
+                       let i = menu.items.firstIndex(where: { $0.title.hasPrefix("Settings") }) {
+                        menu.performActionForItem(at: i)
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                        let file = "\(base)-settings.png"
+                        if let w = NSApp.windows.first(where: { $0.isVisible && $0 !== window }) {
+                            report += write(w, to: file) ? "wrote \(file) (\(lastMethod))\n" : "could not draw \(file)\n"
+                        } else {
+                            report += "no settings window\n"
+                        }
+                        done()
+                    }
+                    return
+                }
+                // FUJI_CULL_SNAPSHOT_WELCOME=1: the welcome sheet over the window.
+                if env["FUJI_CULL_SNAPSHOT_WELCOME"] == "1" {
+                    CullModel.current?.showWelcome = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                        // The sheet on its own: on a small screen (a CI runner's) the window shrinks under a tall sheet.
+                        let file = "\(base)-welcome.png"
+                        if let sheet = window.attachedSheet {
+                            report += write(sheet, to: file) ? "wrote \(file) (\(lastMethod))\n" : "could not draw \(file)\n"
+                        } else {
+                            report += "no welcome sheet\n"
+                        }
+                        done()
+                    }
+                    return
+                }
                 guard ["1", "denied", "moving", "checking"].contains(env["FUJI_CULL_SNAPSHOT_TRASH"] ?? "") else { done(); return }
                 NotificationCenter.default.post(name: trashDialog, object: nil)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                     // The alert is its own window over this one: ask the window server for this window and the app's
                     // windows above it, over the window's own area.
                     let file = "\(base)-trash-dialog.png"
-                    report += writeWithSheets(window, to: file) ? "wrote \(file)\n" : "could not draw \(file)\n"
+                    report += writeWithSheets(window, to: file) ? "wrote \(file) (\(lastMethod))\n" : "could not draw \(file)\n"
                     let others = NSApp.windows.filter { $0 !== window && $0.isVisible }
                     report += "other windows: " + others.map { "\(type(of: $0)) \(Int($0.frame.width))x\(Int($0.frame.height))" }
                         .joined(separator: ", ") + "\n"
@@ -4928,7 +5099,8 @@ enum SelfSnapshot {
                 guard env["FUJI_CULL_SNAPSHOT_QUIT"] == "1" else { return }
                 // A modal alert holds back terminate(_:); with the dialog still open, leave without it (nothing
                 // was moved, and marks are already saved).
-                if ["1", "denied", "moving", "checking"].contains(env["FUJI_CULL_SNAPSHOT_TRASH"] ?? "") { UserDefaults.standard.synchronize(); exit(0) }
+                if ["1", "denied", "moving", "checking"].contains(env["FUJI_CULL_SNAPSHOT_TRASH"] ?? "")
+                    || env["FUJI_CULL_SNAPSHOT_WELCOME"] == "1" { UserDefaults.standard.synchronize(); exit(0) }
                 NSApp.terminate(nil)
             }
             // FUJI_CULL_BENCH_MARKS=0.4 marks that share of the photos first (FUJI_CULL_HOME or the demo only).
@@ -4989,17 +5161,70 @@ enum SelfSnapshot {
     /// which can miss what the window server composites, such as the label of a selected segment.
     /// The window and the app's windows above it (an alert), over the window's area. Other apps' windows are left
     /// out by the window server, since the app has no Screen Recording permission.
+    /// When the window server can't be asked (locked screen, FUJI_CULL_SNAPSHOT_SELFDRAW=1, or no picture back), the
+    /// window and its sheet draw themselves and the sheet is laid over the window where it sits.
     private static func writeWithSheets(_ window: NSWindow, to path: String) -> Bool {
-        typealias Capture = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
-        guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage"),
-              let screenHeight = NSScreen.screens.first?.frame.height else { return false }
-        let capture = unsafeBitCast(sym, to: Capture.self)
-        let f = window.frame
-        let rect = CGRect(x: f.minX, y: screenHeight - f.maxY, width: f.width, height: f.height)   // top-left origin
-        // options 2 | 8 = windows above this one, and this one; image options 1 | 8 = no shadow, full resolution
-        guard let image = capture(rect, 2 | 8, UInt32(window.windowNumber), 1 | 8)?.takeRetainedValue(),
-              let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else { return false }
+        // Each window on its own from the window server (Liquid Glass included, and whole even where it runs past a
+        // small screen), else drawn by itself; the sheet is then laid over the window where it hangs.
+        let fromServer = !screenLocked
+        lastMethod = fromServer ? "window server" : "self-drawn"
+        guard let frame = window.contentView?.superview ?? window.contentView,
+              let base = (fromServer ? serverImage(window) : nil) ?? draw(frame) else { return false }
+        let size = frame.bounds.size
+        guard let out = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * 2), pixelsHigh: Int(size.height * 2),
+                                         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                         colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+              let ctx = NSGraphicsContext(bitmapImageRep: out) else { return false }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = ctx
+        ctx.cgContext.scaleBy(x: 2, y: 2)        // the context counts pixels: draw in points, at 2x
+        out.size = size
+        base.draw(in: NSRect(origin: .zero, size: size))
+        if let sheet = window.attachedSheet, let view = sheet.contentView?.superview ?? sheet.contentView,
+           let img = (fromServer ? serverImage(sheet) : nil) ?? draw(view) {
+            // A sheet hangs from the window's top, centred: place it as it is on screen, relative to the window.
+            let r = NSRect(x: sheet.frame.minX - window.frame.minX, y: sheet.frame.minY - window.frame.minY,
+                           width: sheet.frame.width, height: sheet.frame.height)
+            let shadow = NSShadow()
+            shadow.shadowBlurRadius = 24; shadow.shadowOffset = NSSize(width: 0, height: -6)
+            shadow.shadowColor = NSColor.black.withAlphaComponent(0.3)
+            NSGraphicsContext.saveGraphicsState()
+            shadow.set()
+            NSColor.windowBackgroundColor.setFill()
+            NSBezierPath(roundedRect: r, xRadius: 16, yRadius: 16).fill()
+            NSGraphicsContext.restoreGraphicsState()
+            NSGraphicsContext.saveGraphicsState()
+            NSBezierPath(roundedRect: r, xRadius: 16, yRadius: 16).addClip()
+            img.draw(in: r)
+            NSGraphicsContext.restoreGraphicsState()
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        guard let png = out.representation(using: .png, properties: [:]) else { return false }
         return (try? png.write(to: URL(fileURLWithPath: path))) != nil
+    }
+
+    /// A view drawn by itself at 2x, as an image.
+    private static func draw(_ view: NSView) -> NSImage? {
+        let scale: CGFloat = 2
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(view.bounds.width * scale),
+                                         pixelsHigh: Int(view.bounds.height * scale), bitsPerSample: 8,
+                                         samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                         colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return nil }
+        rep.size = view.bounds.size
+        view.cacheDisplay(in: view.bounds, to: rep)
+        let image = NSImage(size: view.bounds.size)
+        image.addRepresentation(rep)
+        return image
+    }
+
+    /// One window as the window server shows it, without its shadow, at full resolution.
+    private static func serverImage(_ window: NSWindow) -> NSImage? {
+        typealias Capture = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
+        guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage") else { return nil }
+        let capture = unsafeBitCast(sym, to: Capture.self)
+        // option 8 = this window only; image options 1 | 8 = without its shadow, at full resolution
+        guard let image = capture(.null, 8, UInt32(window.windowNumber), 1 | 8)?.takeRetainedValue() else { return nil }
+        return NSImage(cgImage: image, size: window.frame.size)
     }
 
     /// Whether this run draws its snapshot in-process: then views avoid what cacheDisplay can't draw (Liquid Glass).

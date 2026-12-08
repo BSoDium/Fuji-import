@@ -1,0 +1,73 @@
+# Before/after screenshots of Fuji Cull (and the Fuji Import alert) for a pull request that changes them, on macOS 27
+# with the Xcode 27 SDK. Demo library only: generated photos, nothing real. The pictures are an artifact of the run.
+name: Screenshots
+
+on:
+  pull_request:
+    paths: ['cull/**', 'app/**', '.github/workflows/screenshots.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: screenshots-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  screenshots:
+    name: Fuji Cull screenshots (macOS 27)
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Tool versions
+        run: sw_vers; swiftc --version; system_profiler SPDisplaysDataType | grep -i resolution || true
+      - name: Build this branch (left in cull/build, not installed)
+        run: cull/build.sh
+      - name: Core tests on macOS 27
+        run: cull/build.sh test
+      - name: Build the base branch, for "before"
+        if: github.event_name == 'pull_request'
+        run: |
+          git worktree add "$RUNNER_TEMP/before" "${{ github.event.pull_request.base.sha }}"
+          "$RUNNER_TEMP/before/cull/build.sh"
+      - name: Screenshots, after
+        run: cull/snapshots.sh "cull/build/Fuji Cull.app" "$RUNNER_TEMP/shots/after" new
+      - name: Screenshots, before
+        if: github.event_name == 'pull_request'
+        run: cull/snapshots.sh "$RUNNER_TEMP/before/cull/build/Fuji Cull.app" "$RUNNER_TEMP/shots/before"
+      - name: Fuji Import alert, drawn by itself
+        run: |
+          # A throwaway bundle in the runner's temp folder, laid out as install.sh makes it, so the alert has its icon.
+          app="$RUNNER_TEMP/Fuji Import.app"; mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+          swiftc -O app/main.swift -o "$app/Contents/MacOS/Fuji Import"
+          swift app/make_icon.swift "$RUNNER_TEMP/AppIcon.iconset" && iconutil -c icns "$RUNNER_TEMP/AppIcon.iconset" -o "$app/Contents/Resources/AppIcon.icns" || true
+          printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' '<plist version="1.0"><dict>' \
+            '<key>CFBundleIdentifier</key><string>local.fuji-import.ci</string>' '<key>CFBundleName</key><string>Fuji Import</string>' \
+            '<key>CFBundleExecutable</key><string>Fuji Import</string>' '<key>CFBundleIconFile</key><string>AppIcon</string>' \
+            '<key>CFBundlePackageType</key><string>APPL</string>' '<key>LSUIElement</key><true/>' '</dict></plist>' > "$app/Contents/Info.plist"
+          for look in light; do   # the binary inside its bundle, so the alert finds the bundle's icon
+            FUJI_IMPORT_SNAPSHOT="$RUNNER_TEMP/shots/after/import-alert-$look.png" "$app/Contents/MacOS/Fuji Import" alert \
+              "Please do not format your SD card" "The card was removed during import, with 12 of 240 files left to copy. Please reconnect the card." &
+            pid=$!   # macOS has no timeout(1): stop it after 30 s if the alert never draws itself
+            for _ in $(seq 1 30); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+            kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
+          done
+          ls "$RUNNER_TEMP/shots/after" | grep import || echo "no alert picture"
+      - name: Pictures in the log too (JPEG, base64 in chunks), for reviewers who can't download artifacts
+        run: |
+          cd "$RUNNER_TEMP/shots"
+          find . -name '*.png' | sort | while read -r f; do
+            j="${f%.png}.jpg"
+            sips -s format jpeg -s formatOptions 82 -Z 1800 "$f" --out "$j" >/dev/null 2>&1 || continue
+            base64 -i "$j" | tr -d '\n' | fold -w 60000 | awk -v n="$f" '{ print "IMG " n " " NR " " $0 }'
+          done
+          echo "IMG-END"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: ${{ runner.temp }}/shots
+          retention-days: 30
