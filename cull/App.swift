@@ -4083,8 +4083,8 @@ struct WelcomeSheet: View {
         VStack(alignment: .leading, spacing: 0) {
             Image(nsImage: NSApp.applicationIconImage)
                 .resizable().interpolation(.high)
-                .frame(width: 64, height: 64)
-                .padding(.leading, -4)          // the icon's artwork sits inside a transparent margin: line it up
+                .frame(width: 88, height: 88)
+                .padding(.leading, -6)          // the icon's artwork sits inside a transparent margin: line it up
                 .accessibilityHidden(true)
             Text("Welcome to Fuji Cull")
                 .font(.largeTitle.weight(.bold))
@@ -4094,9 +4094,6 @@ struct WelcomeSheet: View {
                 .font(.body)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 6)
-            Text("You can open this again from the Help menu.")
-                .font(.callout).foregroundStyle(.secondary)
-                .padding(.top, 4)
 
             VStack(alignment: .leading, spacing: 24) {
                 ForEach(steps) { step in
@@ -4122,21 +4119,25 @@ struct WelcomeSheet: View {
                     .accessibilityElement(children: .combine)
                 }
             }
-            .padding(.top, 24)
+            .padding(.top, 36)          // room between the introduction and the steps
 
-            // One row, as Apple's own sheets end: the secondary link on the leading side, the solid primary button
-            // (Return) on the trailing side.
-            HStack(alignment: .center) {
+            Text("You can open this again from the Help menu.")
+                .font(.callout).foregroundStyle(.secondary)
+                .padding(.top, 28)
+
+            // One row on the trailing side, as Apple's own sheets end: the secondary link, then the solid primary
+            // button (Return).
+            HStack(alignment: .center, spacing: 20) {
+                Spacer(minLength: 0)
                 Button("Show All Keyboard Shortcuts") { dismiss(); model.showKeys = true }
                     .buttonStyle(.link)
                     .font(.callout)
-                Spacer(minLength: 16)
-                Button { dismiss() } label: { Text("Get Started").frame(minWidth: 120) }
+                Button { dismiss() } label: { Text("Get Started").frame(minWidth: 140) }
                     .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
+                    .controlSize(.extraLarge)
                     .keyboardShortcut(.defaultAction)
             }
-            .padding(.top, 36)
+            .padding(.top, 20)
         }
         .padding(.horizontal, 48).padding(.top, 32).padding(.bottom, 32)
         .frame(width: 560, alignment: .leading)
