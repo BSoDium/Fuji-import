@@ -67,7 +67,9 @@ func presentInFront() {
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
     app.finishLaunching()
-    if #available(macOS 14, *) { app.activate() } else { app.activate(ignoringOtherApps: true) }
+    // Not activate(): it is only in the macOS 14 SDK, and install.sh compiles this on Macs from macOS 12. A failed
+    // build there would leave the new fuji_import.py with the old app (see the FUJI_IMPORT_HELPER guard in it).
+    app.activate(ignoringOtherApps: true)
 }
 
 func alert() -> Never {
