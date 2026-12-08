@@ -1422,6 +1422,7 @@ class NoPhotos(Importer):
         self.assertEqual((self.home / "no-photos-seen").read_text(), "")
 
     def test_camera_card_with_photos_is_not_told(self):
+        self.config(eject_when_done=False)              # no diskutil on Linux
         self.photo(self.card(), "DSCF0001.RAF")
         self.run_app()
         self.assertEqual(self.told(), 0)
