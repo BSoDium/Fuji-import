@@ -249,7 +249,12 @@ mkdir "$BLANK/DCIM"; hdiutil detach -force -quiet "$BLANK"; hdiutil attach -quie
 run; [ "$(told)" = 2 ] && ok "put back with an empty DCIM: told again" || bad "told $(told) times"
 [ -d "$BLANK/ACTIVITY" ] && ! tail -n +$((L+1)) "$T/home/import.log" | grep -q "safe to format" \
   && ok "left in, not called safe to format" || bad "blank card ejected or called safe"
-hdiutil detach -force -quiet "$BLANK"; unset FUJI_IMPORT_CARD_BUSES
+tail -n +$((L+1)) "$T/home/import.log" | grep "No photos on your" | tail -1 | grep -q "\[eject\]" \
+  && ok "the notice has an Eject Card button" || bad "no Eject Card button on the notice"
+tok=$(/usr/bin/python3 -c 'import sys; sys.path.insert(0, "."); import fuji_import as f, pathlib; print(f.volume_token(pathlib.Path(sys.argv[1]))[0])' "$BLANK")
+run --eject "no-photos-$tok"; [ ! -d "$BLANK/ACTIVITY" ] && grep -q "Nothing was imported from it" "$T/home/import.log" \
+  && ok "Eject Card ejected the card with no photos" || bad "card with no photos not ejected"
+hdiutil detach -force -quiet "$BLANK" 2>/dev/null; unset FUJI_IMPORT_CARD_BUSES
 
 echo "19. Eject left to the person: an Eject Card button on the notification ejects the card"
 run --set eject=never; run --set after_import=button

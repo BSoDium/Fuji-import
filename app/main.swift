@@ -118,11 +118,10 @@ func presentInFront() {
 }
 
 /// FUJI_IMPORT_SNAPSHOT=/tmp/alert.png (development only): the alert draws itself into that file and closes.
-func snapshotWhenShown(_ a: NSAlert) {
+func snapshotWhenShown(_ w: NSWindow) {
     guard let path = ProcessInfo.processInfo.environment["FUJI_IMPORT_SNAPSHOT"] else { return }
     let t = Timer(timeInterval: 1, repeats: false) { _ in
-        let w = a.window
-        FileHandle.standardError.write("alert window \(w.frame) visible \(w.isVisible)\n".data(using: .utf8)!)
+        FileHandle.standardError.write("window \(w.frame) visible \(w.isVisible)\n".data(using: .utf8)!)
         if let v = w.contentView?.superview ?? w.contentView,
            let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
             v.cacheDisplay(in: v.bounds, to: rep)
@@ -142,7 +141,7 @@ func alert() -> Never {
     a.messageText = args[2]
     a.informativeText = args[3]
     a.addButton(withTitle: "OK")
-    snapshotWhenShown(a)
+    snapshotWhenShown(a.window)
     a.runModal()
     exit(0)
 }
@@ -167,57 +166,107 @@ func chooseFolder() -> Never {
 
 // MARK: Settings
 
+/// Ends the settings window's modal run, from Done or the close button.
+final class SettingsCloser: NSObject, NSWindowDelegate {
+    @objc func done(_ sender: Any?) { NSApp.stopModal(); sender.flatMap { ($0 as? NSView)?.window }?.orderOut(nil) }
+    func windowWillClose(_ notification: Notification) { NSApp.stopModal() }
+}
+
 /// Two choices, kept in the importer's config.json (fuji_import.py --settings / --set). Ejecting never makes a card
 /// safe to format: only the "safe to format" notification says that.
 func showSettings(looking: Bool) {
-    let a = NSAlert()
-    a.messageText = "Fuji Import"
-    a.informativeText = looking
-        ? "Looking for cards now: notifications show how it goes. To come back to these settings, open Fuji Import again."
-        : "To come back to these settings, open Fuji Import."
-    a.addButton(withTitle: "Done")
-    let ejects = [("copied", "As soon as it is copied to this Mac"), ("safe", "Only once it is safe to format"),
-                  ("never", "Never: an Eject Card button instead")]
-    let afters = [("button", "Offer a Review Photos button"), ("open", "Open Fuji Cull on them"),
-                  ("none", "Nothing")]
-    guard let text = importerOutput(["--settings"]),
-          let current = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: String] else {
-        snapshotWhenShown(a)
-        a.runModal()                    // an importer without settings: the message alone
-        return
+    let ejects = [("copied", "When copied to this Mac"), ("safe", "When safe to format"),
+                  ("never", "Never (offer a button)")]
+    let afters = [("button", "Show a Review Photos button"), ("open", "Open Fuji Cull automatically"),
+                  ("none", "Do nothing")]
+    let current = importerOutput(["--settings"])
+        .flatMap { (try? JSONSerialization.jsonObject(with: Data($0.utf8))) as? [String: String] }
+    let hasCull = cullURL != nil
+    let width: CGFloat = 440
+
+    func text(_ s: String, size: CGFloat = NSFont.systemFontSize, weight: NSFont.Weight = .regular,
+              secondary: Bool = false) -> NSTextField {
+        let l = NSTextField(wrappingLabelWithString: s)
+        l.font = .systemFont(ofSize: size, weight: weight)
+        if secondary { l.textColor = .secondaryLabelColor }
+        l.preferredMaxLayoutWidth = width
+        return l
     }
     func popup(_ items: [(String, String)], _ value: String?) -> NSPopUpButton {
         let p = NSPopUpButton(frame: .zero, pullsDown: false)
         p.addItems(withTitles: items.map { $0.1 })
         p.selectItem(at: items.firstIndex { $0.0 == value } ?? 0)
+        p.widthAnchor.constraint(equalToConstant: 230).isActive = true
         return p
     }
-    func label(_ s: String, small: Bool = false) -> NSTextField {
-        let l = NSTextField(wrappingLabelWithString: s)
-        if small { l.font = .systemFont(ofSize: NSFont.smallSystemFontSize); l.textColor = .secondaryLabelColor }
-        l.preferredMaxLayoutWidth = 330
-        return l
+    /// A setting: its name on the left, its menu on the right, a short note under both.
+    func row(_ name: String, _ menu: NSPopUpButton, note: String) -> NSView {
+        let line = NSStackView(views: [text(name), NSView(), menu])
+        line.orientation = .horizontal
+        line.alignment = .firstBaseline
+        line.widthAnchor.constraint(equalToConstant: width).isActive = true
+        let block = NSStackView(views: [line, text(note, size: NSFont.smallSystemFontSize, secondary: true)])
+        block.orientation = .vertical
+        block.alignment = .leading
+        block.spacing = 4
+        return block
     }
-    let eject = popup(ejects, current["eject"]), after = popup(afters, current["after_import"])
-    let hasCull = cullURL != nil
+
+    let icon = NSImageView(image: NSApp.applicationIconImage)
+    icon.widthAnchor.constraint(equalToConstant: 48).isActive = true
+    icon.heightAnchor.constraint(equalToConstant: 48).isActive = true
+    let heading = NSStackView(views: [text("Fuji Import", size: 20, weight: .bold),
+                                      text(looking ? "Checking your cards in the background." : "Settings",
+                                           secondary: true)])
+    heading.orientation = .vertical
+    heading.alignment = .leading
+    heading.spacing = 2
+    let header = NSStackView(views: [icon, heading])
+    header.orientation = .horizontal
+    header.alignment = .centerY
+    header.spacing = 12
+
+    let closer = SettingsCloser()
+    let done = NSButton(title: "Done", target: closer, action: #selector(SettingsCloser.done(_:)))
+    done.keyEquivalent = "\r"
+    done.widthAnchor.constraint(greaterThanOrEqualToConstant: 80).isActive = true
+    let footer = NSStackView(views: [text("Open Fuji Import anytime to change these.",
+                                          size: NSFont.smallSystemFontSize, secondary: true), NSView(), done])
+    footer.orientation = .horizontal
+    footer.alignment = .centerY
+    footer.widthAnchor.constraint(equalToConstant: width).isActive = true
+
+    var views: [NSView] = [header]
+    let eject = popup(ejects, current?["eject"]), after = popup(afters, current?["after_import"])
     after.isEnabled = hasCull
-    let grid = NSGridView(views: [
-        [label("Eject the card:"), eject],
-        [NSGridCell.emptyContentView, label("Ejected or not, don't format a card before Fuji Import says it is safe "
-                                            + "to format.", small: true)],
-        [label("When photos are copied:"), after],
-        [NSGridCell.emptyContentView, label(hasCull ? "Fuji Cull opens on the folder they were copied to, to sort "
-                                            + "them while they upload." : "Fuji Cull is not installed.", small: true)],
-    ])
-    grid.column(at: 0).xPlacement = .trailing
-    grid.rowAlignment = .firstBaseline
-    grid.columnSpacing = 8
-    grid.rowSpacing = 6
-    grid.row(at: 2).topPadding = 8
-    grid.frame.size = grid.fittingSize
-    a.accessoryView = grid
-    snapshotWhenShown(a)
-    a.runModal()
+    if current != nil {             // an importer without settings: the heading alone
+        views += [row("Eject card", eject, note: "Ejecting doesn't mean a card is safe to format."),
+                  row("After copying", after, note: hasCull ? "Fuji Cull opens on the new photos while they upload."
+                                                            : "Fuji Cull isn't installed.")]
+    }
+    views.append(footer)
+    let content = NSStackView(views: views)
+    content.orientation = .vertical
+    content.alignment = .leading
+    content.spacing = 20
+    content.edgeInsets = NSEdgeInsets(top: 20, left: 24, bottom: 20, right: 24)
+    content.setCustomSpacing(24, after: header)
+
+    let window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
+    window.title = "Fuji Import Settings"
+    window.titleVisibility = .hidden
+    window.titlebarAppearsTransparent = true
+    window.isReleasedWhenClosed = false
+    window.delegate = closer
+    window.contentView = content
+    window.setContentSize(content.fittingSize)
+    window.center()
+    window.defaultButtonCell = done.cell as? NSButtonCell
+    snapshotWhenShown(window)
+    window.makeKeyAndOrderFront(nil)
+    NSApp.runModal(for: window)
+    window.orderOut(nil)
+    guard let current else { return }
     let chosenEject = ejects[eject.indexOfSelectedItem].0, chosenAfter = afters[after.indexOfSelectedItem].0
     if chosenEject != current["eject"] { _ = importerOutput(["--set", "eject=" + chosenEject]) }
     if hasCull, chosenAfter != current["after_import"] { _ = importerOutput(["--set", "after_import=" + chosenAfter]) }
