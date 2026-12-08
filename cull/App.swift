@@ -4137,7 +4137,7 @@ struct WelcomeSheet: View {
                     .controlSize(.extraLarge)
                     .keyboardShortcut(.defaultAction)
             }
-            .padding(.top, 20)
+            .padding(.top, 32)
         }
         .padding(.horizontal, 48).padding(.top, 32).padding(.bottom, 32)
         .frame(width: 560, alignment: .leading)
