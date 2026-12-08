@@ -17,13 +17,13 @@ The camera's format menu only says Slot 1 or Slot 2, and cards of the same size 
 
 "Safe to format" means every file reached Nextcloud, not that it is all still there: if you delete or move photos afterwards, the card is not re-checked against your folder. Photos you delete or edit in Nextcloud are never imported again from the card.
 
-If a photo is deleted, moved out of the folder or saved over **before** its upload was confirmed, the card is not called safe. You get *"Please check before formatting your 32 GB card"* instead: the original from the card may not be on Nextcloud.
+If a photo is deleted, moved out of the folder or saved over **before** its upload was confirmed, the card is not called safe. You get *"Please check before formatting your 32 GB card"* instead: the original from the card may not be on Nextcloud. Nextcloud sometimes swaps a file for its own identical copy just after uploading it, so a file that is gone or changed is first looked at again for 10 minutes, still waiting (never "safe"): if a file with the copy's checksum is back and uploaded, it is confirmed with no warning.
 
 **Before formatting a slot,** play back its last photo. It must match the last "safe to format" message.
 
 On the X-T4: playback shows the slot icon and the frame number (`101-1122`) at the top right. Press and hold the playback button to switch slots (or playback menu > SWITCH SLOT). FORMAT (set-up menu > USER SETTING) then asks for the slot: pick the one you just checked.
 
-"Safe" is worked out from the files actually on the card: new photos make it unsafe again until they are imported and uploaded. A "please check" belongs to the photo, not the card, so it also shows on the second card of the X-T4's Backup mode, and it stays after you delete other photos on the camera. It clears once the photo is found again in your folder, uploaded. Cards are told apart by their serial number, which the Mac's built-in reader reports (Fujifilm cameras leave the volume ID blank, so it can't be used).
+"Safe" is worked out from the files actually on the card: new photos make it unsafe again until they are imported and uploaded. A "please check" belongs to the photo, not the card, so it also shows on the second card of the X-T4's Backup mode, and it stays after you delete other photos on the camera. It clears once the photo is found again in your folder, uploaded, by its checksum: on the regular checks (every 15 minutes at most) or when the card is put back in. Cards are told apart by their serial number, which the Mac's built-in reader reports (Fujifilm cameras leave the volume ID blank, so it can't be used).
 
 ## What happens when things go wrong
 
@@ -33,7 +33,7 @@ On the X-T4: playback shows the slot icon and the frame number (`101-1122`) at t
 | Crash, power loss, killed process | Partial copies are discarded on next run; finished files are on disk and recorded as waiting for upload before they count as imported. Reinsert to finish. |
 | Network down, Nextcloud closed or server down | Files wait on the Mac. If Nextcloud isn't running, it is started. Upload errors raise an alert only if they last over 10 minutes (short outages clear by themselves); after an hour without upload, a reminder. |
 | Cloud drive folder unavailable (Nextcloud signed out, …) | Nothing is imported; alert. Waiting uploads keep waiting: they are not taken for deleted photos. |
-| Photo deleted, moved out or saved over before its upload was confirmed | "Please check before formatting" alert. The card is never reported safe to format. An edit is recognised by its checksum (a file Nextcloud already removed from the Mac is downloaded for it). A file that can't be read to check keeps waiting. |
+| Photo deleted, moved out or saved over before its upload was confirmed | Looked at again for 10 minutes (the cloud drive may just be swapping it for its own copy), then a "Please check before formatting" alert. The card is never reported safe to format. An edit is recognised by its checksum (a file Nextcloud already removed from the Mac is downloaded for it). A file that can't be read to check keeps waiting. |
 | Videos or other media on the card that the app doesn't import | "Please check before formatting" alert naming them. The card is never reported safe to format. |
 | Photo folder renamed or moved in Nextcloud while uploads wait | Followed: uploads are confirmed in the new place. |
 | Photo deleted, moved or edited after "safe to format" | Nothing: it is not imported again, and an edit saved over it is kept. |
