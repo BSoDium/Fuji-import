@@ -35,6 +35,11 @@ CHUNK = 4 << 20
 TEST_DELAY = float(os.environ.get("FUJI_IMPORT_TEST_DELAY", 0))    # tests only: slow copying down
 UPLOAD_WAIT = int(os.environ.get("FUJI_IMPORT_UPLOAD_WAIT", 600))   # seconds to watch uploads right after import
 ERROR_GRACE = int(os.environ.get("FUJI_IMPORT_ERROR_GRACE", 600))  # upload errors shorter than this are not alerted
+# A file gone or not the copied photo for less than this is looked at again before "please check": Nextcloud can
+# swap a file for its own identical copy just after uploading it. It keeps waiting meanwhile, so never "safe".
+CHECK_GRACE = int(os.environ.get("FUJI_IMPORT_CHECK_GRACE", 600))
+RECHECK_EVERY = int(os.environ.get("FUJI_IMPORT_RECHECK", 900))    # how often files to check are looked for again
+CHECKS_LOOKED = HOME_DIR / "checks-looked-at"   # touched when files to check were last looked for
 # A new install's file types: Fujifilm's, then the common RAW, photo and video formats of other makes.
 # Keep in step with install.sh, which adds any missing ones to an existing config.
 DEFAULT_EXTENSIONS = ["jpg", "jpeg", "raf", "hif", "heif", "heic", "mov", "mp4", "wav",
@@ -71,8 +76,9 @@ def osascript(*lines, args=(), wait=True):
 
 def notify(headline, detail="", kind="start", card=None):
     """Show where things stand. Each card has one notification that is updated in place (grouped per card).
-    kind: start (banner), progress (silent update), safe (banner + sound), problem (banner + sound + alert,
-    because a missed problem must not lead to a formatted card)."""
+    kind: start (banner), progress (silent update), safe (banner + sound), problem (an alert that stays until it is
+    closed, because a missed problem must not lead to a formatted card; the card's notification is only updated
+    quietly, so the problem is not shown twice)."""
     problem = kind == "problem"
     log(("PROBLEM: " if problem else "") + headline + (f". {detail}" if detail else ""))
     if QUIET:
@@ -83,12 +89,12 @@ def notify(headline, detail="", kind="start", card=None):
     sent = False
     if NOTIFIER.exists():
         try:
-            sent = subprocess.run([str(NOTIFIER), "notify", key, key, kind, title, detail],
+            sent = subprocess.run([str(NOTIFIER), "notify", key, key, "progress" if problem else kind, title, detail],
                                   capture_output=True, timeout=90).returncode == 0
         except (OSError, subprocess.TimeoutExpired):
             pass
-    if not sent:    # notifications not allowed for the app, or app missing: fall back to a plain notification
-        sound = ' sound name "Basso"' if problem else ' sound name "Glass"' if kind == "safe" else ""
+    if not sent and not problem:    # notifications not allowed for the app, or app missing: a plain notification
+        sound = ' sound name "Glass"' if kind == "safe" else ""
         osascript("on run a", 'display notification (item 2 of a) with title "Fuji Import" subtitle (item 1 of a)'
                   + sound, "end run", args=[headline, detail])
     if problem:
@@ -1222,7 +1228,7 @@ def follow_renamed_folder(batches, cfg, hashes):
             return p
         moved = {p: follow(p) for p in b["files"]}
         b["files"] = list(moved.values())
-        for k in ("keys", "sizes", "error_since"):
+        for k in ("keys", "sizes", "error_since", "suspect_since"):
             if k in b:
                 b[k] = {moved.get(p, p): v for p, v in b[k].items()}
 
@@ -1272,15 +1278,32 @@ def check_uploads(cfg):
                 since[p] = time.time()
                 log(f"{name}: upload error for {Path(p).name} ({status[p][6:]}); alerting if it lasts")
         lasting = [p for p in errors if time.time() - since[p] >= ERROR_GRACE]
-        missing = [p for p in b["files"] if status.get(p) == "missing" and not drive_gone(p)]
+        gone = [p for p in b["files"] if status.get(p) == "missing" and not drive_gone(p)]
         done = []
         for p in b["files"]:
             if final(status.get(p), p):
                 c = changed(p, b, hashes)
                 if c:
-                    missing.append(p)
+                    gone.append(p)
                 elif c is False:
                     done.append(p)
+        # Gone or changed: looked at again on the next checks, still waiting, and only then "please check". A file
+        # back with the checksum of the copy and uploaded is confirmed like any other; anything else is not.
+        suspect = b.setdefault("suspect_since", {})
+        for p in list(suspect):
+            if p not in gone:
+                if p in done:
+                    log(f"{name}: {Path(p).name} is back, the same photo as the one copied")
+                del suspect[p]
+        for p in gone:
+            if p not in suspect:
+                suspect[p] = time.time()
+                if CHECK_GRACE > 0:
+                    log(f"{name}: {Path(p).name} moved, deleted or changed before upload could be confirmed; "
+                        "looking again before warning")
+        missing = [p for p in gone if time.time() - suspect[p] >= CHECK_GRACE]
+        for p in missing:
+            del suspect[p]
         b["files"] = [p for p in b["files"] if p not in done and p not in missing]
         keys = b.get("keys", {})
         confirmed += [keys[p] for p in done if p in keys]
@@ -1307,6 +1330,8 @@ def check_uploads(cfg):
     if checks != load_checks():
         save_checks(checks)
     save_pending(keep)
+    if checks and time.time() - stamp_age(CHECKS_LOOKED) >= RECHECK_EVERY:
+        waiting += recheck_flagged(cfg, checks)
     # So another Mac knows these reached the server. Not on every check while a card uploads: each backup is a new
     # file holding the whole history. Until it is written, another Mac only says "please check", never "safe".
     if not keep or confirmed and time.time() - stamp_age(CONFIRMED_BACKUP) >= 3600:
@@ -1320,13 +1345,29 @@ def check_uploads(cfg):
     return waiting
 
 
-def verify_card(rec, folder, cfg):
+def recheck_flagged(cfg, checks):
+    """Files to check may come back (Nextcloud put its copy back late, the user moved them back): look for them on
+    the regular checks too, not only when their card is put back in. Returns how many are now waiting to upload."""
+    CHECKS_LOOKED.touch()
+    folder = Path(cfg["destination"]).expanduser()
+    if not folder.is_dir():
+        return 0
+    before = len(waiting_keys())
+    for rec in read_cards().values():
+        if any(k in checks for k in rec.get("keys", [])):
+            verify_card(rec, folder, cfg, only=checks)
+    return len(waiting_keys()) - before
+
+
+def verify_card(rec, folder, cfg, only=None):
     """Files on the card imported but never confirmed (history from another Mac, an interrupted import) or flagged
     to check: look for them in the folder, by checksum. Found and uploaded: confirmed, and a "please check" clears.
-    Found but not uploaded yet: followed like a new import. Not found: they stay as they are."""
+    Found but not uploaded yet: followed like a new import. Not found: they stay as they are. only: look just for
+    these keys."""
     confirmed, checks, hashes = read_confirmed(cfg), load_checks(), ledger_hashes(cfg)
     waiting = waiting_keys()
-    todo = [k for k in rec["keys"] if (k not in confirmed or k in checks) and k not in waiting and k in hashes]
+    todo = [k for k in rec["keys"] if (k not in confirmed or k in checks) and k not in waiting and k in hashes
+            and (only is None or k in only)]
     if not todo:
         return
     found = {}
