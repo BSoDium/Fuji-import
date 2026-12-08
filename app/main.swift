@@ -65,6 +65,7 @@ func notificationStatus() -> Never {     // "Fuji Import notification-status": f
 func presentInFront() {
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
+    app.finishLaunching()
     if #available(macOS 14, *) { app.activate() } else { app.activate(ignoringOtherApps: true) }
 }
 
@@ -79,10 +80,13 @@ func alert() -> Never {
     // FUJI_IMPORT_SNAPSHOT=/tmp/alert.png (development only): the alert draws itself into that file and closes.
     if let path = ProcessInfo.processInfo.environment["FUJI_IMPORT_SNAPSHOT"] {
         let t = Timer(timeInterval: 1, repeats: false) { _ in
-            if let v = a.window.contentView?.superview ?? a.window.contentView,
+            let w = a.window
+            FileHandle.standardError.write("alert window \(w.frame) visible \(w.isVisible)\n".data(using: .utf8)!)
+            if let v = w.contentView?.superview ?? w.contentView,
                let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
                 v.cacheDisplay(in: v.bounds, to: rep)
-                try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+                do { try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path)) }
+                catch { FileHandle.standardError.write("could not write \(path): \(error)\n".data(using: .utf8)!) }
             }
             exit(0)
         }

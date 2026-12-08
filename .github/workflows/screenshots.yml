@@ -45,10 +45,19 @@ jobs:
           for look in light dark; do
             [ "$look" = dark ] && defaults write -g AppleInterfaceStyle Dark || defaults delete -g AppleInterfaceStyle 2>/dev/null || true
             FUJI_IMPORT_SNAPSHOT="$RUNNER_TEMP/shots/after/import-alert-$look.png" timeout 60 "$RUNNER_TEMP/fuji-import" alert \
-              "Please do not format your SD card" "The card was removed during import, with 12 of 240 files left to copy. Please reconnect the card." || true
+              "Please do not format your SD card" "The card was removed during import, with 12 of 240 files left to copy. Please reconnect the card."; echo "exit $?"
           done
           defaults delete -g AppleInterfaceStyle 2>/dev/null || true
           ls "$RUNNER_TEMP/shots/after" | grep import || echo "no alert picture"
+      - name: Pictures in the log too (JPEG, base64 in chunks), for reviewers who can't download artifacts
+        run: |
+          cd "$RUNNER_TEMP/shots"
+          find . -name '*.png' | sort | while read -r f; do
+            j="${f%.png}.jpg"
+            sips -s format jpeg -s formatOptions 82 -Z 1800 "$f" --out "$j" >/dev/null 2>&1 || continue
+            base64 -i "$j" | tr -d '\n' | fold -w 60000 | awk -v n="$f" '{ print "IMG " n " " NR " " $0 }'
+          done
+          echo "IMG-END"
       - uses: actions/upload-artifact@v4
         with:
           name: screenshots

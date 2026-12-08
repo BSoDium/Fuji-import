@@ -5046,7 +5046,11 @@ enum SelfSnapshot {
                 if window.toolbar == nil { report += write(window, to: base + ".png") ? "wrote \(base).png\n" : "" }
                 // FUJI_CULL_SNAPSHOT_SETTINGS=1: the Settings window, drawn by itself.
                 if env["FUJI_CULL_SNAPSHOT_SETTINGS"] == "1" {
-                    NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+                    // As if Fuji Cull ▸ Settings… were chosen (SwiftUI refuses the old showSettingsWindow: action).
+                    if let menu = NSApp.mainMenu?.items.first?.submenu,
+                       let i = menu.items.firstIndex(where: { $0.title.hasPrefix("Settings") }) {
+                        menu.performActionForItem(at: i)
+                    }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                         let file = "\(base)-settings.png"
                         if let w = NSApp.windows.first(where: { $0.isVisible && $0 !== window }) {
