@@ -193,7 +193,30 @@ run; grep -qx canon "$T/dest/IMG_0001.JPG" 2>/dev/null && ok "FAT card with DCIM
 [ ! -e "$T/dest/IMG_0002.JPG" ] && ok "Mac disk with the same folders ignored" || bad "Mac disk imported as a card"
 hdiutil detach -force -quiet "$OTHER"; hdiutil detach -force -quiet "$MAC"
 
-echo "16. A card with no photos is told about once per insertion, and the LaunchAgent starts Fuji Import for it"
+echo "16. A file Nextcloud swaps for its own copy before the upload is confirmed"
+S="$T/swap"; mkdir -p "$S/home" "$S/dest"; SW="$T/vols/SWAP"; mkcard "$T/swap.dmg" 50m "$SW"
+mkdir -p "$SW/DCIM/100_FUJI"; for i in 1 2 3; do head -c 200000 /dev/urandom > "$SW/DCIM/100_FUJI/DSCF000$i.JPG"; done
+echo '{"destination":"'"$S/dest"'","extensions":["jpg","raf"]}' > "$S/home/config.json"
+printf '#!/bin/sh\nwhile IFS= read -r p; do printf "uploading\\t%%s\\n" "$p"; done\n' > "$S/uploading"; chmod +x "$S/uploading"
+srun() { FUJI_IMPORT_HOME="$S/home" /usr/bin/python3 fuji_import.py "$@" >> "$T/out.log" 2>&1; }
+sstate() { /usr/bin/python3 -c 'import json,sys; print(" ".join(sorted(r["state"] for r in json.load(open(sys.argv[1]))["cards"].values())))' "$S/home/cards.json"; }
+real() { cp "$T/home/upload-status" "$S/home/upload-status"; }
+cp "$S/uploading" "$S/home/upload-status"; srun; real
+mv "$S/dest/DSCF0002.JPG" "$S/swapped"; srun --check
+[ "$(sstate)" = uploading ] && ! grep -q PROBLEM "$S/home/import.log" && ok "gone for a moment: still waiting, no warning" || bad "state $(sstate) or warned"
+cp "$S/swapped" "$S/dest/DSCF0002.JPG"; srun --check
+[ "$(sstate)" = safe ] && ! grep -q "Please check" "$S/home/import.log" && ok "identical copy back: safe, no warning" || bad "state $(sstate)"
+head -c 200000 /dev/urandom > "$SW/DCIM/100_FUJI/DSCF0004.JPG"; head -c 200000 /dev/urandom > "$SW/DCIM/100_FUJI/DSCF0005.JPG"
+cp "$S/uploading" "$S/home/upload-status"; srun; real; L=$(wc -l < "$S/home/import.log")
+head -c 200000 /dev/urandom > "$S/dest/DSCF0004.JPG"; rm "$S/dest/DSCF0005.JPG"; srun --check
+[ "$(sstate)" = uploading ] && ok "changed and deleted: still waiting during the grace period, not safe" || bad "state $(sstate)"
+FUJI_IMPORT_CHECK_GRACE=0 srun --check; FUJI_IMPORT_CHECK_GRACE=0 srun --check
+[ "$(sstate)" = check ] && [ "$(tail -n +$((L+1)) "$S/home/import.log" | grep -c "PROBLEM.*Please check")" = 1 ] \
+  && ok "after the grace period: one \"please check\"" || bad "state $(sstate)"
+tail -n +$((L+1)) "$S/home/import.log" | grep -q "is safe to format" && bad "called safe with a changed file" || ok "never called safe"
+hdiutil detach -force -quiet "$SW"
+
+echo "17. A card with no photos is told about once per insertion, and the LaunchAgent starts Fuji Import for it"
 export FUJI_IMPORT_CARD_BUSES="Disk Image"     # virtual cards count as cards in a reader
 BLANK="$T/vols/NO NAME"; mkcard "$T/blank.dmg" 50m "$BLANK"; mkdir -p "$BLANK/ACTIVITY"; echo POW-ON > "$BLANK/ACTIVITY/0001.LOG"
 agent() { FUJI_IMPORT_OPEN=echo FUJI_IMPORT_AGENT_DELAY=0 /bin/sh agent.sh; }
@@ -210,7 +233,7 @@ run; [ "$(told)" = 2 ] && ok "put back with an empty DCIM: told again" || bad "t
   && ok "left in, not called safe to format" || bad "blank card ejected or called safe"
 hdiutil detach -force -quiet "$BLANK"; unset FUJI_IMPORT_CARD_BUSES
 
-echo "17. Eject left to the person: an Eject Card button on the notification ejects the card"
+echo "18. Eject left to the person: an Eject Card button on the notification ejects the card"
 run --set eject=never; run --set after_import=button
 hdiutil attach -quiet -nobrowse -mountpoint "$CARD" "$T/card.dmg" 2>/dev/null
 echo "button photo" > "$CARD/DCIM/100_FUJI/DSCF0015.JPG"; L=$(wc -l < "$T/home/import.log"); run
@@ -221,7 +244,7 @@ id=$(/usr/bin/python3 -c 'import json,sys; c=json.load(open(sys.argv[1]))["cards
 run --eject "$id"; [ ! -d "$CARD/DCIM" ] && since | grep -q "It has been ejected" && ok "Eject Card ejected it" || bad "not ejected by the button"
 run --set eject=copied
 
-echo "18. After import: Nextcloud edits, deletions, clock shifts, checksums, other makes (tests/test_importer.py)"
+echo "19. After import: Nextcloud edits, deletions, clock shifts, checksums, other makes (tests/test_importer.py)"
 if /usr/bin/python3 tests/test_importer.py > "$T/unit.log" 2>&1; then
   ok "$(grep -o 'Ran [0-9]* tests' "$T/unit.log" | sed 's/Ran //') passed"
 else

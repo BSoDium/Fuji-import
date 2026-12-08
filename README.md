@@ -100,7 +100,7 @@ Insert a card. That's it. Each card gets **one notification that updates itself*
 | ✅ **Your 32 GB card is safe to format** | Every photo on it is on Nextcloud. The card has been ejected, so you can put it back in the camera and format it. |
 | ✅ **…safe to format, still mounted** | Safe, but macOS couldn't eject the card (or the Mac was locked). Eject it in the Finder, or wait: Fuji Import tries again every 5 minutes. |
 | **No photos on your 32 GB card** | The card holds nothing to import (no `DCIM` folder, or an empty one). Nothing was copied. If you took photos, check in the camera which card it saved them to. Told once each time the card goes in. |
-| ⚠️ **Please do not format your 32 GB card** | Something went wrong. The message says what. This also opens an alert so it can't be missed. |
+| ⚠️ **Please do not format your 32 GB card** | Something went wrong. It opens an alert that stays until you close it, so it can't be missed; the notification is only updated quietly, so you don't get it twice. |
 | ⚠️ **Please check before formatting** | Some files on the card may not be on Nextcloud (for example a video type Fuji Import doesn't copy, or a photo you deleted before it finished uploading). The message lists them. |
 
 Only "safe to format" and problems make a sound. If you close the lid or lose the connection, Fuji Import carries on where it left off.

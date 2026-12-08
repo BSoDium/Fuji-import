@@ -37,7 +37,7 @@ class Importer(unittest.TestCase):
         for d in (self.home, self.vols, self.dest):
             d.mkdir(parents=True)
         env = {"FUJI_IMPORT_HOME": str(self.home), "FUJI_IMPORT_VOLUMES": str(self.vols), "FUJI_IMPORT_QUIET": "1",
-               "FUJI_IMPORT_UPLOAD_WAIT": "0"}
+               "FUJI_IMPORT_UPLOAD_WAIT": "0", "FUJI_IMPORT_CHECK_GRACE": "0", "FUJI_IMPORT_RECHECK": "0"}
         old = {k: os.environ.get(k) for k in env}
         os.environ.update(env)
         self.addCleanup(lambda: [os.environ.pop(k) if v is None else os.environ.__setitem__(k, v)
@@ -959,6 +959,7 @@ class SafeMeansConfirmed(Importer):
 
     def test_state_from_an_earlier_version(self):
         """Before the confirmed list: imported here and not waiting meant uploaded; checks were kept per card."""
+        self.f.RECHECK_EVERY = float("inf")     # the migration alone, without looking for the file again
         folder = self.card()
         p = [self.photo(folder, f"DSCF{i:04d}.RAF") for i in (1, 2, 3)]
         self.uploads("uploading")
@@ -1782,6 +1783,173 @@ class InstallerRestore(unittest.TestCase):
         r, cfg = self.install(str(plain))
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn("backup_dir", cfg)
+class SwappedByNextcloud(Importer):
+    """Nextcloud can swap a file for its own copy just after uploading it (12:28 on 8 Dec 2026: DSCF1562.JPG got a
+    new file ID 30 s after the copy). Gone or changed is looked at again before "please check", and the file keeps
+    waiting meanwhile: never "safe" until a file with the copy's checksum is uploaded."""
+
+    def setUp(self):
+        super().setUp()
+        self.f.CHECK_GRACE = 600
+
+    def import_waiting(self):
+        folder = self.card()
+        photos = [self.photo(folder, f"DSCF{i:04d}.RAF") for i in (1, 2, 3)]
+        self.uploads("uploading")
+        self.run_app()
+        self.assertEqual(self.state(), "uploading")
+        self.uploads("uploaded")
+        return photos
+
+    def grace_over(self):
+        batches = json.loads((self.home / "pending.json").read_text())
+        for b in batches:
+            b["suspect_since"] = {p: t - 601 for p, t in b.get("suspect_since", {}).items()}
+        (self.home / "pending.json").write_text(json.dumps(batches))
+
+    def test_identical_copy_swapped_in_is_not_a_problem(self):
+        self.import_waiting()
+        p = self.dest / "DSCF0002.RAF"
+        data = p.read_bytes()
+        p.unlink()                      # the check runs while Nextcloud replaces it
+        self.run_app("--check")
+        self.assertEqual(self.state(), "uploading")
+        p.write_bytes(data)             # its own copy: same photo, new file
+        self.run_app("--check")
+        self.assertEqual(self.state(), "safe")
+        self.assertEqual(self.warnings("Please check"), 0)
+        self.assertEqual(self.f.load_checks(), {})
+        self.assertIn("DSCF0002.RAF is back", self.log())
+
+    def test_different_content_waits_then_asks_to_check(self):
+        self.import_waiting()
+        p = self.dest / "DSCF0002.RAF"
+        p.write_bytes(os.urandom(p.stat().st_size))
+        self.run_app("--check")
+        self.run_app("--check")
+        self.assertEqual(self.state(), "uploading")
+        self.assertEqual(self.warnings("Please check"), 0)
+        self.grace_over()
+        self.run_app("--check")
+        self.assertEqual(self.state(), "check")
+        self.assertEqual(self.warnings("Please check before formatting"), 1)
+        self.assertNotIn("is safe to format", self.log())
+
+    def test_deleted_waits_then_asks_to_check(self):
+        self.import_waiting()
+        (self.dest / "DSCF0003.RAF").unlink()
+        self.run_app("--check")
+        self.assertEqual(self.state(), "uploading")
+        self.grace_over()
+        self.run_app("--check")
+        self.assertEqual(self.state(), "check")
+        self.run_app("--check")
+        self.assertEqual(self.warnings("Please check before formatting"), 1)
+        self.assertNotIn("is safe to format", self.log())
+
+    def test_back_but_not_uploaded_keeps_waiting(self):
+        self.import_waiting()
+        p = self.dest / "DSCF0001.RAF"
+        data = p.read_bytes()
+        p.unlink()
+        self.run_app("--check")
+        p.write_bytes(data)
+        self.uploading(p)
+        self.grace_over()
+        self.run_app("--check")
+        self.assertEqual(self.state(), "uploading")
+        self.uploads("uploaded")
+        self.run_app("--check")
+        self.assertEqual(self.state(), "safe")
+
+
+class CheckClearsByItself(Importer):
+    """A file flagged "please check" that comes back is found on the regular checks, without reinserting the card."""
+
+    def flagged(self):
+        folder = self.card()
+        for i in (1, 2):
+            self.photo(folder, f"DSCF{i:04d}.RAF")
+        self.uploads("uploading")
+        self.run_app()
+        p = self.dest / "DSCF0002.RAF"
+        p.rename(self.t / p.name)
+        self.uploads("uploaded")
+        self.run_app("--check")
+        self.assertEqual(self.state(), "check")
+        return p
+
+    def test_same_photo_back_clears_and_is_announced_safe(self):
+        p = self.flagged()
+        (self.t / p.name).rename(p)
+        self.run_app("--check")
+        self.assertEqual(self.state(), "safe")
+        self.assertEqual(self.f.load_checks(), {})
+        self.assertEqual(self.log().count("is safe to format"), 1)
+
+    def test_other_photo_with_the_name_does_not_clear(self):
+        p = self.flagged()
+        p.write_bytes(os.urandom((self.t / p.name).stat().st_size))
+        self.run_app("--check")
+        self.assertEqual(self.state(), "check")
+        self.assertNotIn("is safe to format", self.log())
+
+    def test_same_photo_back_but_not_uploaded_waits_for_it(self):
+        p = self.flagged()
+        (self.t / p.name).rename(p)
+        self.uploading(p)
+        self.run_app("--check")
+        self.assertEqual(self.state(), "uploading")
+        self.uploads("uploaded")
+        self.run_app("--check")
+        self.assertEqual(self.state(), "safe")
+
+    def test_looked_for_at_most_every_so_often(self):
+        p = self.flagged()
+        self.f.RECHECK_EVERY = 900
+        self.f.CHECKS_LOOKED.touch()
+        (self.t / p.name).rename(p)
+        self.run_app("--check")
+        self.assertEqual(self.state(), "check")
+        os.utime(self.f.CHECKS_LOOKED, (time.time() - 901, time.time() - 901))
+        self.run_app("--check")
+        self.assertEqual(self.state(), "safe")
+
+
+class OneSurfacePerEvent(Importer):
+    """A problem opens an alert that stays: its notification is only updated quietly, not shown a second time."""
+
+    def setUp(self):
+        super().setUp()
+        self.f.QUIET = False
+        self.sent, self.alerts, self.scripts = self.home / "sent", [], []
+        stub = self.home / "notifier"
+        stub.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$4\" >> '{self.sent}'\n")
+        stub.chmod(0o755)
+        self.f.NOTIFIER = stub
+        self.f.alert = lambda title, detail: self.alerts.append(title)
+        self.f.osascript = lambda *a, **k: self.scripts.append(a)
+
+    def kinds(self):
+        return self.sent.read_text().split() if self.sent.exists() else []
+
+    def test_problem_is_one_alert_and_a_quiet_update(self):
+        self.f.notify("⚠️ Please check before formatting your card", "1 file moved", "problem")
+        self.assertEqual(self.alerts, ["Please check before formatting your card"])
+        self.assertEqual(self.kinds(), ["progress"])
+        self.assertEqual(self.scripts, [])
+
+    def test_problem_without_notifications_is_still_alerted_once(self):
+        self.f.NOTIFIER = self.home / "no-app"
+        self.f.notify("⚠️ Please do not format your card", "", "problem")
+        self.assertEqual(len(self.alerts), 1)
+        self.assertEqual(self.scripts, [])
+
+    def test_other_news_is_a_banner_without_alert(self):
+        self.f.notify("✅ Your card is safe to format", "", "safe")
+        self.f.notify("☁️ Uploading", "", "start")
+        self.assertEqual(self.kinds(), ["safe", "start"])
+        self.assertEqual(self.alerts, [])
 
 
 class OldAppHelper(unittest.TestCase):
