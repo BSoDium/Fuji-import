@@ -198,8 +198,8 @@ class BeforeUpload(Importer):
         self.uploads("uploaded")
         self.run_app("--check")
         self.assertEqual(self.state(), "check")
-        self.assertEqual(self.warnings("Please check before formatting"), 1)
-        self.assertIn("1 file moved, deleted or changed before the upload could be confirmed", self.log())
+        self.assertEqual(self.warnings("Check before formatting"), 1)
+        self.assertIn("1 file was moved, deleted or changed before the upload was confirmed", self.log())
         self.assertNotIn("is safe to format", self.log())
 
     def test_moved_out_before_upload_asks_to_check(self):
@@ -216,10 +216,10 @@ class BeforeUpload(Importer):
         self.run_app("--check")
         self.run_app("--check")
         self.run_app()
-        self.assertEqual(self.warnings("Please check before formatting"), 1)
+        self.assertEqual(self.warnings("Check before formatting"), 1)
         self.f.AUTO_MARK.unlink(missing_ok=True)
         self.run_app("--manual")        # the button: says where the card stands
-        self.assertEqual(self.warnings("Please check before formatting"), 2)
+        self.assertEqual(self.warnings("Check before formatting"), 2)
         self.assertEqual(self.state(), "check")
 
     def test_deleted_before_upload_is_not_imported_again(self):
@@ -273,7 +273,7 @@ class BeforeUpload(Importer):
         self.cloud.rename(away)
         self.run_app("--check")
         self.assertEqual(self.state(), "uploading")
-        self.assertEqual(self.warnings("Please check"), 0)
+        self.assertEqual(self.warnings("Check before formatting"), 0)
         away.rename(self.cloud)
         self.uploads("uploaded")
         self.run_app("--check")
@@ -427,7 +427,7 @@ class Checksums(Importer):
         self.assertNotIn("DSCF0002.RAF", (self.home / "imported.txt").read_text())
         self.assertEqual(list(self.f.STAGING.iterdir()), [])
         self.assertEqual(self.state(), "incomplete")
-        self.assertEqual(self.warnings("could not be copied (DSCF0002.RAF)"), 1)
+        self.assertEqual(self.warnings("couldn't be copied (DSCF0002.RAF)"), 1)
         self.f.digest = real                              # card reads fine again
         self.run_app()
         self.assertEqual(self.sha(self.dest / "DSCF0002.RAF"), self.sha(bad))
@@ -625,7 +625,7 @@ class NotImported(Importer):
         self.run_app()
         self.assertEqual(self.dest_files(), ["DSC00001.JPG"])
         self.assertEqual(self.state(), "unimported")
-        self.assertEqual(self.warnings("1 file on it is not imported by Fuji Import (PRIVATE/M4ROOT/CLIP/C0001.MP4)"), 1)
+        self.assertEqual(self.warnings("Fuji Import doesn't copy 1 file on it (PRIVATE/M4ROOT/CLIP/C0001.MP4)"), 1)
         self.assertNotIn("is safe to format", self.log())
 
     def test_avchd(self):
@@ -636,7 +636,7 @@ class NotImported(Importer):
         self.photo(stream, "00001.MTS")
         self.run_app()
         self.assertEqual(self.state(), "unimported")
-        self.assertIn("2 files on it are not imported", self.log())
+        self.assertIn("Fuji Import doesn't copy 2 files on it", self.log())
 
     def test_type_left_out_of_the_settings(self):
         d = self.card()
@@ -816,7 +816,7 @@ class SafeMeansConfirmed(Importer):
         self.assertEqual(self.dest_files(), [])        # not imported again: the history is right about that
         self.assertEqual(self.state(), "unconfirmed")
         self.assertNotIn("is safe to format", self.log())
-        self.assertEqual(self.warnings("could not be confirmed"), 1)
+        self.assertEqual(self.warnings("Couldn't confirm the upload"), 1)
 
     def test_history_restored_and_photos_on_nextcloud_is_safe(self):
         folder = self.card()
@@ -1061,7 +1061,7 @@ class Eject(Importer):
         self.diskutil((0, ""))
         self.f.announce_safe(self.rec, self.f.eject(self.rec, {}))
         self.assertEqual(self.notes[-1][0], "✅ Your 32 GB card is safe to format")
-        self.assertIn("ejected: you can take it out", self.notes[-1][1])
+        self.assertIn("Ejected, you can take it out", self.notes[-1][1])
         self.assertFalse(self.rec["eject_pending"])
 
     def test_held_card_retried_then_named_in_headline(self):
@@ -1070,7 +1070,7 @@ class Eject(Importer):
         self.f.announce_safe(self.rec, self.f.eject(self.rec, {}))
         self.assertEqual(len(self.runs), self.f.EJECT_TRIES)
         headline, detail = self.notes[-1]
-        self.assertIn("still mounted", headline)
+        self.assertIn("not ejected", headline)
         self.assertIn("macOS refused to release it", detail)
         self.assertIn("Eject it in the Finder", detail)
         self.assertTrue(self.rec["eject_pending"])
@@ -1085,7 +1085,7 @@ class Eject(Importer):
         os.environ["FUJI_IMPORT_LOCKED"] = "1"
         self.f.announce_safe(self.rec, self.f.eject(self.rec, {}))
         self.assertEqual(self.runs, [])                     # not even tried: macOS would refuse
-        self.assertIn("still mounted", self.notes[-1][0])
+        self.assertIn("not ejected", self.notes[-1][0])
         self.assertIn("unlock", self.notes[-1][1])
         self.assertTrue(self.rec["eject_pending"])
         os.environ["FUJI_IMPORT_LOCKED"] = "0"              # unlocked: the next check ejects it and says so
@@ -1093,13 +1093,13 @@ class Eject(Importer):
         self.assertEqual(len(self.runs), 1)
         self.assertFalse(self.rec["eject_pending"])
         self.assertIn("you can take it out", self.notes[-1][1])
-        self.assertNotIn("still mounted", self.notes[-1][0])
+        self.assertNotIn("not ejected", self.notes[-1][0])
 
     def test_card_gone_says_nothing_about_ejecting(self):
         self.diskutil()
         shutil.rmtree(self.mount)
         self.f.announce_safe(self.rec, self.f.eject(self.rec, {}))
-        self.assertEqual(self.notes[-1][0], "✅ Everything from your 32 GB card is on Nextcloud")
+        self.assertEqual(self.notes[-1][0], "✅ Your 32 GB card is fully uploaded")
         self.assertNotIn("eject", self.notes[-1][1].lower())
         self.assertEqual(self.runs, [])
 
@@ -1108,7 +1108,7 @@ class Eject(Importer):
         self.rec.update(state="uploading", count=1, eject_pending=True)
         self.f.can_come_out = lambda rec, cfg: True
         self.f.retry_eject(self.rec, {})
-        self.assertIn("don't format it yet", self.notes[-1][0])
+        self.assertIn("Don't format your", self.notes[-1][0])
         self.assertNotIn("safe to format", self.notes[-1][0])
         self.assertFalse(self.rec["eject_pending"])
 
@@ -1166,8 +1166,8 @@ class EarlyRemoval(CardsComeOut):
         self.assertEqual(self.state(), "uploading")
         self.assertFalse((self.vols / "CARD").exists())
         self.assertEqual(self.ejects, 1)
-        self.assertIn("You can take out your", self.log())
-        self.assertIn("but don't format it yet", self.log())
+        self.assertIn("Ejected, you can take it out", self.log())
+        self.assertIn("Don't format your", self.log())
         self.assertNotIn("is safe to format", self.log())
         self.assertNotIn("Everything from", self.log())
         self.assertEqual(len(self.dest_files()), 3)
@@ -1179,11 +1179,11 @@ class EarlyRemoval(CardsComeOut):
         self.run_app("--check")
         self.assertEqual(self.state(), "safe")
         said = self.since(mark)
-        self.assertIn("Everything from your", said)
-        self.assertIn("All 3 files imported from it on", said)
-        self.assertIn("if you haven't taken photos on it since", said)
-        self.assertIn("its last photo should still be 100-0003", said)
-        self.assertIn("Insert it and Fuji Import will check", said)
+        self.assertIn("is fully uploaded", said)
+        self.assertIn("All 3 files imported on", said)
+        self.assertIn("only if you haven't shot on it since", said)
+        self.assertIn("its last photo in the camera should still be 100-0003", said)
+        self.assertIn("Insert the card to check", said)
         self.assertNotIn("is safe to format", said)
 
     def test_reinserted_unchanged_after_upload_is_safe_to_format(self):
@@ -1208,7 +1208,7 @@ class EarlyRemoval(CardsComeOut):
         self.assertEqual(self.state(), "uploading")
         self.assertIn("DSCF0004.RAF", self.dest_files())
         self.assertNotIn("is safe to format", self.since(mark))
-        self.assertIn("You can take out your", self.since(mark))
+        self.assertIn("Ejected, you can take it out", self.since(mark))
 
     def test_card_reinserted_while_uploading_is_told_copied_again(self):
         self.copied_card()
@@ -1216,7 +1216,7 @@ class EarlyRemoval(CardsComeOut):
         mark = len(self.log())
         self.run_app()
         self.assertEqual(self.state(), "uploading")
-        self.assertIn("You can take out your", self.since(mark))
+        self.assertIn("Ejected, you can take it out", self.since(mark))
         self.assertNotIn("is safe to format", self.since(mark))
         self.assertEqual(self.ejects, 2)
 
@@ -1224,8 +1224,8 @@ class EarlyRemoval(CardsComeOut):
         self.config(eject_when_copied=False)
         self.copied_card()
         self.assertTrue((self.vols / "CARD" / "DCIM").is_dir())
-        self.assertIn("is copied, but don't format it yet", self.log())
-        self.assertIn("you can eject it (Eject Card, or in the Finder)", self.log())
+        self.assertIn("Every file is copied to this Mac and checked", self.log())
+        self.assertIn("so you can eject the card and take it out", self.log())
         self.uploads("uploaded")
         self.run_app("--check")
         self.assertFalse((self.vols / "CARD").exists())
@@ -1241,19 +1241,19 @@ class EarlyRemoval(CardsComeOut):
         self.run_app()
         self.assertTrue((self.vols / "CARD" / "DCIM").is_dir())
         self.assertEqual(self.ejects, 0)
-        self.assertIn("Please do not format the card yet", self.log())
-        self.assertNotIn("You can take out", self.log())
+        self.assertIn("Don't format your", self.log())
+        self.assertNotIn("Ejected, you can take it out", self.log())
 
     def test_locked_mac_ejects_after_unlock_and_still_says_copied(self):
         os.environ["FUJI_IMPORT_LOCKED"] = "1"
         self.copied_card()
         self.assertTrue((self.vols / "CARD" / "DCIM").is_dir())
-        self.assertIn("still mounted: don't format it", self.log())
+        self.assertIn("Not ejected: ", self.log())
         os.environ["FUJI_IMPORT_LOCKED"] = "0"
         mark = len(self.log())
         self.run_app("--check")
         self.assertFalse((self.vols / "CARD").exists())
-        self.assertIn("You can take out your", self.since(mark))
+        self.assertIn("Ejected, you can take it out", self.since(mark))
         self.assertNotIn("safe to format", self.since(mark).replace('"safe to format" notification', ""))
 
     def test_upload_failing_after_removal_still_says_do_not_format(self):
@@ -1262,7 +1262,7 @@ class EarlyRemoval(CardsComeOut):
         self.uploads("error:quota exceeded")
         self.run_app("--check")
         self.assertEqual(self.state(), "uploading")
-        self.assertEqual(self.warnings("Please do not format your"), 1)
+        self.assertEqual(self.warnings("Don't format your"), 1)
         self.assertIn("quota exceeded", self.log())
         self.assertNotIn("is safe to format", self.log())
 
@@ -1359,7 +1359,7 @@ class FlaggedCardOut(CardsComeOut):
         self.run_app()
         self.run_app("--check")
         said = self.since(mark)
-        self.assertEqual(said.count("Everything from your"), 1)
+        self.assertEqual(said.count("is fully uploaded"), 1)
         self.assertNotIn("is safe to format", said)     # the card is out: not called safe outright
         self.assertEqual(self.f.load_checks(), {})
 
@@ -1368,7 +1368,7 @@ class FlaggedCardOut(CardsComeOut):
         photo.write_bytes(b"x" * len(self.kept))        # same name and size, other content
         self.run_app()
         self.assertEqual(self.state(), "check")
-        self.assertNotIn("Everything from your", self.log())
+        self.assertNotIn("is fully uploaded", self.log())
 
     def test_back_but_not_uploaded_waits(self):
         photo = self.flagged()
@@ -1376,7 +1376,7 @@ class FlaggedCardOut(CardsComeOut):
         self.uploading(photo)
         self.run_app()
         self.assertEqual(self.state(), "uploading")
-        self.assertNotIn("Everything from your", self.log())
+        self.assertNotIn("is fully uploaded", self.log())
         self.uploads("uploaded")
         self.run_app("--check")
         self.assertEqual(self.state(), "safe")
@@ -1468,7 +1468,7 @@ class NoPhotos(Importer):
         (vol / "PRIVATE" / "M4ROOT" / "CLIP").mkdir(parents=True)
         (vol / "PRIVATE" / "M4ROOT" / "CLIP" / "C0001.MP4").write_bytes(b"x")
         self.run_app()
-        self.assertIn("It holds 1 file that Fuji Import doesn't import (PRIVATE/M4ROOT/CLIP/C0001.MP4)", self.log())
+        self.assertIn("It has 1 file Fuji Import doesn't copy (PRIVATE/M4ROOT/CLIP/C0001.MP4)", self.log())
 
     def test_usb_stick_is_not_told_but_not_looked_at_again(self):
         self.bus = "USB"
@@ -1579,12 +1579,12 @@ class Buttons(CardsComeOut):
         real = self.f.notify
 
         def notify(headline, detail="", kind="start", card=None, actions=()):
-            self.notes.append((headline, list(actions), kind))
+            self.notes.append((headline, list(actions), kind, detail))
             real(headline, detail, kind, card, actions)
         self.f.notify = notify
 
     def note(self, text):
-        found = [a for h, a, _ in self.notes if text in h]
+        found = [n[1] for n in self.notes if text in n[0] or text in n[3]]   # headline or detail
         self.assertTrue(found, f"no notification with {text!r}: {self.notes}")
         return found[-1]
 
@@ -1595,18 +1595,18 @@ class Buttons(CardsComeOut):
     def test_review_photos_offered_once_copied(self):
         self.copied_card()
         review = [f"review={self.dest}"]
-        self.assertEqual(self.note("Uploading from your"), review)     # as soon as the copy is done
-        self.assertEqual(self.note("You can take out your"), review)
+        self.assertEqual(self.note("now uploading to"), review)     # as soon as the copy is done
+        self.assertEqual(self.note("Ejected, you can take it out"), review)
         self.uploads("uploaded")
         self.run_app("--check")
-        self.assertEqual(self.note("Everything from your"), review)
+        self.assertEqual(self.note("is fully uploaded"), review)
         self.assertNotIn("Opening Fuji Cull", self.log())
 
     def test_open_setting_opens_fuji_cull_once(self):
         self.config(after_import="open")
         self.copied_card()
         self.assertEqual(self.log().count(f"Opening Fuji Cull on {self.dest}"), 1)
-        self.assertEqual(self.note("You can take out your"), [])
+        self.assertEqual(self.note("Ejected, you can take it out"), [])
         self.reinsert()
         self.run_app()                                  # nothing new on it: not opened again
         self.assertEqual(self.log().count("Opening Fuji Cull"), 1)
@@ -1614,7 +1614,7 @@ class Buttons(CardsComeOut):
     def test_none_setting_offers_nothing(self):
         self.config(after_import="none")
         self.copied_card()
-        self.assertEqual(self.note("Uploading from your"), [])
+        self.assertEqual(self.note("now uploading to"), [])
         self.assertNotIn("Opening Fuji Cull", self.log())
 
     def test_nothing_new_on_the_card_no_review(self):
@@ -1630,11 +1630,11 @@ class Buttons(CardsComeOut):
         self.copied_card()
         cid = self.card_id()
         self.assertTrue((self.vols / "CARD" / "DCIM").is_dir())
-        self.assertEqual(self.note("is copied, but don't format it yet"), [f"review={self.dest}", f"eject={cid}"])
+        self.assertEqual(self.note("so you can eject the card"), [f"review={self.dest}", f"eject={cid}"])
         self.run_app("--eject", cid)
         self.assertEqual(self.ejects, 1)
         self.assertFalse((self.vols / "CARD").exists())
-        self.assertIn("don't format it yet", self.notes[-1][0])     # ejected is not safe to format
+        self.assertIn("Don't format your", self.notes[-1][0])     # ejected is not safe to format
         self.assertEqual(self.notes[-1][2], "progress")    # the click is answered by the card leaving: no banner
         self.assertEqual(self.state(), "uploading")
         self.assertNotIn("is safe to format", self.log())
@@ -1648,7 +1648,7 @@ class Buttons(CardsComeOut):
         self.assertIn(f"eject={self.card_id()}", self.note("is safe to format"))
         self.run_app("--eject", self.card_id())
         self.assertEqual(self.ejects, 1)
-        self.assertRegex(self.notes[-1][0], r"^✅ Your .* is ejected and safe to format$")
+        self.assertRegex(self.notes[-1][0], r"^✅ .* card ejected, safe to format$")
         self.assertEqual(self.notes[-1][2], "progress")
 
     def test_eject_button_leaves_a_card_that_still_needs_checking(self):
@@ -1680,7 +1680,7 @@ class Buttons(CardsComeOut):
             self.run_app("--check")
         self.assertEqual(self.ejects, 1)
         self.assertFalse((self.vols / "CARD").exists())
-        self.assertIn("You can take out your", self.notes[-1][0])
+        self.assertIn("Don't format your", self.notes[-1][0])
         self.assertEqual(self.notes[-1][2], "start")       # ejected later, by itself: told with a banner
 
 
@@ -1762,7 +1762,7 @@ class BackupAlerts(Importer):
 
     def test_write_failure_names_nextcloud(self):
         headline, detail = self.write_fails()
-        self.assertEqual(headline, "⚠️ Your settings could not be backed up")
+        self.assertEqual(headline, "⚠️ Settings not backed up")
         self.assertIn("FujiImport folder is available in Nextcloud", detail)
 
     def test_write_failure_names_icloud_drive(self):
@@ -1773,19 +1773,19 @@ class BackupAlerts(Importer):
 
     def test_upload_delay_names_nextcloud(self):
         headline, detail = self.not_uploaded()
-        self.assertEqual(headline, "⚠️ Your settings backup has not reached Nextcloud")
-        self.assertIn("check that Nextcloud is running", detail)
+        self.assertEqual(headline, "⚠️ Settings backup hasn't reached Nextcloud")
+        self.assertIn("Check that Nextcloud is running", detail)
 
     def test_upload_delay_names_icloud_drive(self):
         self.icloud()
         headline, detail = self.not_uploaded()
-        self.assertEqual(headline, "⚠️ Your settings backup has not reached iCloud Drive")
-        self.assertIn("check that iCloud Drive is running", detail)
+        self.assertEqual(headline, "⚠️ Settings backup hasn't reached iCloud Drive")
+        self.assertIn("Check that iCloud Drive is running", detail)
 
     def test_backup_folder_outside_any_drive_is_called_your_cloud_drive(self):
         self.config(backup_dir=str(self.t / "Elsewhere/FujiImport"))
         headline, detail = self.not_uploaded()
-        self.assertEqual(headline, "⚠️ Your settings backup has not reached your cloud drive")
+        self.assertEqual(headline, "⚠️ Settings backup hasn't reached your cloud drive")
 
     def test_drive_names(self):
         L = Path("/Users/x/Library")
@@ -1943,7 +1943,7 @@ class SwappedByNextcloud(Importer):
         p.write_bytes(data)             # its own copy: same photo, new file
         self.run_app("--check")
         self.assertEqual(self.state(), "safe")
-        self.assertEqual(self.warnings("Please check"), 0)
+        self.assertEqual(self.warnings("Check before formatting"), 0)
         self.assertEqual(self.f.load_checks(), {})
         self.assertIn("DSCF0002.RAF is back", self.log())
 
@@ -1954,11 +1954,11 @@ class SwappedByNextcloud(Importer):
         self.run_app("--check")
         self.run_app("--check")
         self.assertEqual(self.state(), "uploading")
-        self.assertEqual(self.warnings("Please check"), 0)
+        self.assertEqual(self.warnings("Check before formatting"), 0)
         self.grace_over()
         self.run_app("--check")
         self.assertEqual(self.state(), "check")
-        self.assertEqual(self.warnings("Please check before formatting"), 1)
+        self.assertEqual(self.warnings("Check before formatting"), 1)
         self.assertNotIn("is safe to format", self.log())
 
     def test_deleted_waits_then_asks_to_check(self):
@@ -1970,7 +1970,7 @@ class SwappedByNextcloud(Importer):
         self.run_app("--check")
         self.assertEqual(self.state(), "check")
         self.run_app("--check")
-        self.assertEqual(self.warnings("Please check before formatting"), 1)
+        self.assertEqual(self.warnings("Check before formatting"), 1)
         self.assertNotIn("is safe to format", self.log())
 
     def test_back_but_not_uploaded_keeps_waiting(self):
@@ -2060,14 +2060,14 @@ class OneSurfacePerEvent(Importer):
         return self.sent.read_text().split() if self.sent.exists() else []
 
     def test_problem_is_one_alert_and_a_quiet_update(self):
-        self.f.notify("⚠️ Please check before formatting your card", "1 file moved", "problem")
-        self.assertEqual(self.alerts, ["Please check before formatting your card"])
+        self.f.notify("⚠️ Check before formatting your card", "1 file moved", "problem")
+        self.assertEqual(self.alerts, ["Check before formatting your card"])
         self.assertEqual(self.kinds(), ["progress"])
         self.assertEqual(self.scripts, [])
 
     def test_problem_without_notifications_is_still_alerted_once(self):
         self.f.NOTIFIER = self.home / "no-app"
-        self.f.notify("⚠️ Please do not format your card", "", "problem")
+        self.f.notify("⚠️ Don't format your card", "", "problem")
         self.assertEqual(len(self.alerts), 1)
         self.assertEqual(self.scripts, [])
 
@@ -2127,7 +2127,7 @@ class SwapStress(Importer):
         self.assertNotIn("is safe to format", self.log()) if expect_state != "safe" else None
 
     def no_warning(self):
-        self.assertEqual(self.warnings("Please check"), 0, self.log())
+        self.assertEqual(self.warnings("Check before formatting"), 0, self.log())
         self.assertEqual(self.f.load_checks(), {})
 
     # ------------------------------------------------ the cloud client swaps files
@@ -2275,7 +2275,7 @@ class SwapStress(Importer):
         self.check("check")
         for _ in range(3):
             self.check("check")
-        self.assertEqual(self.warnings("Please check before formatting"), 1)
+        self.assertEqual(self.warnings("Check before formatting"), 1)
         p.write_bytes(data)                     # the cloud client finally puts it back
         self.check("safe")
         self.assertEqual(self.f.load_checks(), {})
@@ -2322,7 +2322,7 @@ class SwapStress(Importer):
         self.check("uploading")
         self.age_suspects(self.GRACE + 1)
         self.check("check")
-        self.assertEqual(self.warnings("Please check before formatting"), 1)
+        self.assertEqual(self.warnings("Check before formatting"), 1)
         self.assertEqual(len(self.f.load_checks()), 1)
         self.assertIn(lost.name, next(iter(self.f.load_checks())))
         self.assertNotIn("is safe to format", self.log())

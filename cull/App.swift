@@ -776,6 +776,7 @@ final class CullModel: ObservableObject {
         guard !cloudBusy, !photos.isEmpty else { return }
         cloudBusy = true
         let items = photos.map { ($0.id, $0.members) }
+        let drive = folder.flatMap { CloudDrive.name($0.path) } ?? "Nextcloud"
         Task.detached(priority: .utility) {
             var files: [URL: CloudState] = [:], perPhoto: [String: CloudState] = [:]
             for (id, urls) in items {
@@ -783,7 +784,8 @@ final class CullModel: ObservableObject {
                 for (u, st) in zip(urls, states) { files[u] = st }
                 perPhoto[id] = SyncSummary.worst(states)
             }
-            let summary = SelfSnapshot.syncOverride ?? SyncSummary(Array(files.values))
+            var summary = SelfSnapshot.syncOverride ?? SyncSummary(Array(files.values))
+            summary.drive = drive
             let byFile = files, byPhoto = perPhoto      // constants for the main actor (Swift 6 capture rule)
             await MainActor.run {
                 self.cloudBusy = false
@@ -1528,7 +1530,7 @@ final class CullModel: ObservableObject {
                 self.startMoving(confirmed)
             } else {
                 self.trashStep = nil
-                self.status = "Nothing moved: Fuji Cull needs your OK for \(s.folder.lastPathComponent) once. ⌘⌫ asks again."
+                self.status = "Nothing moved. Fuji Cull needs your OK for \(s.folder.lastPathComponent) once. Press ⌘⌫ to ask again."
             }
         }
     }
@@ -1755,7 +1757,7 @@ final class CullModel: ObservableObject {
     func openInAffinity() {
         guard let p = selected, let url = p.raw ?? p.jpeg else { return }
         guard let app = Self.affinity(for: url) else {
-            status = "Affinity wasn't found. Use Open With in Finder (⇧⌘R shows the file)."
+            status = "Affinity isn't installed. Press ⇧⌘R to show the file in the Finder, then use Open With."
             NSSound.beep()
             return
         }
@@ -3407,7 +3409,9 @@ enum Details {
             let size = stat(url.path, &st) == 0 ? ExifFormat.bytes(Int64(st.st_size)) : "?"
             let where_: String = {
                 switch cloud[url] {
-                case .uploaded?: return FullImages.isLocal(url) ? "on Nextcloud and this Mac" : "on Nextcloud, online only"
+                case .uploaded?:
+                    let drive = CloudDrive.name(url.path) ?? "the cloud drive"
+                    return FullImages.isLocal(url) ? "on \(drive) and this Mac" : "on \(drive), online only"
                 case .uploading?: return "uploading"
                 case .waiting?: return "waiting to upload"
                 case .error(let m)?: return "upload error: \(m)"
@@ -3817,7 +3821,7 @@ struct TrashSheet: View {
                         .foregroundStyle(.primary)
                 }
                 if let d = model.lastDenial {
-                    Label("Last try, macOS refused to let Fuji Cull move files here (\(d.detail)). If you haven't changed its access since, this will stop again.",
+                    Label("Last time, macOS didn't let Fuji Cull move files here (\(d.detail)). Unless you've changed its access, this will stop again.",
                           systemImage: "lock")
                         .foregroundStyle(.orange)
                 }
@@ -3830,7 +3834,8 @@ struct TrashSheet: View {
                           systemImage: "exclamationmark.icloud")
                         .foregroundStyle(.orange)
                 }
-                Label("⌘Z puts them back until you quit. After that, Fuji Cull's trash log lists them, and Nextcloud keeps its own trash.",
+                Label("⌘Z puts them back until you quit. After that, they're in Fuji Cull's trash log"
+                      + (model.folder.flatMap { CloudDrive.name($0.path) }.map { ", and in \($0)'s own trash." } ?? "."),
                       systemImage: "arrow.uturn.backward")
                     .foregroundStyle(.secondary)
             }
@@ -4048,7 +4053,7 @@ struct TrashPermissionSheet: View {
 /// Shortcuts (⌘/), so the footer itself only needs the few keys used all the time.
 enum KeyList {
     static let groups: [(title: String, keys: [(String, String)])] = [
-        ("Mark", [("P", "Pick"), ("X", "Delete (both files of a pair)"), ("J", "Keep the JPEG"), ("R", "Keep the RAW"), ("U", "Clear the mark"),
+        ("Mark", [("P", "Pick"), ("X", "Delete JPEG and RAW"), ("J", "Keep the JPEG"), ("R", "Keep the RAW"), ("U", "Clear the mark"),
                   ("E", "Add to or remove from To Edit")]),
         ("Select", [("⌘A", "Select all"), ("⇧ ←  →  ↑  ↓", "Select more"), ("⌘-click, ⇧-click", "Add a photo, or a run"),
                     ("Drag", "Select what the rectangle covers"), ("Esc", "Select one photo again")]),

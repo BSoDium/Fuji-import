@@ -1162,6 +1162,8 @@ enum CloudState: Equatable {
 struct SyncSummary: Equatable {
     var total = 0, uploaded = 0, pending = 0, errors = 0, local = 0
     var firstError: String?
+    /// The cloud drive's name, as the person knows it ("Nextcloud", "iCloud Drive"…), set from the folder.
+    var drive = "Nextcloud"
 
     init(_ states: [CloudState] = []) {
         for s in states {
@@ -1178,10 +1180,10 @@ struct SyncSummary: Equatable {
 
     var text: String {
         if total == 0 { return "No photos" }
-        if local == total { return "Not in Nextcloud" }
-        if errors > 0 { return "Nextcloud: \(errors) upload error\(errors == 1 ? "" : "s")" }
-        if pending > 0 { return "Nextcloud: uploading \(pending) of \(total)" }
-        return "Nextcloud: all uploaded"
+        if local == total { return "Not in a cloud drive" }
+        if errors > 0 { return "\(drive): \(errors) upload error\(errors == 1 ? "" : "s")" }
+        if pending > 0 { return "\(drive): uploading \(pending) of \(total)" }
+        return "\(drive): all uploaded"
     }
 
     /// The state as the Finder and iCloud Drive show it: an SF Symbol, a few words for under the folder's name,
@@ -1196,7 +1198,7 @@ struct SyncSummary: Equatable {
 
     var short: String {
         if total == 0 { return "No photos" }
-        if local == total { return "Not in Nextcloud" }
+        if local == total { return "Not in a cloud drive" }
         if errors > 0 { return "\(errors) upload error\(errors == 1 ? "" : "s")" }
         if pending > 0, let percent { return "\(uploaded.formatted()) of \(inCloud.formatted()) uploaded · \(percent)%" }
         return "Uploaded"
@@ -1218,13 +1220,13 @@ struct SyncSummary: Equatable {
 
     var detail: String {
         if total == 0 { return "No photos in this folder" }
-        if local == total { return "This folder isn't in Nextcloud: nothing here is uploaded" }
-        if errors > 0 { return "Nextcloud couldn't upload \(errors) file\(errors == 1 ? "" : "s")" + (firstError.map { ": \($0)" } ?? "") }
+        if local == total { return "This folder isn't in a cloud drive, so nothing here is uploaded" }
+        if errors > 0 { return "\(drive) couldn't upload \(errors) file\(errors == 1 ? "" : "s")" + (firstError.map { ": \($0)" } ?? "") }
         if pending > 0 {
-            return "Nextcloud has \(uploaded.formatted()) of \((total - local).formatted()) files and is still uploading \(pending.formatted()). "
+            return "\(drive) has \(uploaded.formatted()) of \((total - local).formatted()) files and is still uploading \(pending.formatted()). "
                 + "Those can't go to the Trash until it has them."
         }
-        return "Nextcloud has all \(total) files"
+        return "\(drive) has all \(total) files"
     }
 
     /// The photo's worst state: an error, then a pending upload, else its files' common state.

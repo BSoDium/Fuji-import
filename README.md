@@ -95,17 +95,19 @@ Insert a card. That's it. Each card gets **one notification that updates itself*
 | You see | Meaning |
 |---|---|
 | 📥 **Importing from your 32 GB card** | Photos are being copied to your Mac. Keep the card in. |
-| ☁️ **You can take out your 32 GB card, but don't format it yet** | Every photo is copied to the Mac and checked, and the card has been ejected. The upload to Nextcloud carries on without it. **Do not format.** |
-| ✅ **Everything from your 32 GB card is on Nextcloud** | The upload finished after you took the card out. Fuji Import can't see the card any more, so format it only if you haven't taken photos on it since (its last photo in playback should still be the one named). Or put it back in and let Fuji Import check and say "safe to format". |
-| ✅ **Your 32 GB card is safe to format** | Every photo on it is on Nextcloud. The card has been ejected, so you can put it back in the camera and format it. |
-| ✅ **…safe to format, still mounted** | Safe, but macOS couldn't eject the card (or the Mac was locked). Eject it in the Finder, or wait: Fuji Import tries again every 5 minutes. |
-| **No photos on your 32 GB card** | The card holds nothing to import (no `DCIM` folder, or an empty one). Nothing was copied. If you took photos, check in the camera which card it saved them to. Told once each time the card goes in, with an **Eject Card** button. |
-| ⚠️ **Please do not format your 32 GB card** | Something went wrong. It opens an alert that stays until you close it, so it can't be missed; the notification is only updated quietly, so you don't get it twice. |
-| ⚠️ **Please check before formatting** | Some files on the card may not be on Nextcloud (for example a video type Fuji Import doesn't copy, or a photo you deleted before it finished uploading). The message lists them. |
+| ☁️ **Don't format your 32 GB card yet** | Copied, now uploading. When the message starts with *Ejected, you can take it out*, every photo is copied to the Mac and checked, and the upload carries on without the card. **Don't format it.** |
+| ✅ **Your 32 GB card is fully uploaded** | The upload finished after you took the card out. Fuji Import can't see the card any more, so format it only if you haven't shot on it since (its last photo in playback should still be the one named). Or put it back in and Fuji Import checks it. |
+| ✅ **Your 32 GB card is safe to format** | Every photo on it is on your cloud drive. The card is ejected, so you can put it back in the camera and format it. |
+| ✅ **32 GB card safe to format, not ejected** | Safe, but macOS couldn't eject the card (or the Mac was locked). Eject it in the Finder before you take it out. |
+| **No photos on your 32 GB card** | Nothing to import (no `DCIM` folder, or an empty one). If you took photos, check which card the camera saved them to. Shown once each time the card goes in, with an **Eject Card** button. |
+| ⚠️ **Don't format your 32 GB card** | Something went wrong. An alert stays up until you close it, so it can't be missed; the notification only updates quietly, so you don't get it twice. |
+| ⚠️ **Check before formatting your 32 GB card** | Some files on the card may not be on your cloud drive (for example a video type Fuji Import doesn't copy, or a photo you deleted before it finished uploading). The message lists them. |
+
+Headlines are short and lead with the verdict, because a banner shows its title on one line.
 
 Only "safe to format" and problems make a sound. If you close the lid or lose the connection, Fuji Import carries on where it left off.
 
-Once photos are copied, the notification has a **Review Photos** button, which opens [Fuji Cull](#fuji-cull-preview) on them (when it is installed) so you can sort them while they upload. A card left in because you eject cards yourself gets an **Eject Card** button. When the button ejects the card, its notification quietly changes to a short "ejected" (still "don't format it yet" until it is safe to format), without a second banner; only a card that couldn't be ejected is told about again. Ejecting a card never makes it safe to format: wait for "safe to format".
+Once photos are copied, the notification has a **Review Photos** button, which opens [Fuji Cull](#fuji-cull-preview) on them (when it is installed) so you can sort them while they upload. A card left in because you eject cards yourself gets an **Eject Card** button. When the button ejects the card, its notification quietly updates to say so (still "Don't format" until it is safe to format), without a second banner; only a card that couldn't be ejected is told about again. Ejecting a card never makes it safe to format: wait for "safe to format".
 
 **To check where things stand,** open **Fuji Import** from Spotlight or `Applications` in your home folder. It imports any card that's in, and tells you whether uploads are finished.
 
