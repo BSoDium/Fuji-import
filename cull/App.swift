@@ -1480,6 +1480,22 @@ final class CullModel: ObservableObject {
         selection = b[2]
     }
 
+    /// For the self-snapshots of bulk marking (demo only, FUJI_CULL_SNAPSHOT_BULK=select|mark): a run of new entries
+    /// that takes in a closed stack is selected; "mark" then marks them all Delete both, as X would.
+    func snapshotBulk(_ how: String) {
+        guard isDemo else { return }
+        let ids = navigationIDs
+        let start = entries.firstIndex { if case .stack = $0 { return true }; return false }.map { max(0, $0 - 3) } ?? 0
+        let run = Array(ids.dropFirst(start).prefix(9))
+        guard run.count > 1 else { return }
+        autoSelecting = true
+        selection = run[0]
+        autoSelecting = false
+        anchor = run[0]
+        setMulti(Set(run))
+        if how == "mark" { markSelection(.reject) }
+    }
+
     /// A refusal as macOS gives it, for the demo and the snapshots: the permission dialog without a real refusal.
     func showDemoDenial() {
         let e = NSError(domain: NSCocoaErrorDomain, code: NSFileWriteNoPermissionError,
@@ -4851,6 +4867,7 @@ enum SelfSnapshot {
                 }
             }
             if env["FUJI_CULL_SNAPSHOT_LOUPE"] == "burst" { CullModel.current?.snapshotLoupeBurst() }
+            if let b = env["FUJI_CULL_SNAPSHOT_BULK"] { CullModel.current?.snapshotBulk(b) }
             var report = "window: \(Int(window.frame.width))x\(Int(window.frame.height)) title: \(window.title) subtitle: \(window.subtitle)\n"
             let original = window.toolbar?.displayMode
             if let tb = window.toolbar {
