@@ -265,6 +265,13 @@ def drive_name(root):
     return {"GoogleDrive": "Google Drive", "OneDrive": "OneDrive", "Dropbox": "Dropbox"}.get(name, name or "Your cloud drive")
 
 
+def drive_label(path):
+    """The cloud drive holding path by name ("Nextcloud", "iCloud Drive"…), for a message; "your cloud drive" if
+    path is in none (a backup folder set by hand)."""
+    root = cloud_root(path)
+    return drive_name(root) if root else "your cloud drive"
+
+
 def backup_dir(cfg):
     d = cfg.get("backup_dir")
     return Path(d).expanduser() if d else None
@@ -393,7 +400,7 @@ def backup_state(cfg):
         if not flag.exists():   # warn once, not on every run, until a backup works again
             flag.touch()
             notify("⚠️ Your settings could not be backed up", "Your photos are not affected. Please check that the "
-                   f"{b.name} folder is available on Nextcloud.")
+                   f"{b.name} folder is available in {drive_label(b)}.")
     else:
         (HOME_DIR / "backup-failed").unlink(missing_ok=True)
 
@@ -418,8 +425,9 @@ def check_backup():
     if age >= BACKUP_GRACE and time.time() - waiting["warned"] >= 86400:
         waiting["warned"] = time.time()
         write_atomically(BACKUP_PENDING, json.dumps(waiting) + "\n")
-        notify("⚠️ Your settings backup has not reached Nextcloud", f"It has been waiting for {hours(age)}. Your photos "
-               "are not affected. Please check that Nextcloud is running and shows no errors.", "problem")
+        drive = drive_label(waiting["path"])
+        notify(f"⚠️ Your settings backup has not reached {drive}", f"It has been waiting for {hours(age)}. Your photos "
+               f"are not affected. Please check that {drive} is running and shows no errors.", "problem")
 
 
 def choose_folder(cfg, why="Please choose where your photos should be saved."):

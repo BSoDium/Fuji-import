@@ -9,6 +9,19 @@ dialog() {  # dialog "message" -> shows a Mac dialog with an OK button
     /usr/bin/osascript -e 'on run a' -e 'display dialog (item 1 of a) buttons {"OK"} default button 1 with title "Fuji Import" with icon note' -e 'end run' "$1" >/dev/null 2>&1
 }
 finish() { say "You can close this window."; exit "${1:-0}"; }
+# True when a cloud drive holds the settings backup of an earlier setup, in any style install.sh restores from:
+# backup-*.json (current) or config.json (earlier versions), in a File Provider drive or in iCloud Drive.
+# A pattern that matches nothing stays as written and is no file, so any one match is enough.
+previous_backup() {
+    local f
+    for f in "$HOME"/Library/CloudStorage/*/FujiImport/backup-*.json \
+             "$HOME"/Library/CloudStorage/*/FujiImport/config.json \
+             "$HOME/Library/Mobile Documents/com~apple~CloudDocs/FujiImport"/backup-*.json \
+             "$HOME/Library/Mobile Documents/com~apple~CloudDocs/FujiImport/config.json"; do
+        [ -f "$f" ] && return 0
+    done
+    return 1
+}
 
 clear
 say "Fuji Import installer"
@@ -29,8 +42,7 @@ DATA="$HOME/Library/Application Support/FujiImport"
 FOLDER=""
 if [ -f "$DATA/config.json" ] && grep -q '"destination"' "$DATA/config.json"; then
     say "Fuji Import is already set up on this Mac: updating it. Your settings and photo folder are kept."
-elif ls "$HOME"/Library/CloudStorage/*/FujiImport/backup-*.json "$HOME"/Library/CloudStorage/*/FujiImport/config.json \
-        "$HOME/Library/Mobile Documents/com~apple~CloudDocs/FujiImport"/backup-*.json >/dev/null 2>&1; then
+elif previous_backup; then
     say "Found the settings of a previous installation in your cloud folder: restoring them."
 else
     # 2. A new setup: ask where photos should go.

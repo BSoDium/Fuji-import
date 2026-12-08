@@ -945,6 +945,24 @@ test("status names: a few, then how many more") {
     check(Bulk.names(["A", "B", "C", "D", "E"]) == "A, B, C and 2 more", Bulk.names(["A", "B", "C", "D", "E"]))
 }
 
+test("cloud drives: CloudStorage providers and iCloud Drive count, other folders don't") {
+    let h = "/Users/someone"
+    check(CloudDrive.root("\(h)/Library/CloudStorage/Nextcloud-cloud.example.org/Photos/2026")
+          == "\(h)/Library/CloudStorage/Nextcloud-cloud.example.org", "nextcloud root")
+    check(CloudDrive.root("\(h)/Library/Mobile Documents/com~apple~CloudDocs/Photos")
+          == "\(h)/Library/Mobile Documents/com~apple~CloudDocs", "icloud root")
+    check(CloudDrive.contains("\(h)/Library/Mobile Documents/com~apple~CloudDocs/Photos/"), "trailing slash")
+    check(!CloudDrive.contains("\(h)/Pictures/Fuji"), "plain folder")
+    check(!CloudDrive.contains("\(h)/Library/CloudStorage"), "the CloudStorage folder itself is no drive")
+    check(!CloudDrive.contains("/Volumes/CloudStorage/Photos"), "a folder merely named CloudStorage")
+    check(CloudDrive.name("\(h)/Library/CloudStorage/Nextcloud-cloud.example.org/Photos") == "Nextcloud", "nextcloud name")
+    check(CloudDrive.name("\(h)/Library/CloudStorage/GoogleDrive-a@b.c/My Drive/P") == "Google Drive", "google name")
+    check(CloudDrive.name("\(h)/Library/CloudStorage/Dropbox/P") == "Dropbox", "dropbox name")
+    check(CloudDrive.name("\(h)/Library/CloudStorage/OneDrive-Personal/P") == "OneDrive", "onedrive name")
+    check(CloudDrive.name("\(h)/Library/Mobile Documents/com~apple~CloudDocs/P") == "iCloud Drive", "icloud name")
+    check(CloudDrive.name("\(h)/Pictures") == nil, "no name outside")
+}
+
 try? fm.removeItem(at: runRoot)
 print("\n\(passed) checks passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

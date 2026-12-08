@@ -3691,7 +3691,8 @@ struct TrashFlowSheet: View {
             case .checking(let n)?:
                 TrashProgress(title: "Checking \(n.formatted()) marked photo\(n == 1 ? "" : "s")…",
                               detail: model.folder.map(FolderAccess.isCloud) == true
-                                ? "Listing the folder and asking Nextcloud which files it has." : "Listing the folder.",
+                                ? "Listing the folder and asking \(model.folder.flatMap { CloudDrive.name($0.path) } ?? "the cloud drive") which files it has."
+                                : "Listing the folder.",
                               fraction: nil)
             case .confirm(let plan)?:
                 TrashSheet(plan: plan)
@@ -3887,12 +3888,12 @@ struct TrashSheet: View {
 
 /// Access to the photo folder that survives relaunches and rebuilds. A folder the user picks in the Open dialog
 /// counts, for macOS, as the user's own choice, which is what moving files in a cloud (File Provider) folder such as
-/// Nextcloud can need; the bookmark keeps that choice. Folders outside ~/Library/CloudStorage need nothing.
+/// Nextcloud or iCloud Drive can need; the bookmark keeps that choice. Folders outside a cloud drive need nothing.
 enum FolderAccess {
     private static func key(_ url: URL) -> String { "folderBookmark:" + url.standardizedFileURL.path }
     private static var active: URL?
 
-    static func isCloud(_ url: URL) -> Bool { url.standardizedFileURL.path.contains("/Library/CloudStorage/") }
+    static func isCloud(_ url: URL) -> Bool { CloudDrive.contains(url.standardizedFileURL.path) }
 
     static func needsGrant(_ url: URL) -> Bool {
         if Demo.isDemo(url) { return Demo.state.askAccess }     // the demo pretends, when asked to
@@ -3969,7 +3970,7 @@ struct TrashPermissionSheet: View {
                         detail: Text("Nothing else was tried. Your photos are where they were, and every mark is kept."))
 
             VStack(alignment: .leading, spacing: 10) {
-                step(1, "Open Privacy & Security, then Files & Folders, and turn on Fuji Cull’s access to Nextcloud.")
+                step(1, "Open Privacy & Security, then Files & Folders, and turn on Fuji Cull’s access to \(model.folder.flatMap { CloudDrive.name($0.path) } ?? "your cloud drive").")
                 step(2, (model.folder.map(FolderAccess.isCloud) ?? false)
                      ? "Still refused? Click Allow Folder Again… below and select the photo folder. If that doesn’t help, clear the old approval: copy the command below, paste it in Terminal and press Return."
                      : "If Fuji Cull isn’t listed, or its access is already on, clear its old approval: copy the command below, paste it in Terminal and press Return.")
