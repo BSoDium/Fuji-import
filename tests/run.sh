@@ -193,7 +193,35 @@ run; grep -qx canon "$T/dest/IMG_0001.JPG" 2>/dev/null && ok "FAT card with DCIM
 [ ! -e "$T/dest/IMG_0002.JPG" ] && ok "Mac disk with the same folders ignored" || bad "Mac disk imported as a card"
 hdiutil detach -force -quiet "$OTHER"; hdiutil detach -force -quiet "$MAC"
 
-echo "16. After import: Nextcloud edits, deletions, clock shifts, checksums, other makes (tests/test_importer.py)"
+echo "16. A card with no photos is told about once per insertion, and the LaunchAgent starts Fuji Import for it"
+export FUJI_IMPORT_CARD_BUSES="Disk Image"     # virtual cards count as cards in a reader
+BLANK="$T/vols/NO NAME"; mkcard "$T/blank.dmg" 50m "$BLANK"; mkdir -p "$BLANK/ACTIVITY"; echo POW-ON > "$BLANK/ACTIVITY/0001.LOG"
+agent() { FUJI_IMPORT_OPEN=echo FUJI_IMPORT_AGENT_DELAY=0 /bin/sh agent.sh; }
+told() { grep -c "No photos on your" "$T/home/import.log"; }
+L=$(wc -l < "$T/home/import.log")
+[ -n "$(agent)" ] && ok "LaunchAgent starts Fuji Import for the new card" || bad "LaunchAgent ignores a card without DCIM"
+run; [ "$(told)" = 1 ] && grep -q "Nothing to import from NO NAME" "$T/home/import.log" && ok "told: no photos" || bad "not told ($(told))"
+[ -z "$(agent)" ] && ok "LaunchAgent leaves it alone once told" || bad "LaunchAgent would start Fuji Import again"
+run; run; [ "$(told)" = 1 ] && ok "not told again while it stays in" || bad "told $(told) times"
+mkdir "$BLANK/DCIM"; hdiutil detach -force -quiet "$BLANK"; hdiutil attach -quiet -nobrowse -mountpoint "$BLANK" "$T/blank.dmg" 2>/dev/null
+[ -n "$(agent)" ] && ok "put back: LaunchAgent starts Fuji Import again" || bad "reinsertion not noticed by the LaunchAgent"
+run; [ "$(told)" = 2 ] && ok "put back with an empty DCIM: told again" || bad "told $(told) times"
+[ -d "$BLANK/ACTIVITY" ] && ! tail -n +$((L+1)) "$T/home/import.log" | grep -q "safe to format" \
+  && ok "left in, not called safe to format" || bad "blank card ejected or called safe"
+hdiutil detach -force -quiet "$BLANK"; unset FUJI_IMPORT_CARD_BUSES
+
+echo "17. Eject left to the person: an Eject Card button on the notification ejects the card"
+run --set eject=never; run --set after_import=button
+hdiutil attach -quiet -nobrowse -mountpoint "$CARD" "$T/card.dmg" 2>/dev/null
+echo "button photo" > "$CARD/DCIM/100_FUJI/DSCF0015.JPG"; L=$(wc -l < "$T/home/import.log"); run
+since() { tail -n +$((L+1)) "$T/home/import.log"; }
+[ -d "$CARD/DCIM" ] && since | grep -q "\[review, eject\]" && ok "card kept in, notification has Review Photos and Eject Card" \
+  || bad "card ejected, or buttons missing"
+id=$(/usr/bin/python3 -c 'import json,sys; c=json.load(open(sys.argv[1]))["cards"]; print(next(k for k, r in c.items() if r["first"] == "100-0001"))' "$T/home/cards.json")
+run --eject "$id"; [ ! -d "$CARD/DCIM" ] && since | grep -q "It has been ejected" && ok "Eject Card ejected it" || bad "not ejected by the button"
+run --set eject=copied
+
+echo "18. After import: Nextcloud edits, deletions, clock shifts, checksums, other makes (tests/test_importer.py)"
 if /usr/bin/python3 tests/test_importer.py > "$T/unit.log" 2>&1; then
   ok "$(grep -o 'Ran [0-9]* tests' "$T/unit.log" | sed 's/Ran //') passed"
 else

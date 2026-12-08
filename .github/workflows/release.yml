@@ -61,7 +61,7 @@ jobs:
           swiftc -O app/main.swift -o "$RUNNER_TEMP/fuji-import-app"
           d="$RUNNER_TEMP/pkg/Fuji Import"; mkdir -p "$d/app"
           cp "Install Fuji Import.command" "Uninstall Fuji Import.command" install.sh uninstall.sh \
-             fuji_import.py upload_status.swift LICENSE "$d/"
+             fuji_import.py agent.sh upload_status.swift LICENSE "$d/"
           cp app/*.swift "$d/app/"
           echo "$VERSION" > "$d/VERSION"
           cat > "$d/Read Me First.txt" <<EOF

@@ -438,8 +438,10 @@ final class CullModel: ObservableObject {
     /// The demo library is open: generated photos, their own marks, a pretend Trash and pretend upload states.
     @Published private(set) var isDemo = false
     private static let lastFolderKey = "lastFolder"
-    /// The one model of the window, for the development benches.
+    /// The one model of the window, for the development benches and folders opened from outside.
     nonisolated(unsafe) static weak var current: CullModel?
+    /// A folder opened from outside before the model was made (AppDelegate.application(_:open:)).
+    nonisolated(unsafe) static var pendingFolder: URL?
 
     init() {
         Self.current = self
@@ -451,6 +453,11 @@ final class CullModel: ObservableObject {
         // `Fuji Cull.app/Contents/MacOS/Fuji Cull FOLDER` opens FOLDER without remembering it (for trying it out).
         if CommandLine.arguments.count > 1, !CommandLine.arguments[1].hasPrefix("-") {
             open(URL(fileURLWithPath: CommandLine.arguments[1]), remember: false)
+            return
+        }
+        if let f = Self.pendingFolder {
+            Self.pendingFolder = nil
+            open(f)
             return
         }
         // A snapshot run only ever looks at a folder it was given, never the last one or the real photo folder.
@@ -4879,6 +4886,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         UserDefaults.standard.register(defaults: ["NSTreatUnknownArgumentsAsOpen": "NO"])
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    /// `open -a "Fuji Cull" FOLDER`, as Fuji Import's Review Photos button does: opens FOLDER as Open Folder… would
+    /// (ignored while files move to the Trash). At launch, after the folder the app would have opened by itself.
+    func application(_ sender: NSApplication, open urls: [URL]) {
+        guard let folder = urls.first(where: { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true })
+        else { return }
+        MainActor.assumeIsolated {
+            if let model = CullModel.current { model.open(folder) } else { CullModel.pendingFolder = folder }
+        }
+    }
     /// Quitting while files move to the Trash waits for the photo in hand, so no RAW is left without its JPEG and the
     /// trash log is complete.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

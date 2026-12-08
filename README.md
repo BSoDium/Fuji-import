@@ -64,12 +64,17 @@ Insert a card. That's it. Each card gets **one notification that updates itself*
 | ✅ **Everything from your 32 GB card is on Nextcloud** | The upload finished after you took the card out. Fuji Import can't see the card any more, so format it only if you haven't taken photos on it since (its last photo in playback should still be the one named). Or put it back in and let Fuji Import check and say "safe to format". |
 | ✅ **Your 32 GB card is safe to format** | Every photo on it is on Nextcloud. The card has been ejected, so you can put it back in the camera and format it. |
 | ✅ **…safe to format, still mounted** | Safe, but macOS couldn't eject the card (or the Mac was locked). Eject it in the Finder, or wait: Fuji Import tries again every 5 minutes. |
+| **No photos on your 32 GB card** | The card holds nothing to import (no `DCIM` folder, or an empty one). Nothing was copied. If you took photos, check in the camera which card it saved them to. Told once each time the card goes in. |
 | ⚠️ **Please do not format your 32 GB card** | Something went wrong. The message says what. This also opens an alert so it can't be missed. |
 | ⚠️ **Please check before formatting** | Some files on the card may not be on Nextcloud (for example a video type Fuji Import doesn't copy, or a photo you deleted before it finished uploading). The message lists them. |
 
 Only "safe to format" and problems make a sound. If you close the lid or lose the connection, Fuji Import carries on where it left off.
 
+Once photos are copied, the notification has a **Review Photos** button, which opens [Fuji Cull](#fuji-cull-preview) on them (when it is installed) so you can sort them while they upload. A card left in because you eject cards yourself gets an **Eject Card** button. Ejecting a card never makes it safe to format: wait for "safe to format".
+
 **To check where things stand,** open **Fuji Import** from Spotlight or `Applications` in your home folder. It imports any card that's in, and tells you whether uploads are finished.
+
+**To change when cards are ejected** (as soon as they are copied, only once safe to format, or never), **or what happens once photos are copied** (a Review Photos button, Fuji Cull opening by itself, or nothing), open **Fuji Import**: its window has both choices.
 
 ### Formatting the right card
 
