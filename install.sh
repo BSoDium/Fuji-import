@@ -1,6 +1,6 @@
 #!/bin/bash
 # Usage: ./install.sh [destination folder]
-#   With no folder, settings are restored from a FujiImport folder in your Nextcloud (set up on a previous Mac).
+#   With no folder, settings are restored from a FujiImport folder in your cloud drive (set up on a previous Mac).
 set -euo pipefail
 SRC="$(cd "$(dirname "$0")" && pwd)"
 DATA="$HOME/Library/Application Support/FujiImport"
@@ -28,9 +28,10 @@ def default_extensions(script):     # DEFAULT_EXTENSIONS from the importer, so t
 EXTENSIONS = default_extensions(os.path.join(data, "fuji_import.py"))
 cfg = json.load(open(cfg_path)) if os.path.exists(cfg_path) else {"extensions": [], "offered_extensions": [], "eject_when_done": True}
 if not dest and "destination" not in cfg:
-    pattern = os.path.expanduser("~/Library/CloudStorage/*/FujiImport/")
-    found = sorted(glob.glob(pattern + "backup-*.json"), key=os.path.basename, reverse=True)    # newest first
-    found += sorted(glob.glob(pattern + "config.json"))                      # backups made by earlier versions
+    patterns = [os.path.expanduser(p) for p in ("~/Library/CloudStorage/*/FujiImport/",               # Nextcloud, Dropbox…
+                                                 "~/Library/Mobile Documents/com~apple~CloudDocs/FujiImport/")]  # iCloud
+    found = sorted((f for p in patterns for f in glob.glob(p + "backup-*.json")), key=os.path.basename, reverse=True)
+    found += sorted(f for p in patterns for f in glob.glob(p + "config.json"))   # backups made by earlier versions
     old = None
     for path in found:
         try:
@@ -58,9 +59,11 @@ if dest:
         sys.exit(f"Not a folder: {dest}")
     cfg["destination"], cfg["destination_inode"] = dest, os.stat(dest).st_ino
 parts = cfg["destination"].split(os.sep)
-if "CloudStorage" in parts:
-    root = os.sep.join(parts[:parts.index("CloudStorage") + 2])
-    cfg["backup_dir"] = os.path.join(root, "FujiImport")
+for top in ("CloudStorage", "Mobile Documents"):    # the cloud drive's top folder, as cloud_root() in fuji_import.py
+    if top in parts:
+        root = os.sep.join(parts[:parts.index(top) + 2])
+        cfg["backup_dir"] = os.path.join(root, "FujiImport")
+        break
 json.dump(cfg, open(cfg_path, "w"), indent=2, ensure_ascii=False)
 print("Photos will go to", cfg["destination"])
 if cfg.get("backup_dir"):
@@ -121,4 +124,5 @@ FUJI_IMPORT_QUIET=1 /usr/bin/python3 "$DATA/fuji_import.py" --backup
 launchctl bootout "gui/$(id -u)/local.fuji-import" 2>/dev/null || true
 launchctl bootstrap "gui/$(id -u)" "$AGENT"
 echo "Installed: $APP"
-echo "Notifications: allow Fuji Import in System Settings > Notifications, and turn off 'Summarise notifications' there (apps can't do it themselves)."
+echo "Notifications: allow Fuji Import in System Settings > Notifications. If you use Apple Intelligence, also turn off"
+echo "notification summaries for Fuji Import there, so a warning is never reworded (apps can't do this themselves)."
