@@ -891,6 +891,22 @@ class SafeMeansConfirmed(Importer):
         self.run_app("--check")
         self.assertEqual(self.state(), "uploading")
 
+    def test_local_inside_icloud_drive_is_not_uploaded(self):
+        """iCloud Drive lives in ~/Library/Mobile Documents, not CloudStorage: still a cloud drive, so a file it
+        reports as only on this Mac is waiting, never final."""
+        icloud = self.t / "Library/Mobile Documents/com~apple~CloudDocs/Photos"
+        icloud.mkdir(parents=True)
+        self.assertEqual(self.f.cloud_root(icloud), self.t / "Library/Mobile Documents/com~apple~CloudDocs")
+        self.config(destination=str(icloud), destination_inode=icloud.stat().st_ino)
+        self.photo(self.card(), "DSCF0001.RAF")
+        self.uploads("local")
+        self.run_app()
+        self.run_app("--check")
+        self.assertEqual(self.state(), "uploading")
+        self.uploads("uploaded")
+        self.run_app("--check")
+        self.assertEqual(self.state(), "safe")
+
     def test_local_folder_outside_the_cloud_is_final(self):
         plain = self.t / "Pictures"
         plain.mkdir()

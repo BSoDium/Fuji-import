@@ -248,10 +248,21 @@ def save_config(cfg):
 
 
 def cloud_root(path):
+    """The top folder of the cloud drive holding path: ~/Library/CloudStorage/<provider> (Nextcloud, Dropbox, Google
+    Drive, OneDrive…) or iCloud Drive (~/Library/Mobile Documents/com~apple~CloudDocs). None outside a cloud drive."""
     parts = Path(path).parts
-    if "CloudStorage" in parts:
-        return Path(*parts[:parts.index("CloudStorage") + 2])
+    for top in ("CloudStorage", "Mobile Documents"):
+        if top in parts:
+            return Path(*parts[:parts.index(top) + 2])
     return None
+
+
+def drive_name(root):
+    """What the user calls the cloud drive at root: "Nextcloud" for CloudStorage/Nextcloud-host, "iCloud Drive"…"""
+    if root.parent.name == "Mobile Documents":
+        return "iCloud Drive"
+    name = root.name.split("-")[0]
+    return {"GoogleDrive": "Google Drive", "OneDrive": "OneDrive", "Dropbox": "Dropbox"}.get(name, name or "Your cloud drive")
 
 
 def backup_dir(cfg):
@@ -463,8 +474,9 @@ def destination(cfg):
         return path
     root = cloud_root(path)
     if root and not root.is_dir():
-        notify("⚠️ Nextcloud is unavailable", f"The {root.name} folder could not be found. Please make sure that "
-               "Nextcloud is running. Nothing was imported and your card was not changed.", "problem")
+        drive = drive_name(root)
+        notify(f"⚠️ {drive} is unavailable", f"The {root.name} folder could not be found. Please make sure that "
+               f"{drive} is running and signed in. Nothing was imported and your card was not changed.", "problem")
         return None
     return find_moved(cfg) or choose_folder(cfg, f"The folder \"{path.name}\" could not be found. Please choose where your photos should be saved.")
 
