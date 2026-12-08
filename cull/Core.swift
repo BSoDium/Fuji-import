@@ -377,11 +377,11 @@ final class Session {
 
     func isUploading(_ p: Photo) -> Bool { p.members.contains { uploading.blocks($0) } }
 
-    /// Why a file's Nextcloud state rules out moving it: the server doesn't have it yet, or its upload failed.
+    /// Why a file's cloud drive state rules out moving it: the server doesn't have it yet, or its upload failed.
     static func cloudBlock(_ state: CloudState?) -> String? {
         switch state {
-        case .uploading?, .waiting?: return "not uploaded to Nextcloud yet"
-        case .error(let m)?: return "Nextcloud upload error (\(m))"
+        case .uploading?, .waiting?: return "not uploaded to the cloud drive yet"
+        case .error(let m)?: return "cloud drive upload error (\(m))"
         default: return nil
         }
     }
@@ -403,7 +403,7 @@ final class Session {
             if files.isEmpty { continue }
             if p.members.contains(where: { uploading.blocks($0) }) {
                 let why: String
-                if case .unknown(let reason) = uploading { why = reason } else { why = "still uploading to Nextcloud" }
+                if case .unknown(let reason) = uploading { why = reason } else { why = "still uploading to the cloud drive" }
                 plan.blocked.append((p.id, why))
                 continue
             }
@@ -1123,6 +1123,32 @@ enum FocusPoint {
 }
 
 // MARK: - Cloud sync state
+
+/// Where cloud drives live on a Mac: ~/Library/CloudStorage/<provider> for File Provider apps (Nextcloud, Dropbox,
+/// Google Drive, OneDrive…), and ~/Library/Mobile Documents for iCloud Drive. Same rule as cloud_root() in the importer.
+enum CloudDrive {
+    /// The drive's top folder holding `path`, or nil outside any cloud drive.
+    static func root(_ path: String) -> String? {
+        let parts = (path as NSString).standardizingPath.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        for top in ["CloudStorage", "Mobile Documents"] {
+            if let i = parts.firstIndex(of: top), i > 0, parts[i - 1] == "Library", i + 1 < parts.count {
+                return "/" + parts[...(i + 1)].joined(separator: "/")
+            }
+        }
+        return nil
+    }
+
+    static func contains(_ path: String) -> Bool { root(path) != nil }
+
+    /// What the person calls the drive holding `path`: "Nextcloud" for CloudStorage/Nextcloud-host, "iCloud Drive"…
+    static func name(_ path: String) -> String? {
+        guard let r = root(path) else { return nil }
+        let top = (r as NSString).lastPathComponent
+        if ((r as NSString).deletingLastPathComponent as NSString).lastPathComponent == "Mobile Documents" { return "iCloud Drive" }
+        let provider = String(top.split(separator: "-", maxSplits: 1).first ?? Substring(top))
+        return ["GoogleDrive": "Google Drive"][provider] ?? (provider.isEmpty ? nil : provider)
+    }
+}
 
 enum CloudState: Equatable {
     case uploaded, uploading, waiting, local, missing

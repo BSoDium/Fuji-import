@@ -17,7 +17,10 @@
 <a href="https://github.com/BSoDium/Fuji-import/releases/latest"><b>⬇&nbsp;Download for Mac</b></a>&nbsp;&nbsp;·&nbsp;&nbsp;free&nbsp;&nbsp;·&nbsp;&nbsp;<a href="#install">How to install</a>
 </p>
 
-Made for Fujifilm cameras and Nextcloud. Cards from [other camera makes](docs/how-it-works.md#other-cameras) should work too, but haven't been tried with a real camera.
+> [!NOTE]
+> **The first time, macOS will refuse to open the download.** That's expected: these free apps aren't signed by Apple. It takes one click in System Settings, or one command in Terminal: see [Opening a downloaded app or installer](#opening-a-downloaded-app-or-installer).
+
+Made for Fujifilm cameras and Nextcloud, and meant to work with any cloud drive on your Mac. Cards from [other camera makes](docs/how-it-works.md#other-cameras) should work too, but haven't been tried with a real camera.
 
 > [!IMPORTANT]
 > **Never format a card until Fuji Import says it is safe to format.** Until then, the card may hold the only copy of some photos.
@@ -26,32 +29,64 @@ Made for Fujifilm cameras and Nextcloud. Cards from [other camera makes](docs/ho
 ## What you need
 
 - A Mac with macOS 12 (Monterey) or later.
-- The **Nextcloud** desktop app, signed in, with your Nextcloud showing under **Locations** in the Finder sidebar. Fuji Import reads the upload state from there, the same state the Finder's little cloud icons show.
+- A **cloud drive** that shows up in the Finder sidebar: Nextcloud, iCloud Drive, Dropbox, Google Drive or OneDrive, with its app signed in. Fuji Import reads the upload state from there, the same state the Finder's little cloud icons show. Only Nextcloud has been tested so far.
+- Apple's free **Command Line Tools**. The installer builds Fuji Import on your Mac with the Python and Swift they contain. If they're missing, the installer asks macOS to offer them: click **Install** and allow about 1 GB of download and 10 minutes or more. Already installed Xcode? Then you have them. To get them ahead of time, open Terminal and run `xcode-select --install`.
 - About 10 minutes, and an internet connection for the first install.
-
-Other cloud apps that show up under Locations in the Finder (iCloud Drive, Google Drive, Dropbox, OneDrive) may work the same way, but only Nextcloud has been tested.
 
 ## Install
 
 1. **Download.** Go to the [latest release](https://github.com/BSoDium/Fuji-import/releases/latest) and click **Fuji-Import-….zip** under *Assets*. Your Mac unzips it into a **Fuji Import** folder in Downloads (if it doesn't, double-click the zip).
 2. **Run the installer.** In that folder, double-click **Install Fuji Import**.
-   - The first time, macOS says it can't check the file and won't open it. That's expected: see [Opening a downloaded app or installer](#opening-a-downloaded-app-or-installer) just below, then double-click it again.
-   - If macOS asks to install the **Command Line Tools**, click **Install** and wait until it's done (it's free, from Apple, and can take 10 minutes or more). Then double-click **Install Fuji Import** again.
-3. **Choose your photo folder.** Pick the folder inside your Nextcloud that photos should go into. On a second Mac, or after reinstalling, you aren't asked: your settings come back from your Nextcloud.
-4. **Allow notifications.** When macOS asks, click **Allow**. Then open **System Settings ▸ Notifications ▸ Fuji Import** and turn off **Summarise notifications**, so warnings are always shown word for word.
-5. **Insert a card.** Click **Allow** when macOS asks whether Fuji Import may read the card and your Nextcloud folder.
+   - The first time, macOS says *"Install Fuji Import" Not Opened* and won't run it. That's expected: follow [Opening a downloaded app or installer](#opening-a-downloaded-app-or-installer) just below, then double-click it again.
+   - If macOS asks to install the **Command Line Tools**, click **Install** and wait until it's done (free, from Apple, about 1 GB, 10 minutes or more). Then double-click **Install Fuji Import** again.
+3. **Choose your photo folder.** Pick the folder in your cloud drive that photos should go into (for example a *Photos* folder in your Nextcloud or iCloud Drive). On a second Mac, or after reinstalling, you aren't asked: your settings come back from your cloud drive.
+4. **Allow notifications.** When macOS asks, click **Allow**.
+5. **Turn off notification summaries** (only if you use Apple Intelligence). Open **System Settings ▸ Notifications ▸ Summarize Notifications** and turn it off for **Fuji Import**. A summary can shorten "do not format" into something that sounds harmless, so warnings must always be shown word for word. No *Summarize Notifications* there? Then there's nothing to do.
+6. **Insert a card.** Click **Allow** when macOS asks whether Fuji Import may read the card and your cloud folder.
 
 You can delete the downloaded folder afterwards. To update later, download the new release and run its installer: your settings and history are kept.
 
 ### Opening a downloaded app or installer
 
-Fuji Import and Fuji Cull are free and not registered with Apple (that costs a yearly fee), so macOS doesn't know who made them and blocks them the first time. To open one anyway:
+**Why macOS blocks it:** Fuji Import and Fuji Cull are free and aren't signed by Apple, because that needs a paid Apple developer account, which this hobby project doesn't have. So macOS can't tell who made them and blocks each one the first time you open it, with a message like:
 
-1. Double-click it. macOS says it *cannot be opened* or *could not verify* it. Click **Done** (or **OK**), not Move to Bin.
-2. Open **System Settings ▸ Privacy & Security** and scroll down to **Security**. You'll see a line about the app or installer you just tried, with an **Open Anyway** button. Click it, and enter your Mac password if asked.
-3. Double-click it again and click **Open**.
+> **"Install Fuji Import" Not Opened**
+> Apple could not verify "Install Fuji Import" is free of malware that may harm your Mac or compromise your privacy.
 
-You only do this once per download. Only do it for files you downloaded from this page.
+Click **Done**, not *Move to Trash* (*Move to Bin*). Then use **one** of the two ways below. You only do this once per download, and only for files you downloaded from this page's [Releases](https://github.com/BSoDium/Fuji-import/releases).
+
+#### Way 1: System Settings (no typing)
+
+Works on macOS 15 Sequoia, macOS 26 Tahoe and macOS 27.
+
+1. Open **Apple menu ▸ System Settings ▸ Privacy & Security**.
+2. Scroll down to **Security**. You'll see *"Install Fuji Import" was blocked to protect your Mac* (or *"Fuji Cull" was blocked…*). Click **Open Anyway** next to it.
+   The button only shows for about an hour after you tried to open the file. If it isn't there, double-click the file again, click **Done**, and come back.
+3. macOS asks once more. Click **Open Anyway**, then enter your Mac password (or use Touch ID).
+
+On macOS 12 to 14 it's quicker: **Control-click** (or right-click) the file, choose **Open**, then click **Open**. (macOS 15 and later removed this shortcut.)
+
+#### Way 2: Terminal (one command)
+
+This removes the "downloaded from the internet" mark that macOS puts on these files, and nothing else. It doesn't turn off any protection for other apps.
+
+1. Open **Terminal** (press ⌘ Space, type *Terminal*, press Return).
+2. Copy the line for what you're opening, paste it into Terminal and press Return. Nothing is printed when it works.
+
+   For the installer (the **Fuji Import** folder in your Downloads):
+
+   ```sh
+   xattr -dr com.apple.quarantine ~/Downloads/"Fuji Import"
+   ```
+
+   For Fuji Cull, once it's in Applications:
+
+   ```sh
+   xattr -dr com.apple.quarantine "/Applications/Fuji Cull.app"
+   ```
+
+   Folder somewhere else? Type `xattr -dr com.apple.quarantine ` (with the space at the end), drag the folder or app from the Finder into the Terminal window, and press Return.
+3. Double-click the installer or the app as usual. It now opens without the warning.
 
 ## Everyday use
 
@@ -128,7 +163,7 @@ It never deletes a photo that hasn't finished uploading, so it can't undo a "saf
 
 <sub>Screenshots of the demo library, with free sample photos from Pexels ([credits](docs/images/CREDITS.md)). Your own photos never leave your Mac or Nextcloud.</sub>
 
-Fuji Cull is still a preview: it needs macOS 14 or later and a Mac with Apple silicon (M1 or later). To try it, download **Fuji-Cull-….zip** from the [latest release](https://github.com/BSoDium/Fuji-import/releases/latest), drag **Fuji Cull** into Applications, and open it as described in [Opening a downloaded app](#opening-a-downloaded-app-or-installer). If a release has no Fuji Cull download, it isn't ready yet.
+Fuji Cull is still a preview: it needs macOS 14 or later and a Mac with Apple silicon (M1 or later). To try it, download **Fuji-Cull-….zip** from the [latest release](https://github.com/BSoDium/Fuji-import/releases/latest), drag **Fuji Cull** into Applications, and open it as described in [Opening a downloaded app](#opening-a-downloaded-app-or-installer) (System Settings, or the Fuji Cull line for Terminal). If a release has no Fuji Cull download, it isn't ready yet.
 
 Fuji Cull isn't set up by the Fuji Import installer. More about it, and its keyboard keys, in [cull/README.md](cull/README.md).
 
@@ -136,7 +171,7 @@ Fuji Cull isn't set up by the Fuji Import installer. More about it, and its keyb
 
 ## Remove Fuji Import
 
-Double-click **Uninstall Fuji Import** in the downloaded folder. Your photos, and the settings backup in your Nextcloud, stay where they are.
+Double-click **Uninstall Fuji Import** in the downloaded folder. Your photos, and the settings backup in your cloud drive, stay where they are.
 
 ## Questions and problems
 

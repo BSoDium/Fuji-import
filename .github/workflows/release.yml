@@ -68,8 +68,11 @@ jobs:
           Fuji Import $VERSION
 
           To install or update: double-click "Install Fuji Import".
-          If macOS won't open it, open System Settings > Privacy & Security, scroll down,
-          click "Open Anyway", then double-click it again.
+          The first time, macOS won't open it ("Not Opened"): these free apps aren't signed
+          by Apple. Click Done, then either:
+            - open System Settings > Privacy & Security, scroll down to Security,
+              click "Open Anyway" (twice), then double-click it again; or
+            - in Terminal, run:  xattr -dr com.apple.quarantine ~/Downloads/"Fuji Import"
 
           Never format a card until Fuji Import says it is safe to format.
 
@@ -134,9 +137,9 @@ jobs:
         run: |
           cd dist && shasum -a 256 *.zip > SHA256SUMS.txt && cat SHA256SUMS.txt && cd ..
           if [ "$HAS_SIGNING" = true ] && [ "$CULL" = true ]; then
-            signed="Fuji Cull is signed with an Apple Developer ID and notarized by Apple. The installer is not: the first time, macOS asks you to allow it in System Settings ▸ Privacy & Security ▸ Open Anyway ([how](https://github.com/${GITHUB_REPOSITORY}#opening-a-downloaded-app-or-installer))."
+            signed="Fuji Cull is signed with an Apple Developer ID and notarized by Apple. The installer is not: the first time, macOS blocks it until you click Open Anyway in System Settings ▸ Privacy & Security, or run one Terminal command ([how](https://github.com/${GITHUB_REPOSITORY}#opening-a-downloaded-app-or-installer))."
           else
-            signed="Fuji Cull and the installer are not registered with Apple: the first time, macOS asks you to allow them in System Settings ▸ Privacy & Security ▸ Open Anyway ([how](https://github.com/${GITHUB_REPOSITORY}#opening-a-downloaded-app-or-installer))."
+            signed="Fuji Cull and the installer are not registered with Apple: the first time, macOS blocks them until you click Open Anyway in System Settings ▸ Privacy & Security, or run one Terminal command ([how](https://github.com/${GITHUB_REPOSITORY}#opening-a-downloaded-app-or-installer))."
           fi
           cull_line="- **Fuji-Cull-$VERSION.zip**: the Fuji Cull app (preview; macOS 14 or later, Apple silicon). Unzip it and drag Fuji Cull into Applications."
           [ "$CULL" = true ] || cull_line="- Fuji Cull is not in this release yet."

@@ -891,6 +891,22 @@ class SafeMeansConfirmed(Importer):
         self.run_app("--check")
         self.assertEqual(self.state(), "uploading")
 
+    def test_local_inside_icloud_drive_is_not_uploaded(self):
+        """iCloud Drive lives in ~/Library/Mobile Documents, not CloudStorage: still a cloud drive, so a file it
+        reports as only on this Mac is waiting, never final."""
+        icloud = self.t / "Library/Mobile Documents/com~apple~CloudDocs/Photos"
+        icloud.mkdir(parents=True)
+        self.assertEqual(self.f.cloud_root(icloud), self.t / "Library/Mobile Documents/com~apple~CloudDocs")
+        self.config(destination=str(icloud), destination_inode=icloud.stat().st_ino)
+        self.photo(self.card(), "DSCF0001.RAF")
+        self.uploads("local")
+        self.run_app()
+        self.run_app("--check")
+        self.assertEqual(self.state(), "uploading")
+        self.uploads("uploaded")
+        self.run_app("--check")
+        self.assertEqual(self.state(), "safe")
+
     def test_local_folder_outside_the_cloud_is_final(self):
         plain = self.t / "Pictures"
         plain.mkdir()
@@ -1582,6 +1598,190 @@ class Settings(Importer):
         self.main_output("--set", "eject=never")
         newest = sorted((self.cloud / "FujiImport").glob("backup-*.json"))[-1]
         self.assertIs(json.loads(newest.read_text())["config"]["eject_when_done"], False)
+
+
+class BackupAlerts(Importer):
+    """The settings-backup warnings name the cloud drive the backup is in, not always Nextcloud."""
+
+    def setUp(self):
+        super().setUp()
+        self.notes = []
+        self.f.notify = lambda headline, detail="", kind="start", card=None, actions=(): self.notes.append((headline, detail))
+
+    def icloud(self):
+        root = self.t / "Library/Mobile Documents/com~apple~CloudDocs"
+        photos = root / "Photos"
+        photos.mkdir(parents=True)
+        self.config(destination=str(photos), destination_inode=photos.stat().st_ino, backup_dir=str(root / "FujiImport"))
+        return root
+
+    def write_fails(self):
+        cfg = self.f.load_config()
+        Path(cfg["backup_dir"]).parent.mkdir(parents=True, exist_ok=True)
+        Path(cfg["backup_dir"]).write_text("a file where the folder should be")      # mkdir fails
+        self.f.backup_state(cfg)
+        self.assertEqual(len(self.notes), 1, self.notes)
+        return self.notes[0]
+
+    def not_uploaded(self):
+        self.f.backup_state(self.f.load_config())
+        waiting = json.loads(self.f.BACKUP_PENDING.read_text())
+        waiting["since"] -= self.f.BACKUP_GRACE + 60
+        self.f.BACKUP_PENDING.write_text(json.dumps(waiting))
+        self.uploads("uploading")
+        self.f.check_backup()
+        self.assertEqual(len(self.notes), 1, self.notes)
+        return self.notes[0]
+
+    def test_write_failure_names_nextcloud(self):
+        headline, detail = self.write_fails()
+        self.assertEqual(headline, "⚠️ Your settings could not be backed up")
+        self.assertIn("FujiImport folder is available in Nextcloud", detail)
+
+    def test_write_failure_names_icloud_drive(self):
+        self.icloud()
+        headline, detail = self.write_fails()
+        self.assertIn("FujiImport folder is available in iCloud Drive", detail)
+        self.assertNotIn("Nextcloud", headline + detail)
+
+    def test_upload_delay_names_nextcloud(self):
+        headline, detail = self.not_uploaded()
+        self.assertEqual(headline, "⚠️ Your settings backup has not reached Nextcloud")
+        self.assertIn("check that Nextcloud is running", detail)
+
+    def test_upload_delay_names_icloud_drive(self):
+        self.icloud()
+        headline, detail = self.not_uploaded()
+        self.assertEqual(headline, "⚠️ Your settings backup has not reached iCloud Drive")
+        self.assertIn("check that iCloud Drive is running", detail)
+
+    def test_backup_folder_outside_any_drive_is_called_your_cloud_drive(self):
+        self.config(backup_dir=str(self.t / "Elsewhere/FujiImport"))
+        headline, detail = self.not_uploaded()
+        self.assertEqual(headline, "⚠️ Your settings backup has not reached your cloud drive")
+
+    def test_drive_names(self):
+        L = Path("/Users/x/Library")
+        for root, name in [(L / "CloudStorage/Nextcloud-cloud.example.org", "Nextcloud"),
+                           (L / "CloudStorage/GoogleDrive-a@b.c", "Google Drive"),
+                           (L / "CloudStorage/Dropbox", "Dropbox"), (L / "CloudStorage/OneDrive-Personal", "OneDrive"),
+                           (L / "Mobile Documents/com~apple~CloudDocs", "iCloud Drive")]:
+            self.assertEqual(self.f.drive_name(root), name)
+            self.assertEqual(self.f.drive_label(root / "Photos/2026"), name)
+        self.assertEqual(self.f.drive_label("/Users/x/Pictures"), "your cloud drive")
+
+
+class InstallerRestore(unittest.TestCase):
+    """A new install finds the settings of an earlier setup in the cloud drive, whatever style they were saved in:
+    backup-*.json (current) or config.json (earlier versions), in a File Provider drive or iCloud Drive. Both the
+    Finder installer's check (previous_backup) and install.sh's restore are run as written, with a stand-in home."""
+
+    def setUp(self):
+        import re, subprocess
+        self.run_ = subprocess.run
+        self.t = Path(tempfile.mkdtemp(prefix="fuji-import-install-"))
+        self.addCleanup(shutil.rmtree, self.t, ignore_errors=True)
+        self.home = self.t / "home"
+        self.home.mkdir()
+        command = (REPO / "Install Fuji Import.command").read_text()
+        self.check = re.search(r"^previous_backup\(\) \{.*?^\}", command, re.S | re.M).group(0)
+        install = (REPO / "install.sh").read_text()
+        self.restore = re.search(r"<<'PY'\n(.*?)\nPY\n", install, re.S).group(1)
+        self.data = self.home / "Library/Application Support/FujiImport"
+        self.data.mkdir(parents=True)
+        shutil.copy(REPO / "fuji_import.py", self.data)
+        self.nextcloud = self.home / "Library/CloudStorage/Nextcloud-cloud.example.org"
+        self.icloud = self.home / "Library/Mobile Documents/com~apple~CloudDocs"
+    def found(self):
+        r = self.run_(["bash", "-c", self.check + "\nprevious_backup"], env={"HOME": str(self.home), "PATH": os.environ["PATH"]})
+        return r.returncode == 0
+    def install(self, dest=""):
+        r = self.run_([sys.executable, "-c", self.restore, str(self.data), dest], capture_output=True, text=True,
+                      env={"HOME": str(self.home), "PATH": os.environ["PATH"]})
+        cfg = json.loads((self.data / "config.json").read_text()) if (self.data / "config.json").exists() else None
+        return r, cfg
+
+    def backup(self, drive, name, config, photos="Photos"):
+        (drive / photos).mkdir(parents=True, exist_ok=True)
+        (drive / "FujiImport").mkdir(parents=True, exist_ok=True)
+        body = config if name == "config.json" else {"config": config, "imported": [], "confirmed": []}
+        (drive / "FujiImport" / name).write_text(json.dumps(body))
+
+    OLD = {"destination": "/Users/old/Library/CloudStorage/Nextcloud-x/Photos", "destination_relative": "Photos",
+           "extensions": ["jpg", "raf"], "eject_when_done": False}
+
+    def assert_restored(self, cfg, drive):
+        self.assertEqual(cfg["destination"], str(drive / "Photos"))
+        self.assertEqual(cfg["backup_dir"], str(drive / "FujiImport"))
+        self.assertIs(cfg["eject_when_done"], False)            # a setting really came back
+
+    def test_nothing_to_restore(self):
+        self.assertFalse(self.found())
+        r, cfg = self.install()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("No previous setup found", r.stderr)
+
+    def test_only_a_readme_is_nothing_to_restore(self):
+        (self.nextcloud / "FujiImport").mkdir(parents=True)
+        (self.nextcloud / "FujiImport/README.md").write_text("x")
+        self.assertFalse(self.found())
+
+    def test_new_style_backups_only(self):
+        self.backup(self.nextcloud, "backup-20261201-100000-000.json", self.OLD)
+        self.assertTrue(self.found())
+        r, cfg = self.install()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assert_restored(cfg, self.nextcloud)
+
+    def test_old_style_config_only(self):
+        self.backup(self.nextcloud, "config.json", self.OLD)
+        self.assertTrue(self.found())
+        r, cfg = self.install()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assert_restored(cfg, self.nextcloud)
+
+    def test_newest_backup_wins_over_older_and_old_style(self):
+        self.backup(self.nextcloud, "config.json", {**self.OLD, "eject_when_done": True})
+        self.backup(self.nextcloud, "backup-20261101-100000-000.json", {**self.OLD, "eject_when_done": True})
+        self.backup(self.nextcloud, "backup-20261201-100000-000.json", self.OLD)
+        self.assertTrue(self.found())
+        r, cfg = self.install()
+        self.assert_restored(cfg, self.nextcloud)
+
+    def test_icloud_drive_new_style(self):
+        self.backup(self.icloud, "backup-20261201-100000-000.json", self.OLD)
+        self.assertTrue(self.found())
+        r, cfg = self.install()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assert_restored(cfg, self.icloud)
+
+    def test_icloud_drive_old_style(self):
+        self.backup(self.icloud, "config.json", self.OLD)
+        self.assertTrue(self.found())
+        r, cfg = self.install()
+        self.assert_restored(cfg, self.icloud)
+
+    def test_backup_in_one_drive_while_another_has_none(self):
+        (self.home / "Library/CloudStorage/Dropbox").mkdir(parents=True)
+        self.backup(self.nextcloud, "backup-20261201-100000-000.json", self.OLD)
+        self.assertTrue(self.found())
+        r, cfg = self.install()
+        self.assert_restored(cfg, self.nextcloud)
+
+    def test_chosen_folder_in_icloud_gets_a_backup_folder(self):
+        photos = self.icloud / "Photos"
+        photos.mkdir(parents=True)
+        r, cfg = self.install(str(photos))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(cfg["destination"], str(photos))
+        self.assertEqual(cfg["backup_dir"], str(self.icloud / "FujiImport"))
+
+    def test_chosen_folder_outside_drives_gets_no_backup_folder(self):
+        plain = self.home / "Pictures"
+        plain.mkdir()
+        r, cfg = self.install(str(plain))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("backup_dir", cfg)
 
 
 class OldAppHelper(unittest.TestCase):

@@ -68,7 +68,7 @@ echo "5. Destination missing (cloud drive gone)"
 mv "$T/dest" "$T/dest-away"; echo "x" > "$CARD/DCIM/100_FUJI/LATE.JPG"
 FUJI_IMPORT_HOME="$T/home" /usr/bin/python3 - <<'PY' >/dev/null 2>&1
 import json,os; p=os.environ["FUJI_IMPORT_HOME"]+"/config.json"; c=json.load(open(p))
-c["destination"]="/x/Library/CloudStorage/Gone/Elliot"; json.dump(c,open(p,"w"))
+c["destination"]="/x/Library/CloudStorage/Nextcloud-gone/Elliot"; json.dump(c,open(p,"w"))
 PY
 run; grep -q "Nextcloud is unavailable" "$T/home/import.log" && ok "reported, nothing written" || bad "not reported"
 [ "$(state)" = incomplete ] && ok "card with a new photo is no longer safe" || bad "card state is $(state)"
@@ -88,7 +88,7 @@ run; [ "$(state)" = "safe safe" ] && ok "tracked as two separate cards" || bad "
 [ "$(cardstate 101-0500)" = safe ] && [ "$(cardstate 100-0001)" = safe ] && ok "both identified by their photos" || bad "cards mixed up"
 grep -q "Last photo: 101-0501" "$T/home/import.log" && ok "card B's message names its own last photo" || bad "card B message wrong"
 echo b3 > "$CARD2/DCIM/101_FUJI/DSCF0502.JPG"; cp "$T/home/config.json" "$T/config.ok"
-/usr/bin/python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); c["destination"]="/x/Library/CloudStorage/Gone/Elliot"; json.dump(c,open(sys.argv[1],"w"))' "$T/home/config.json"; run
+/usr/bin/python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); c["destination"]="/x/Library/CloudStorage/Nextcloud-gone/Elliot"; json.dump(c,open(sys.argv[1],"w"))' "$T/home/config.json"; run
 [ "$(cardstate 101-0500)" = incomplete ] && ok "new photo on card B makes only B unsafe" || bad "card B state wrong"
 [ "$(state)" = "incomplete safe" ] && ok "card A still safe" || bad "card states: $(state)"
 cp "$T/config.ok" "$T/home/config.json"; run
@@ -161,9 +161,9 @@ chflags uchg "$B"; echo "x.jpg|1|1" >> "$T/home/imported.txt"; run --backup; run
 chflags nouchg "$B"; run --backup
 mv "$T/home/upload-status" "$T/upload-status.real"
 printf '#!/bin/sh\nwhile IFS= read -r p; do printf "uploading\\t%%s\\n" "$p"; done\n' > "$T/home/upload-status"; chmod +x "$T/home/upload-status"
-run --check; [ "$(warned 'has not reached Nextcloud')" = 0 ] && ok "no warning during the first day" || bad "warned too early"
+run --check; [ "$(warned 'has not reached')" = 0 ] && ok "no warning during the first day" || bad "warned too early"
 FUJI_IMPORT_BACKUP_GRACE=0 run --check; FUJI_IMPORT_BACKUP_GRACE=0 run --check
-[ "$(warned 'has not reached Nextcloud')" = 1 ] && ok "stuck backup reported once" || bad "stuck backup warnings: $(warned 'has not reached Nextcloud')"
+[ "$(warned 'has not reached')" = 1 ] && ok "stuck backup reported once" || bad "stuck backup warnings: $(warned 'has not reached')"
 mv "$T/upload-status.real" "$T/home/upload-status"; run --check
 [ ! -e "$T/home/backup-pending.json" ] && ok "followed until uploaded" || bad "still pending"
 

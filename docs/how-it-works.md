@@ -32,7 +32,7 @@ On the X-T4: playback shows the slot icon and the frame number (`101-1122`) at t
 | Card pulled out mid-import | Alert with how many files were not imported. Reinsert to finish. Never reported safe to format. |
 | Crash, power loss, killed process | Partial copies are discarded on next run; finished files are on disk and recorded as waiting for upload before they count as imported. Reinsert to finish. |
 | Network down, Nextcloud closed or server down | Files wait on the Mac. If Nextcloud isn't running, it is started. Upload errors raise an alert only if they last over 10 minutes (short outages clear by themselves); after an hour without upload, a reminder. |
-| Nextcloud folder unavailable | Nothing is imported; alert. Waiting uploads keep waiting: they are not taken for deleted photos. |
+| Cloud drive folder unavailable (Nextcloud signed out, …) | Nothing is imported; alert. Waiting uploads keep waiting: they are not taken for deleted photos. |
 | Photo deleted, moved out or saved over before its upload was confirmed | "Please check before formatting" alert. The card is never reported safe to format. An edit is recognised by its checksum (a file Nextcloud already removed from the Mac is downloaded for it). A file that can't be read to check keeps waiting. |
 | Videos or other media on the card that the app doesn't import | "Please check before formatting" alert naming them. The card is never reported safe to format. |
 | Photo folder renamed or moved in Nextcloud while uploads wait | Followed: uploads are confirmed in the new place. |
