@@ -161,9 +161,9 @@ chflags uchg "$B"; echo "x.jpg|1|1" >> "$T/home/imported.txt"; run --backup; run
 chflags nouchg "$B"; run --backup
 mv "$T/home/upload-status" "$T/upload-status.real"
 printf '#!/bin/sh\nwhile IFS= read -r p; do printf "uploading\\t%%s\\n" "$p"; done\n' > "$T/home/upload-status"; chmod +x "$T/home/upload-status"
-run --check; [ "$(warned 'has not reached Nextcloud')" = 0 ] && ok "no warning during the first day" || bad "warned too early"
+run --check; [ "$(warned 'has not reached')" = 0 ] && ok "no warning during the first day" || bad "warned too early"
 FUJI_IMPORT_BACKUP_GRACE=0 run --check; FUJI_IMPORT_BACKUP_GRACE=0 run --check
-[ "$(warned 'has not reached Nextcloud')" = 1 ] && ok "stuck backup reported once" || bad "stuck backup warnings: $(warned 'has not reached Nextcloud')"
+[ "$(warned 'has not reached')" = 1 ] && ok "stuck backup reported once" || bad "stuck backup warnings: $(warned 'has not reached')"
 mv "$T/upload-status.real" "$T/home/upload-status"; run --check
 [ ! -e "$T/home/backup-pending.json" ] && ok "followed until uploaded" || bad "still pending"
 

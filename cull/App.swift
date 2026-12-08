@@ -1397,8 +1397,8 @@ final class CullModel: ObservableObject {
             describeReload(s)
             if plan.items.isEmpty {
                 status = plan.blocked.isEmpty ? "Nothing is marked for removal."
-                    : "\(plan.blocked.count) marked photo\(plan.blocked.count == 1 ? " isn't" : "s aren't") on Nextcloud yet "
-                        + "(still uploading, or the upload failed). Try again once Nextcloud has them."
+                    : "\(plan.blocked.count) marked photo\(plan.blocked.count == 1 ? " isn't" : "s aren't") uploaded yet "
+                        + "(still uploading to the cloud drive, or the upload failed). Try again once they're uploaded."
             } else {
                 trashStep = .confirm(plan)
             }
@@ -2111,7 +2111,7 @@ struct Tile: View, Equatable {
                         .foregroundStyle(Color.red.softened)
                         .frame(width: 24, height: 24).chipBackground(in: Circle(), tint: .red)
                         .environment(\.colorScheme, .dark)
-                        .help("Nextcloud couldn't upload it: \(m)")
+                        .help("The cloud drive couldn't upload it: \(m)")
                         .padding(6)
                 } else if uploading || cloud?.isPending == true {
                     Image(systemName: "icloud.and.arrow.up")
@@ -2119,7 +2119,7 @@ struct Tile: View, Equatable {
                         .foregroundStyle(.primary)
                         .frame(width: 24, height: 24).chipBackground(in: Circle())
                         .environment(\.colorScheme, .dark)
-                        .help("Still uploading to Nextcloud: it can't be moved to the Trash yet")
+                        .help("Still uploading to the cloud drive: it can't be moved to the Trash yet")
                         .padding(6)
                 }
             }
@@ -3988,7 +3988,7 @@ struct TrashPermissionSheet: View {
                     }
                 }
                 .padding(.leading, 26)
-                step(3, "Quit and reopen Fuji Cull, allow access to Nextcloud when macOS asks, then press ⌘⌫ again.")
+                step(3, "Quit and reopen Fuji Cull, allow access to \(model.folder.flatMap { CloudDrive.name($0.path) } ?? "your cloud drive") when macOS asks, then press ⌘⌫ again.")
             }
             .font(.callout)
             .fixedSize(horizontal: false, vertical: true)

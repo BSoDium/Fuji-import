@@ -522,7 +522,7 @@ test("a photo is left whole while Nextcloud doesn't have every file, or an uploa
     let plan = s.plan(cloud: { states[$0.lastPathComponent] })
     check(plan.items.map(\.photoID) == ["d"], "only D: \(plan.items.map(\.photoID))")
     let why = Dictionary(plan.blocked.map { ($0.photoID, $0.reason) }, uniquingKeysWith: { a, _ in a })
-    check(why["a"] == "not uploaded to Nextcloud yet" && why["c"] == "not uploaded to Nextcloud yet", "pending: \(why)")
+    check(why["a"] == "not uploaded to the cloud drive yet" && why["c"] == "not uploaded to the cloud drive yet", "pending: \(why)")
     check(why["b"]?.contains("quota") == true, "error: \(why)")
     check(s.plan(cloud: { _ in .local }).items.count == 4, "outside any cloud folder: allowed")
     check(Session.cloudBlock(nil) == nil && Session.cloudBlock(.missing) == nil, "unknown or gone: left to the other checks")

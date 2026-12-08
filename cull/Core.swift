@@ -377,11 +377,11 @@ final class Session {
 
     func isUploading(_ p: Photo) -> Bool { p.members.contains { uploading.blocks($0) } }
 
-    /// Why a file's Nextcloud state rules out moving it: the server doesn't have it yet, or its upload failed.
+    /// Why a file's cloud drive state rules out moving it: the server doesn't have it yet, or its upload failed.
     static func cloudBlock(_ state: CloudState?) -> String? {
         switch state {
-        case .uploading?, .waiting?: return "not uploaded to Nextcloud yet"
-        case .error(let m)?: return "Nextcloud upload error (\(m))"
+        case .uploading?, .waiting?: return "not uploaded to the cloud drive yet"
+        case .error(let m)?: return "cloud drive upload error (\(m))"
         default: return nil
         }
     }
@@ -403,7 +403,7 @@ final class Session {
             if files.isEmpty { continue }
             if p.members.contains(where: { uploading.blocks($0) }) {
                 let why: String
-                if case .unknown(let reason) = uploading { why = reason } else { why = "still uploading to Nextcloud" }
+                if case .unknown(let reason) = uploading { why = reason } else { why = "still uploading to the cloud drive" }
                 plan.blocked.append((p.id, why))
                 continue
             }
