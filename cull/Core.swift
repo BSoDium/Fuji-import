@@ -288,12 +288,16 @@ final class Session {
     /// Marks the last reload cleared because their photo's files changed (or were replaced) since they were set.
     private(set) var clearedAsChanged: [String] = []
     private var undoStack: [Step] = []
-    /// The photo whose mark the last `undo` took back, if it was a mark (not a Trash move).
+    /// The photo whose mark the last `undo` took back, if it was one mark (not a Trash move, not a batch).
     private(set) var lastUndoneMarkID: String?
+    /// Every photo whose mark the last `undo` took back: one for a single mark, all of them for a batch.
+    private(set) var lastUndoneMarkIDs: [String] = []
     private var importerHome = ImporterState.home
 
     private enum Step {
         case mark(id: String, old: Mark?, oldSignature: String?)
+        /// Marks set on a selection at once: one ⌘Z takes them all back.
+        case marks([(id: String, old: Mark?, oldSignature: String?)])
         case trash(moved: [Trashed], photos: [Photo], marks: [String: Mark], signatures: [String: String])
     }
 
@@ -348,6 +352,27 @@ final class Session {
         marks[id] = mark
         signatures[id] = mark == nil ? nil : p.signature
         return true
+    }
+
+    /// Sets or clears marks on several photos as one step: one undo takes them all back. A change that doesn't apply
+    /// to its photo (gone, or keeping one half of a lone file) is left out, as are photos already marked so. Returns
+    /// the photos whose mark changed, in the order given. Only marks: nothing is moved here.
+    @discardableResult
+    func setMarks(_ changes: [(id: String, mark: Mark?)]) -> [String] {
+        var undo: [(id: String, old: Mark?, oldSignature: String?)] = []
+        var seen = Set<String>()
+        for (id, mark) in changes where !seen.contains(id) {
+            seen.insert(id)
+            guard let p = photo(id) else { continue }
+            if let m = mark, !Session.valid(m, for: p) { continue }
+            let old = marks[id]
+            if old == mark { continue }
+            undo.append((id, old, signatures[id]))
+            marks[id] = mark
+            signatures[id] = mark == nil ? nil : p.signature
+        }
+        if !undo.isEmpty { undoStack.append(.marks(undo)) }
+        return undo.map { $0.id }
     }
 
     func isUploading(_ p: Photo) -> Bool { p.members.contains { uploading.blocks($0) } }
@@ -451,12 +476,22 @@ final class Session {
     func undo(trasher: Trasher) -> String? {
         guard let step = undoStack.popLast() else { return nil }
         lastUndoneMarkID = nil
+        lastUndoneMarkIDs = []
         switch step {
         case let .mark(id, old, oldSignature):
             lastUndoneMarkID = id
+            lastUndoneMarkIDs = [id]
             marks[id] = old
             signatures[id] = oldSignature
             return "Undid mark on \(photo(id)?.stem ?? id)"
+        case let .marks(changes):
+            for c in changes.reversed() {
+                marks[c.id] = c.old
+                signatures[c.id] = c.oldSignature
+            }
+            lastUndoneMarkIDs = changes.map { $0.id }
+            return changes.count == 1 ? "Undid mark on \(photo(changes[0].id)?.stem ?? changes[0].id)"
+                : "Undid marks on \(changes.count) photos"
         case let .trash(moved, photosBefore, marksBefore, signaturesBefore):
             var failed: [String] = []
             for t in moved {
@@ -472,6 +507,106 @@ final class Session {
             return "Put back \(moved.count - failed.count) of \(moved.count) files. Not restored: "
                 + failed.prefix(5).joined(separator: ", ") + (failed.count > 5 ? "…" : "")
         }
+    }
+}
+
+// MARK: - Several photos at once
+
+/// To Edit follows some marks by itself: a photo to delete can't be edited, a RAW kept alone is there to be developed.
+enum EditFollow {
+    /// Whether the photo is on To Edit after `target` replaces `previous`, and whether the mark put it there (`auto`):
+    /// Delete both takes it off; Keep RAW only adds it; the RAW mark going takes off only what it added itself.
+    static func after(target: Mark?, previous: Mark?, editing: Bool, auto: Bool) -> (edit: Bool, auto: Bool) {
+        if target == .reject, editing { return (false, false) }
+        if target == .rawOnly, !editing { return (true, true) }
+        if target != .rawOnly, previous == .rawOnly, auto, editing { return (false, false) }
+        return (editing, auto)
+    }
+}
+
+/// A selection of several grid entries, and what a mark or E does to all of it. Pure: the app's model applies it.
+enum Bulk {
+    /// The photos a selection stands for, in grid order: each selected entry's photos, a closed stack's being all its
+    /// shown frames (as selecting a stack in Photos or Finder takes everything in it). `selected` holds entry ids;
+    /// an id of any photo inside a closed stack selects that stack, so a cover that changed is still found.
+    static func photos(selected: Set<String>, entries: [Stacks.Entry]) -> [String] {
+        guard !selected.isEmpty else { return [] }
+        var out: [String] = []
+        for e in entries where e.photos.contains(where: selected.contains) { out += e.photos }
+        return out
+    }
+
+    /// How many photos of the selection are hidden in closed stacks (not counting their covers), and in how many.
+    static func hidden(selected: Set<String>, entries: [Stacks.Entry]) -> (frames: Int, stacks: Int) {
+        var frames = 0, stacks = 0
+        for case let .stack(_, f, _) in entries where f.contains(where: selected.contains) {
+            stacks += 1; frames += f.count - 1
+        }
+        return (frames, stacks)
+    }
+
+    /// The entries from `anchor` to `to`, both included, in grid order (Shift-click, Shift-arrow). Just `to` when the
+    /// anchor isn't shown any more.
+    static func range(from anchor: String, to: String, in ids: [String]) -> [String] {
+        guard let j = ids.firstIndex(of: to) else { return [] }
+        guard let i = ids.firstIndex(of: anchor) else { return [to] }
+        return Array(ids[min(i, j)...max(i, j)])
+    }
+
+    /// The entries of `ids` that hold a photo of `selected`, as entry ids (a stack by its cover as it is now).
+    static func normalized(_ selected: Set<String>, entries: [Stacks.Entry]) -> Set<String> {
+        var out = Set<String>()
+        for e in entries where e.photos.contains(where: selected.contains) { out.insert(e.id) }
+        return out
+    }
+
+    struct Plan: Equatable {
+        /// The mark each changing photo gets (nil clears it), in grid order.
+        var changes: [Change] = []
+        /// Photos left as they were because the mark doesn't apply to them (J or R on a lone JPEG or RAW).
+        var skipped: [String] = []
+        /// Whether the key cleared the mark (every photo already had it, so pressing it again takes it off, as for one).
+        var clears = false
+
+        struct Change: Equatable { let id: String; let mark: Mark? }
+    }
+
+    /// What a mark key does to the selection's photos. As for one photo, the same key again clears it: when every
+    /// photo that can take the mark already has it, the mark comes off them all. Otherwise every photo that can take
+    /// it gets it, and those that can't (keeping one half of a lone file) are left as they are and listed.
+    static func plan(_ mark: Mark?, photos: [Photo], marks: [String: Mark]) -> Plan {
+        var plan = Plan()
+        guard let m = mark else {
+            plan.changes = photos.filter { marks[$0.id] != nil }.map { Plan.Change(id: $0.id, mark: nil) }
+            return plan
+        }
+        let able = photos.filter { Session.valid(m, for: $0) }
+        plan.skipped = photos.filter { !Session.valid(m, for: $0) }.map(\.id)
+        if !able.isEmpty, able.allSatisfy({ marks[$0.id] == m }) {
+            plan.clears = true
+            plan.changes = able.map { Plan.Change(id: $0.id, mark: nil) }
+        } else {
+            plan.changes = able.filter { marks[$0.id] != m }.map { Plan.Change(id: $0.id, mark: m) }
+        }
+        return plan
+    }
+
+    /// What E does to the selection: adds every photo that can be edited to To Edit, or, when all of them are on it
+    /// already, takes them all off. Photos marked Delete both can't be edited and are left out (listed in `skipped`).
+    static func edit(photos ids: [String], marks: [String: Mark], toEdit: Set<String>)
+        -> (add: [String], remove: [String], skipped: [String]) {
+        let able = ids.filter { marks[$0] != .reject }
+        let skipped = ids.filter { marks[$0] == .reject }
+        if !able.isEmpty, able.allSatisfy(toEdit.contains) { return ([], able, skipped) }
+        return (able.filter { !toEdit.contains($0) }, [], skipped)
+    }
+
+    /// "DSCF0012, DSCF0013 and 4 more": a few names of a list, for the status line.
+    static func names(_ stems: [String], limit: Int = 3) -> String {
+        guard stems.count > limit else {
+            return stems.count <= 1 ? (stems.first ?? "") : stems.dropLast().joined(separator: ", ") + " and " + stems.last!
+        }
+        return stems.prefix(limit).joined(separator: ", ") + " and \(stems.count - limit) more"
     }
 }
 

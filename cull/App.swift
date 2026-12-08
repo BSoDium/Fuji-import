@@ -287,8 +287,21 @@ final class CullModel: ObservableObject {
     }
     private var focusStatus = ""
     private var stackStatus = ""
+    /// More than one grid entry selected (⌘-click, Shift-click, Shift-arrows, ⌘A, a drag over the grid): marks and E
+    /// then go on all of them at once, as one step for ⌘Z. Entry ids (a closed stack by its cover); empty while
+    /// only `selection` is selected. `selection` stays the photo in focus, where the arrows and Space start.
+    @Published private(set) var multi: Set<String> = [] { didSet { multiRevision &+= 1 } }
+    private var multiRevision = 0
+    /// Where a Shift-click or Shift-arrow range starts; nil means the selection.
+    private var anchor: String?
+    /// A drag is drawing a selection rectangle over the grid: the tap that ends it isn't a click, and the grid
+    /// doesn't scroll to the photo in focus while it changes under the pointer.
+    var marqueeActive = false
     @Published var loupe = false {
-        didSet { if !loupe { actualSize = false; showRAW = false; loupeShownID = nil; revealSelection() } }
+        didSet {
+            if loupe { multi = []; anchor = nil }     // full screen shows one photo: marks go on that one
+            if !loupe { actualSize = false; showRAW = false; loupeShownID = nil; revealSelection() }
+        }
     }
     @Published var actualSize = false       // loupe at 100%
     @Published var showRAW = false          // loupe shows the developed RAW (downloads it); reset on every move
@@ -624,6 +637,7 @@ final class CullModel: ObservableObject {
         FolderAccess.begin(url)
         folder = url
         openStacks = []
+        multi = []; anchor = nil
         session = Session(folder: url, saved: store.load(for: url))
         if remember { UserDefaults.standard.set(url.path, forKey: Self.lastFolderKey) }
         sortedIDs = []; seen = []; toEdit = []
@@ -675,6 +689,7 @@ final class CullModel: ObservableObject {
     /// E: adds the selected photo to the photos to edit later, or takes it off. Separate from the marks, so a pick can
     /// also be one to edit.
     func toggleEdit() {
+        if bulk { editSelection(); return }
         guard let sel = selection, let p = photo(sel), !trashBusy else { return }
         if marks[sel] == .reject {
             status = "\(p.stem) is marked \(Mark.reject.label(for: p)), so it can't be edited. Press U to clear the mark first."
@@ -819,6 +834,7 @@ final class CullModel: ObservableObject {
     // MARK: Navigation
 
     private func keepSelectionVisible() {
+        normalizeMulti()
         if let sel = selection, shownIDs.contains(sel) { revealSelection(); return }
         autoSelecting = true
         selection = navigationIDs.first
@@ -829,15 +845,144 @@ final class CullModel: ObservableObject {
     /// (rows end where a day or an open stack does). In the loupe, the previous or next photo.
     func moveRow(_ by: Int) {
         if loupe { move(by); return }
-        guard let id = selectedEntry?.id ?? selection else { move(by); return }
-        if let next = GridLayout.step(from: id, rows: GridLayout.rows(sections), by: by) { selection = next }
+        multi = []; anchor = nil      // a plain arrow selects one photo again, as in the Finder
+        if let next = step(by, rows: true) { selection = next }
     }
 
     func move(_ delta: Int) {
+        multi = []; anchor = nil
+        if let next = step(delta, rows: false) { selection = next }
+    }
+
+    /// The entry an arrow leads to from the selection: along the grid's order, or a row up or down as laid out.
+    private func step(_ by: Int, rows: Bool) -> String? {
+        if rows, !loupe, let id = selectedEntry?.id ?? selection {
+            return GridLayout.step(from: id, rows: GridLayout.rows(sections), by: by)
+        }
         let v = navigationIDs
-        guard !v.isEmpty else { return }
+        guard !v.isEmpty else { return nil }
         let i = selection.flatMap { id in v.firstIndex(of: id) } ?? 0
-        selection = v[max(0, min(v.count - 1, i + delta))]
+        return v[max(0, min(v.count - 1, i + by))]
+    }
+
+    // MARK: Selecting several
+
+    /// Several entries are selected and the grid is showing: marks, E and the context menu act on all of them.
+    var bulk: Bool { multi.count > 1 && !loupe }
+
+    /// Whether the grid draws this entry as selected.
+    func isSelected(_ id: String) -> Bool { selection == id || multi.contains(id) }
+
+    /// The selected entries: the multiple selection, or the one in focus.
+    private var selectedEntryIDs: Set<String> {
+        if !multi.isEmpty { return multi }
+        return (selectedEntry?.id ?? selection).map { [$0] } ?? []
+    }
+
+    /// The photos the selection stands for, in grid order, a closed stack's frames included.
+    var selectedPhotoIDs: [String] {
+        if let c = selectedPhotosCache, c.rev == layoutRevision, c.multi == multiRevision { return c.value }
+        let value = Bulk.photos(selected: multi, entries: entries)
+        selectedPhotosCache = (layoutRevision, multiRevision, value)
+        return value
+    }
+    private var selectedPhotosCache: (rev: Int, multi: Int, value: [String])?
+
+    /// A click on a tile, as in the Finder: alone it selects that photo; ⌘ adds it to the selection or takes it out;
+    /// Shift selects everything from where the selection started to it.
+    func click(_ id: String) {
+        guard !marqueeActive else { return }      // the end of a drag over the grid, not a click
+        let mods = NSEvent.modifierFlags
+        if mods.contains(.command) {
+            var set = selectedEntryIDs
+            if set.contains(id) {
+                set.remove(id)
+                if set.isEmpty { return }           // the last selected photo stays selected
+                if selection == id { selection = navigationIDs.first(where: set.contains) }
+            } else {
+                set.insert(id)
+                selection = id
+            }
+            anchor = id
+            setMulti(set)
+        } else if mods.contains(.shift), let from = anchor ?? selectedEntry?.id ?? selection {
+            anchor = from
+            selection = id
+            setMulti(Set(Bulk.range(from: from, to: id, in: navigationIDs)))
+        } else {
+            multi = []; anchor = nil
+            selection = id
+        }
+    }
+
+    /// Shift-arrows: the selection grows (or shrinks) from where it started to the photo the arrow leads to.
+    func extend(_ by: Int, rows: Bool) {
+        guard !loupe else { if rows { moveRow(by) } else { move(by) }; return }
+        guard let from = anchor ?? selectedEntry?.id ?? selection, let next = step(by, rows: rows) else { return }
+        anchor = from
+        selection = next
+        setMulti(Set(Bulk.range(from: from, to: next, in: navigationIDs)))
+    }
+
+    /// ⌘A: every photo the grid shows (closed stacks with all their frames).
+    func selectAll() {
+        guard !loupe, !trashBusy else { return }
+        let ids = navigationIDs
+        guard !ids.isEmpty else { return }
+        if selection.map({ !ids.contains($0) }) ?? true { selection = ids.first }
+        anchor = selection
+        setMulti(Set(ids))
+    }
+
+    /// ⌥⌘A or Esc: back to the one photo in focus.
+    func deselectAll() {
+        multi = []; anchor = nil
+    }
+
+    /// A drag over the grid: `hit` are the tiles under the rectangle, `base` what was selected before (kept when the
+    /// drag started with ⌘ or Shift).
+    func selectByMarquee(base: Set<String>, hit: [String]) {
+        let set = base.union(hit)
+        guard !set.isEmpty else { if !multi.isEmpty { multi = [] }; return }
+        if selection.map({ !set.contains($0) }) ?? true {
+            selection = navigationIDs.first(where: set.contains)
+        }
+        anchor = selection
+        setMulti(set)
+    }
+
+    /// What is selected when a drag over the grid starts with ⌘ or Shift held.
+    var selectionForMarquee: Set<String> { selectedEntryIDs }
+
+    private func setMulti(_ set: Set<String>) {
+        let value = set.count > 1 ? set : []
+        if multi != value { multi = value }
+        if set.count == 1, let only = set.first, selection != only { selection = only }
+    }
+
+    /// The selection after the grid changed (a filter, a stack opened or closed, a cover that changed, a mark that
+    /// took photos out of the filter): only entries still shown, each by its id as it is now.
+    private func normalizeMulti() {
+        guard !multi.isEmpty else { return }
+        let set = Bulk.normalized(multi, entries: entries)
+        let value = set.count > 1 ? set : []
+        if value != multi { multi = value }
+        // The photo in focus stays one of the selected ones, so what looks selected is what gets marked.
+        if !multi.isEmpty, selection.map({ !multi.contains($0) }) ?? true {
+            selection = navigationIDs.first(where: multi.contains)
+        } else if set.count == 1, let only = set.first, selection != only {
+            selection = only
+        }
+    }
+
+    /// "14 of 1,500 selected · 9 in closed stacks", for the footer while several photos are selected.
+    var selectionLine: String? {
+        guard bulk else { return nil }
+        let n = selectedPhotoIDs.count
+        var line = "\(n.formatted()) of \(visible.count.formatted()) selected"
+        let hidden = Bulk.hidden(selected: multi, entries: entries)
+        if hidden.frames > 0 { line += " · \(hidden.frames.formatted()) in closed stacks" }
+        return line
     }
 
     // MARK: Stacks
@@ -854,6 +999,7 @@ final class CullModel: ObservableObject {
     private func keepingCover(_ change: () -> Void) {
         let before = loupe ? nil : selectedEntry
         change()
+        normalizeMulti()
         guard case .stack(let old, _, let key)? = before, old == selection,
               case .stack(let new, _, let k)? = selectedEntry, k == key, new != old else { return }
         selection = new
@@ -1032,6 +1178,7 @@ final class CullModel: ObservableObject {
 
     func mark(_ m: Mark?) {
         guard !trashBusy else { return }
+        if bulk { markSelection(m); return }
         revealSelection()       // never mark a frame that isn't on screen
         guard let s = session, let p = selected else { return }
         // In full screen the picture lags the selection while a photo loads: no marking a photo that hasn't appeared.
@@ -1055,14 +1202,12 @@ final class CullModel: ObservableObject {
         // again when that mark goes (R again, or U), unless you put it there yourself with E.
         var editNote = ""
         if target != previousMark { editBeforeMark[p.id, default: []].append((wasEditing, wasAuto)) }     // one per undo step
-        if target == .reject, toEdit.contains(p.id) {
-            toEdit.remove(p.id); autoEdit.remove(p.id); editNote = ", taken off To Edit"
-        } else if target == .rawOnly, !toEdit.contains(p.id) {
-            toEdit.insert(p.id); autoEdit.insert(p.id); editNote = ", added to To Edit"
-        } else if target != .rawOnly, previousMark == .rawOnly, autoEdit.contains(p.id), toEdit.contains(p.id) {
-            toEdit.remove(p.id); autoEdit.remove(p.id); editNote = ", taken off To Edit"
+        let after = EditFollow.after(target: target, previous: previousMark, editing: wasEditing, auto: wasAuto)
+        if after.auto { autoEdit.insert(p.id) } else { autoEdit.remove(p.id) }
+        if after.edit != wasEditing {
+            if after.edit { toEdit.insert(p.id); editNote = ", added to To Edit" } else { toEdit.remove(p.id); editNote = ", taken off To Edit" }
+            saveReview()
         }
-        if !editNote.isEmpty { saveReview() }
         status = target.map { "\(p.stem): \($0.label(for: p))\(editNote)" } ?? "\(p.stem): mark cleared\(editNote)"
         if others > 0 { status += " (this frame only, not the \(others) other\(others == 1 ? "" : "s") in its burst)" }
         let wasShown = navigationIDs
@@ -1086,16 +1231,140 @@ final class CullModel: ObservableObject {
         guard let s = session, !trashBusy else { return }
         status = s.undo(trasher: trasher) ?? "Nothing to undo"
         // The mark came back; To Edit goes back to what it was before that mark too.
-        if let id = s.lastUndoneMarkID, var history = editBeforeMark[id], let was = history.popLast() {
+        // A batch from a selection comes back as a whole, each photo's To Edit with it (one write, one relayout).
+        var editing = toEdit
+        for id in s.lastUndoneMarkIDs {
+            guard var history = editBeforeMark[id], let was = history.popLast() else { continue }
             editBeforeMark[id] = history
             if was.auto { autoEdit.insert(id) } else { autoEdit.remove(id) }    // R's To Edit is R's again
-            if was.edit != toEdit.contains(id) {
-                if was.edit { toEdit.insert(id) } else { toEdit.remove(id) }
-                saveReview()
-            }
+            if was.edit { editing.insert(id) } else { editing.remove(id) }
         }
+        if editing != toEdit { toEdit = editing; saveReview() }
         sync()
         keepSelectionVisible()
+    }
+
+    // MARK: Marks on a selection
+
+    /// A mark key with several photos selected: the mark goes on every photo of the selection (a closed stack's frames
+    /// included) as one step, so one ⌘Z takes the whole batch back. Pressing it again on a selection that already has
+    /// it clears it, as for one photo. Photos the mark can't apply to are left as they were and named in the status
+    /// line. The selection stays where it is (no moving on, unlike one photo). Only marks change: nothing is moved
+    /// to the Trash here; ⌘⌫ still lists every photo marked for removal before anything moves.
+    func markSelection(_ m: Mark?) {
+        guard let s = session, !trashBusy else { return }
+        let ids = selectedPhotoIDs
+        guard !ids.isEmpty else { return }
+        let plan = Bulk.plan(m, photos: ids.compactMap(photo), marks: marks)
+        let before = marks
+        let changed = s.setMarks(plan.changes.map { (id: $0.id, mark: $0.mark) })
+        // To Edit follows each photo's new mark, as for one photo; worked out on copies and published once.
+        var editing = toEdit, added = 0, removed = 0
+        for id in changed {
+            let wasEditing = editing.contains(id), wasAuto = autoEdit.contains(id)
+            editBeforeMark[id, default: []].append((wasEditing, wasAuto))
+            let after = EditFollow.after(target: s.marks[id], previous: before[id], editing: wasEditing, auto: wasAuto)
+            if after.auto { autoEdit.insert(id) } else { autoEdit.remove(id) }
+            if after.edit != wasEditing {
+                if after.edit { editing.insert(id); added += 1 } else { editing.remove(id); removed += 1 }
+            }
+        }
+        if editing != toEdit { toEdit = editing; saveReview() }
+        status = Self.bulkStatus(mark: m, plan: plan, changed: changed.count, of: ids.count,
+                                 inStacks: Bulk.hidden(selected: multi, entries: entries).frames,
+                                 skipped: plan.skipped.compactMap { photo($0)?.stem }, added: added, removed: removed)
+        if changed.isEmpty, plan.skipped.count == ids.count { NSSound.beep() }
+        let wasShown = navigationIDs
+        syncMarks()
+        keepBulkSelectionVisible(wasShown: wasShown)
+    }
+
+    /// The status line after a mark on a selection: what it did, to how many, and what it left alone and why.
+    static func bulkStatus(mark m: Mark?, plan: Bulk.Plan, changed: Int, of total: Int, inStacks: Int,
+                           skipped: [String], added: Int, removed: Int) -> String {
+        func photos(_ n: Int) -> String { "\(n.formatted()) photo\(n == 1 ? "" : "s")" }
+        var line: String
+        if changed == 0 {
+            line = m == nil ? "None of the \(photos(total)) selected had a mark" : "Nothing changed"
+        } else if m == nil || plan.clears {
+            line = "Mark cleared on \(photos(changed))"
+        } else {
+            line = "\(m!.label) on \(photos(changed))"
+        }
+        if changed > 0, inStacks > 0 { line += " (\(inStacks.formatted()) of them inside closed stacks)" }
+        if let m, !skipped.isEmpty {
+            let why = m == .jpegOnly || m == .rawOnly ? "only one file, nothing else to remove" : "can't take that mark"
+            line += ". \(skipped.count.formatted()) left as \(skipped.count == 1 ? "it was" : "they were") (\(why)): " + Bulk.names(skipped)
+        }
+        if added > 0 { line += ". \(photos(added)) added to To Edit" }
+        if removed > 0 { line += ". \(photos(removed)) taken off To Edit" }
+        return line + "."
+    }
+
+    /// After a change to a selection that took photos out of the filter (marked in Unmarked, cleared in Picks): the
+    /// selection keeps what is still shown; when nothing is, the photo after it is selected.
+    private func keepBulkSelectionVisible(wasShown: [String]) {
+        let shown = Set(navigationIDs)
+        let lastSelected = wasShown.lastIndex(where: { multi.contains($0) || $0 == selection })
+        normalizeMulti()
+        if let sel = selection, shown.contains(sel) { return }
+        if let first = navigationIDs.first(where: multi.contains) { selection = first; return }
+        if let i = lastSelected, let next = wasShown.dropFirst(i + 1).first(where: shown.contains) {
+            selection = next
+        } else {
+            keepSelectionVisible()
+        }
+    }
+
+    /// E with several photos selected: all of them go on To Edit, or, when all are on it already, come off it.
+    /// Photos marked Delete both can't be edited and are left out, as for one photo.
+    func editSelection() {
+        guard !trashBusy else { return }
+        let ids = bulk ? selectedPhotoIDs : (selectedEntry?.photos ?? [])
+        guard !ids.isEmpty else { return }
+        let r = Bulk.edit(photos: ids, marks: marks, toEdit: toEdit)
+        var editing = toEdit
+        editing.formUnion(r.add); editing.subtract(r.remove)
+        autoEdit.subtract(r.add); autoEdit.subtract(r.remove)      // yours now: a later R / U leaves them alone
+        if editing != toEdit { toEdit = editing }
+        var line: String
+        if !r.add.isEmpty {
+            line = "\(r.add.count.formatted()) photo\(r.add.count == 1 ? "" : "s") added to To Edit (\(count(.toEdit)) in To Edit, ⌘5)"
+        } else if !r.remove.isEmpty {
+            line = "\(r.remove.count.formatted()) photo\(r.remove.count == 1 ? "" : "s") taken off To Edit"
+        } else {
+            line = "Nothing changed"
+        }
+        if !r.skipped.isEmpty {
+            line += ". \(r.skipped.count.formatted()) marked Delete both left out (a photo to delete can't be edited): "
+                + Bulk.names(r.skipped.compactMap { photo($0)?.stem })
+        }
+        status = line + "."
+        if r.add.isEmpty, r.remove.isEmpty { NSSound.beep(); return }
+        saveReview()
+        if filter == .toEdit { keepBulkSelectionVisible(wasShown: navigationIDs) }
+    }
+
+    /// Mark as Sorted or Mark as New for the selection (the context menu): those photos join the sorted ones, or
+    /// count as new again. A closed stack counts with all its frames.
+    func markSelection(sorted: Bool) {
+        guard !trashBusy else { return }
+        let ids = bulk ? selectedPhotoIDs : (selectedEntry?.photos ?? [])
+        guard !ids.isEmpty else { return }
+        let wasShown = navigationIDs
+        if sorted { sortedIDs.formUnion(ids) } else { sortedIDs.subtract(ids) }
+        seen.subtract(ids)
+        saveReview()
+        status = "\(ids.count.formatted()) photo\(ids.count == 1 ? "" : "s") marked as \(sorted ? "sorted" : "new")."
+        keepBulkSelectionVisible(wasShown: wasShown)
+    }
+
+    /// Before a context-menu command: a right-click on a tile outside the selection selects that tile alone, as in
+    /// the Finder; on a selected tile the command is for the whole selection.
+    func prepareContext(_ id: String) {
+        guard !isSelected(id) else { return }
+        multi = []; anchor = nil
+        selection = id
     }
 
     // MARK: Trash
@@ -1215,6 +1484,22 @@ final class CullModel: ObservableObject {
         syncMarks()
         loupe = true
         selection = b[2]
+    }
+
+    /// For the self-snapshots of bulk marking (demo only, FUJI_CULL_SNAPSHOT_BULK=select|mark): a run of new entries
+    /// that takes in a closed stack is selected; "mark" then marks them all Delete both, as X would.
+    func snapshotBulk(_ how: String) {
+        guard isDemo else { return }
+        let ids = navigationIDs
+        let start = entries.firstIndex { if case .stack = $0 { return true }; return false }.map { max(0, $0 - 3) } ?? 0
+        let run = Array(ids.dropFirst(start).prefix(9))
+        guard run.count > 1 else { return }
+        autoSelecting = true
+        selection = run[0]
+        autoSelecting = false
+        anchor = run[0]
+        setMulti(Set(run))
+        if how == "mark" { markSelection(.reject) }
     }
 
     /// A refusal as macOS gives it, for the demo and the snapshots: the permission dialog without a real refusal.
@@ -1492,6 +1777,10 @@ final class CullModel: ObservableObject {
     }
 
     func showInFinder() {
+        if bulk {
+            NSWorkspace.shared.activateFileViewerSelecting(selectedPhotoIDs.compactMap(photo).flatMap(\.members))
+            return
+        }
         guard let p = selected else { return }
         NSWorkspace.shared.activateFileViewerSelecting(p.members)
     }
@@ -1902,6 +2191,14 @@ struct GridPane: View {
     /// The grid's width while the details panel is closed. As in the Finder, opening the panel doesn't reflow the
     /// grid: it keeps this width and the area scrolls sideways instead.
     @State private var settledWidth: CGFloat = 0
+    /// Where the tiles on screen are, for a drag that selects what it covers.
+    @State private var tileFrames = TileFrames()
+    /// The selection rectangle being dragged, in the grid's own coordinates, and what was selected when it started.
+    @State private var marquee: CGRect?
+    @State private var marqueeBase: Set<String> = []
+    /// True while the drag is under way; SwiftUI resets it when the drag ends or is cancelled (the window loses
+    /// focus mid-drag), which onEnded alone doesn't see.
+    @GestureState private var dragging = false
 
     var body: some View {
         GeometryReader { geo in
@@ -1941,6 +2238,21 @@ struct GridPane: View {
                     }
                     .padding(gap)
                     .frame(width: width, alignment: .leading)
+                    .coordinateSpace(.named(TileFrames.space))
+                    // The space between tiles takes a drag too, so a selection rectangle can start anywhere.
+                    .contentShape(Rectangle())
+                    .overlay(alignment: .topLeading) {
+                        if let r = marquee {
+                            // The Finder's selection rectangle: a light wash of the accent colour with a fine edge.
+                            Rectangle().fill(Color.accentColor.opacity(0.14))
+                                .overlay(Rectangle().strokeBorder(Color.accentColor.opacity(0.75), lineWidth: 1))
+                                .frame(width: r.width, height: r.height)
+                                .offset(x: r.minX, y: r.minY)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .simultaneousGesture(marqueeDrag)
+                    .onChange(of: dragging) { _, now in if !now { endMarquee() } }
                 }
                 .modifier(GridChips())
                 // A new scroll view when sideways scrolling comes or goes: changing the axes of the same one kept its
@@ -1956,6 +2268,7 @@ struct GridPane: View {
                 // has no rows to scroll to yet.
                 // Animated for a step to a nearby photo only: an animated scroll to a far row of the lazy grid stops short.
                 .onChange(of: model.selection) { old, new in
+                    guard !model.marqueeActive else { return }     // the drag is choosing; the grid stays put
                     DispatchQueue.main.async {
                         guard let a = anchor(in: model.sections(cols: cols)) else { return }
                         let ids = model.shownIDs
@@ -2006,7 +2319,7 @@ struct GridPane: View {
 
     @ViewBuilder private func tileView(_ entry: Stacks.Entry) -> some View {
         if let p = model.photo(entry.id) {
-            Tile(photo: p, mark: model.marks[p.id], selected: model.selection == p.id,
+            Tile(photo: p, mark: model.marks[p.id], selected: model.isSelected(p.id),
                  uploading: entry.photos.contains { id in model.photo(id).map(model.isUploading) ?? false },
                  hint: model.hints[p.id],
                  cloud: SyncSummary.worst(entry.photos.compactMap { model.cloud[$0] }),
@@ -2028,9 +2341,37 @@ struct GridPane: View {
                 .task { model.requestSharpness(p) }
                 // Select on the first click at once, as the Finder does: a plain single-tap gesture
                 // next to a double-tap one waits out the double-click interval before it fires.
-                .onTapGesture(count: 2) { model.selection = p.id; model.loupe = true }
-                .simultaneousGesture(TapGesture().onEnded { model.selection = p.id })
+                .onTapGesture(count: 2) { model.deselectAll(); model.selection = p.id; model.loupe = true }
+                .simultaneousGesture(TapGesture().onEnded { model.click(p.id) })
+                .contextMenu { TileMenu(id: p.id) }
+                .modifier(ReportsFrame(id: p.id, store: tileFrames))
         }
+    }
+
+    /// A drag over the grid selects the tiles it covers, as in the Finder: with ⌘ or Shift held it adds them to the
+    /// selection. Only tiles laid out on screen (and just around it) are hit: the grid doesn't scroll by itself.
+    private var marqueeDrag: some Gesture {
+        DragGesture(minimumDistance: 6, coordinateSpace: .named(TileFrames.space))
+            .updating($dragging) { _, state, _ in state = true }
+            .onChanged { v in
+                if marquee == nil {
+                    let mods = NSEvent.modifierFlags
+                    marqueeBase = mods.contains(.command) || mods.contains(.shift) ? model.selectionForMarquee : []
+                    model.marqueeActive = true
+                }
+                let r = CGRect(x: min(v.startLocation.x, v.location.x), y: min(v.startLocation.y, v.location.y),
+                               width: abs(v.location.x - v.startLocation.x), height: abs(v.location.y - v.startLocation.y))
+                marquee = r
+                model.selectByMarquee(base: marqueeBase, hit: tileFrames.hit(r))
+            }
+            .onEnded { _ in endMarquee() }
+    }
+
+    /// The drag finished or was cancelled: the rectangle goes, and clicks count again.
+    private func endMarquee() {
+        marquee = nil
+        // The tap that ends the drag comes in the same event: it must still see the drag.
+        DispatchQueue.main.async { model.marqueeActive = false }
     }
 
     private func toggle(_ key: String) { withAnimation(Motion.stack) { model.toggleStack(key) } }
@@ -2062,6 +2403,65 @@ struct GridPane: View {
         switch e {
         case .photo: return ""
         case .stack(_, _, let k), .frame(_, _, _, let k): return k
+        }
+    }
+}
+
+/// Where each tile on screen is, in the grid's coordinates, for the selection rectangle. Not observed: tiles write
+/// here as they are laid out (a lazy grid lays out what is on screen and a little around it), and leave as they go.
+final class TileFrames {
+    static let space = "cull.grid"
+    var frames: [String: CGRect] = [:]
+
+    /// The tiles the rectangle touches, top to bottom.
+    func hit(_ r: CGRect) -> [String] {
+        frames.filter { $0.value.intersects(r) }.sorted { ($0.value.minY, $0.value.minX) < ($1.value.minY, $1.value.minX) }.map(\.key)
+    }
+}
+
+/// A tile tells TileFrames where it is (macOS 15 and later; without it the drag selects nothing, clicks still do).
+struct ReportsFrame: ViewModifier {
+    let id: String
+    let store: TileFrames
+    func body(content: Content) -> some View {
+        if #available(macOS 15, *) {
+            content
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(TileFrames.space)) } action: { store.frames[id] = $0 }
+                .onDisappear { store.frames[id] = nil }
+        } else {
+            content
+        }
+    }
+}
+
+/// A tile's context menu, as the Finder's: for the whole selection when the tile is in it, else for that tile alone
+/// (it is selected first). The same marks as the keys and the Photo menu.
+struct TileMenu: View {
+    @EnvironmentObject var model: CullModel
+    let id: String
+
+    private func run(_ action: @escaping () -> Void) -> () -> Void {
+        { model.prepareContext(id); action() }
+    }
+
+    var body: some View {
+        let many = model.bulk && model.isSelected(id)
+        if many { Text("\(model.selectedPhotoIDs.count.formatted()) Photos Selected") }
+        Button("Pick", systemImage: "star", action: run { model.mark(.pick) })
+        Button("Delete JPEG and RAW", systemImage: "trash", action: run { model.mark(.reject) })
+        Button("Keep JPEG Only", systemImage: "photo", action: run { model.mark(.jpegOnly) })
+        Button("Keep RAW Only", systemImage: "camera.aperture", action: run { model.mark(.rawOnly) })
+        Button("Clear Mark", systemImage: "xmark.circle", action: run { model.mark(nil) })
+        Divider()
+        Button("Add to or Remove from To Edit", systemImage: "pencil", action: run { model.toggleEdit() })
+        Divider()
+        Button("Mark as Sorted", systemImage: "checkmark.circle", action: run { model.markSelection(sorted: true) })
+        Button("Mark as New", systemImage: "sparkles", action: run { model.markSelection(sorted: false) })
+        Divider()
+        Button("Show in Finder", systemImage: "folder", action: run { model.showInFinder() })
+        if many {
+            Divider()
+            Button("Deselect All", systemImage: "rectangle.dashed") { model.deselectAll() }
         }
     }
 }
@@ -3600,6 +4000,8 @@ enum KeyList {
     static let groups: [(title: String, keys: [(String, String)])] = [
         ("Mark", [("P", "Pick"), ("X", "Delete (both files of a pair)"), ("J", "Keep the JPEG"), ("R", "Keep the RAW"), ("U", "Clear the mark"),
                   ("E", "Add to or remove from To Edit")]),
+        ("Select", [("⌘A", "Select all"), ("⇧ ←  →  ↑  ↓", "Select more"), ("⌘-click, ⇧-click", "Add a photo, or a run"),
+                    ("Drag", "Select what the rectangle covers"), ("Esc", "Select one photo again")]),
         ("Look", [("Space", "Look closer"), ("S", "Open or close a stack"), ("I", "Details"), ("←  →  ↑  ↓", "Move"),
                   ("Z", "Actual size (in full screen)"), ("F", "Focus point (in full screen)"), ("Tab", "Developed RAW (in full screen)"),
                   ("Esc", "Back to the grid")]),
@@ -3623,7 +4025,7 @@ struct WelcomeSheet: View {
               text: "Move with the arrow keys. Press Space to look at one photo closely, and Space or Esc to come back.",
               keys: ["← →", "Space"]),
         .init(symbol: "star", title: "Decide on each photo",
-              text: "P picks a keeper. X deletes it (both its JPEG and RAW). J keeps only the JPEG and R keeps only the RAW, for a pair. U clears your decision. Marking moves you on to the next photo.",
+              text: "P picks a keeper. X deletes it (both its JPEG and RAW). J keeps only the JPEG and R keeps only the RAW, for a pair. U clears your decision. Marking moves you on to the next photo. To decide on many at once, select them (⌘-click, Shift-click, drag or ⌘A) and press the key once.",
               keys: ["P", "X", "J", "R", "U"]),
         .init(symbol: "pencil", title: "Set aside the ones to edit",
               text: "E adds a photo to To Edit, so you can find it again later. A opens it in Affinity. Keeping only the RAW puts it in To Edit for you.",
@@ -4079,6 +4481,15 @@ struct ContentView: View {
         HStack(spacing: 12) {
             if countStyle == .footer {
                 if counts { FilterCounts().fixedSize() } else { FilterCounts(onlyShown: true).fixedSize() }
+            }
+            if let sel = model.selectionLine {
+                // Several photos selected: how many, as the Finder's "3 of 24 selected", in the accent colour so it reads
+                // as a mode (marks now go on all of them).
+                Label(sel, systemImage: "checkmark.circle.fill")
+                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.tint)
+                    .fixedSize()
+                    .help("Marks, E and the context menu act on every selected photo. Esc selects one photo again.")
             } else if countStyle == .bar, counts, let line = shownLine {
                 // The counts are in the bar; the footer says what the grid holds, as the Finder's "24 items".
                 Text(line).font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary).fixedSize()
@@ -4150,13 +4561,17 @@ struct ContentView: View {
             if press.key == .delete || press.key == .deleteForward { model.prepareTrash(); return .handled }
             return .ignored
         }
+        // Shift-arrows grow the selection from where it started, as in the Finder.
+        let extend = press.modifiers.contains(.shift)
         switch press.key {
-        case .leftArrow: model.move(-1)
-        case .rightArrow: model.move(1)
-        case .upArrow: model.moveRow(-1)
-        case .downArrow: model.moveRow(1)
+        case .leftArrow: if extend { model.extend(-1, rows: false) } else { model.move(-1) }
+        case .rightArrow: if extend { model.extend(1, rows: false) } else { model.move(1) }
+        case .upArrow: if extend { model.extend(-1, rows: true) } else { model.moveRow(-1) }
+        case .downArrow: if extend { model.extend(1, rows: true) } else { model.moveRow(1) }
         case .space, .return: model.loupe.toggle()
-        case .escape: if model.actualSize { model.actualSize = false } else { model.loupe = false }
+        case .escape:
+            if model.bulk { model.deselectAll() }
+            else if model.actualSize { model.actualSize = false } else { model.loupe = false }
         case .tab where model.loupe: model.toggleRAW()
         default:
             switch press.characters.lowercased() {
@@ -4193,6 +4608,13 @@ struct FujiCullApp: App {
         .commands {
             CommandGroup(replacing: .undoRedo) {
                 Button("Undo") { model.undo() }.keyboardShortcut("z").disabled(!model.canUndo)
+            }
+            // Nothing here is cut, copied or pasted: the Edit menu selects photos, as the Finder's does.
+            CommandGroup(replacing: .pasteboard) {
+                Button("Select All") { model.selectAll() }.keyboardShortcut("a")
+                    .disabled(model.folder == nil || model.loupe)
+                Button("Deselect All") { model.deselectAll() }.keyboardShortcut("a", modifiers: [.command, .option])
+                    .disabled(!model.bulk)
             }
             CommandGroup(replacing: .newItem) {
                 Button("Open Folder…") { model.chooseFolder() }.keyboardShortcut("o")
@@ -4459,6 +4881,7 @@ enum SelfSnapshot {
                 }
             }
             if env["FUJI_CULL_SNAPSHOT_LOUPE"] == "burst" { CullModel.current?.snapshotLoupeBurst() }
+            if let b = env["FUJI_CULL_SNAPSHOT_BULK"] { CullModel.current?.snapshotBulk(b) }
             var report = "window: \(Int(window.frame.width))x\(Int(window.frame.height)) title: \(window.title) subtitle: \(window.subtitle)\n"
             let original = window.toolbar?.displayMode
             if let tb = window.toolbar {

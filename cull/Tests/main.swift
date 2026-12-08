@@ -837,6 +837,114 @@ test("a damaged sorted.json keeps what still reads, is copied aside, and the end
     check(st.toEdit == ["a"], "a To Edit photo no longer in the folder is dropped: \(st.toEdit)")
 }
 
+// MARK: - Several photos at once
+
+test("marks on a selection are one step: one undo takes the whole batch back, To Edit ids listed") {
+    let d = tempDir()
+    for n in ["A", "B", "C"] { touch(d, "\(n).JPG"); touch(d, "\(n).RAF") }
+    touch(d, "D.JPG")
+    let s = try session(d)
+    s.setMark(.pick, for: "a")
+    let changed = s.setMarks([("a", .reject), ("b", .reject), ("c", .reject), ("d", .reject), ("a", .pick)])
+    check(changed == ["a", "b", "c", "d"], "each photo once, in order, the first change wins: \(changed)")
+    check(["a", "b", "c", "d"].allSatisfy { s.marks[$0] == .reject }, "all marked")
+    _ = s.undo(trasher: FakeTrash())
+    check(s.marks["a"] == .pick && s.marks["b"] == nil && s.marks["c"] == nil && s.marks["d"] == nil, "one undo, all back: \(s.marks)")
+    check(s.lastUndoneMarkIDs == ["a", "b", "c", "d"] && s.lastUndoneMarkID == nil, "batch ids: \(s.lastUndoneMarkIDs)")
+    _ = s.undo(trasher: FakeTrash())
+    check(s.marks.isEmpty && s.lastUndoneMarkIDs == ["a"], "then the single mark before it")
+    check(!s.canUndo, "nothing left")
+}
+
+test("a batch skips what doesn't apply, records no empty step, and moves nothing") {
+    let d = tempDir()
+    let aj = touch(d, "A.JPG"), ar = touch(d, "A.RAF"), bj = touch(d, "B.JPG"), cr = touch(d, "C.RAF")
+    let s = try session(d)
+    let changed = s.setMarks([("a", .rawOnly), ("b", .rawOnly), ("c", .jpegOnly), ("gone", .pick)])
+    check(changed == ["a"], "keep-one-half only on the pair: \(changed)")
+    check(s.marks == ["a": .rawOnly], "\(s.marks)")
+    check(s.setMarks([("b", .rawOnly)]).isEmpty, "nothing applies")
+    _ = s.undo(trasher: FakeTrash())
+    check(s.marks.isEmpty && !s.canUndo, "the empty batch left no step of its own")
+    _ = s.setMarks([("a", .reject), ("b", .reject), ("c", .reject)])
+    check([aj, ar, bj, cr].allSatisfy(exists), "marking never moves a file")
+    check(Set(s.plan().items.map(\.photoID)) == ["a", "b", "c"], "the Trash plan lists every one of them")
+}
+
+test("batch marks are saved like single ones and survive a reload") {
+    let d = tempDir()
+    touch(d, "A.JPG"); touch(d, "A.RAF"); touch(d, "B.JPG"); touch(d, "B.RAF")
+    let s = try session(d)
+    _ = s.setMarks([("a", .jpegOnly), ("b", .pick)])
+    let again = Session(folder: d, saved: s.saved)
+    try again.reload(importerHome: importerHome(pending: []))
+    check(again.marks == ["a": .jpegOnly, "b": .pick], "\(again.marks)")
+}
+
+func ph(_ id: String, jpeg: Bool = true, raw: Bool = true) -> Photo {
+    Photo(id: id, stem: id.uppercased(), jpeg: jpeg ? URL(fileURLWithPath: "/x/\(id).JPG") : nil,
+          raw: raw ? URL(fileURLWithPath: "/x/\(id).RAF") : nil, date: Date())
+}
+
+test("bulk plan: sets the mark on all, clears it when all have it, skips lone files for J and R") {
+    let ps = [ph("a"), ph("b"), ph("c", raw: false), ph("d", jpeg: false)]
+    var p = Bulk.plan(.rawOnly, photos: ps, marks: ["a": .pick])
+    check(p.changes == [.init(id: "a", mark: .rawOnly), .init(id: "b", mark: .rawOnly)] && !p.clears, "\(p.changes)")
+    check(p.skipped == ["c", "d"], "lone JPEG and lone RAW are skipped: \(p.skipped)")
+    p = Bulk.plan(.rawOnly, photos: ps, marks: ["a": .rawOnly, "b": .rawOnly])
+    check(p.clears && p.changes == [.init(id: "a", mark: nil), .init(id: "b", mark: nil)], "same key again clears: \(p.changes)")
+    p = Bulk.plan(.reject, photos: ps, marks: ["a": .reject])
+    check(p.changes.map(\.id) == ["b", "c", "d"] && p.skipped.isEmpty && !p.clears, "only what changes: \(p.changes)")
+    p = Bulk.plan(nil, photos: ps, marks: ["b": .pick, "d": .reject, "z": .pick])
+    check(p.changes == [.init(id: "b", mark: nil), .init(id: "d", mark: nil)], "U clears only the selection's marks: \(p.changes)")
+    p = Bulk.plan(.jpegOnly, photos: [ph("c", raw: false)], marks: [:])
+    check(p.changes.isEmpty && p.skipped == ["c"] && !p.clears, "nothing to do: \(p)")
+}
+
+test("bulk selection: a closed stack stands for all its frames; open frames and covers that changed") {
+    let entries: [Stacks.Entry] = [.photo("a"), .stack(cover: "c2", frames: ["c1", "c2", "c3"], key: "c1"), .photo("d"),
+                                   .frame("e1", index: 0, count: 2, key: "e1"), .frame("e2", index: 1, count: 2, key: "e1")]
+    check(Bulk.photos(selected: ["a", "c2"], entries: entries) == ["a", "c1", "c2", "c3"], "stack expands, grid order")
+    check(Bulk.photos(selected: ["c1", "e2"], entries: entries) == ["c1", "c2", "c3", "e2"], "an old cover id still finds its stack; an open frame is itself")
+    check(Bulk.photos(selected: [], entries: entries).isEmpty, "nothing selected")
+    check(Bulk.normalized(["c1", "a", "gone"], entries: entries) == ["c2", "a"], "by entry id as it is now, gone ones dropped")
+    let h = Bulk.hidden(selected: ["a", "c2"], entries: entries)
+    check(h.frames == 2 && h.stacks == 1, "two frames hidden under one cover: \(h)")
+}
+
+test("bulk range: from the anchor to the clicked entry, either way") {
+    let ids = ["a", "b", "c", "d", "e"]
+    check(Bulk.range(from: "b", to: "d", in: ids) == ["b", "c", "d"], "forward")
+    check(Bulk.range(from: "d", to: "a", in: ids) == ["a", "b", "c", "d"], "backward")
+    check(Bulk.range(from: "c", to: "c", in: ids) == ["c"], "itself")
+    check(Bulk.range(from: "gone", to: "c", in: ids) == ["c"], "anchor no longer shown")
+    check(Bulk.range(from: "a", to: "gone", in: ids).isEmpty, "target not shown")
+}
+
+test("bulk E: adds what can be edited, removes when all are on it, leaves Delete both out") {
+    var r = Bulk.edit(photos: ["a", "b", "c"], marks: ["c": .reject], toEdit: ["a"])
+    check(r.add == ["b"] && r.remove.isEmpty && r.skipped == ["c"], "\(r)")
+    r = Bulk.edit(photos: ["a", "b", "c"], marks: ["c": .reject], toEdit: ["a", "b"])
+    check(r.add.isEmpty && r.remove == ["a", "b"] && r.skipped == ["c"], "\(r)")
+    r = Bulk.edit(photos: ["c"], marks: ["c": .reject], toEdit: [])
+    check(r.add.isEmpty && r.remove.isEmpty && r.skipped == ["c"], "only a deleted one: nothing")
+}
+
+test("To Edit follows a mark the same way for one photo and a batch") {
+    check(EditFollow.after(target: .reject, previous: nil, editing: true, auto: false) == (false, false), "delete takes it off")
+    check(EditFollow.after(target: .rawOnly, previous: nil, editing: false, auto: false) == (true, true), "RAW only adds it, as R's")
+    check(EditFollow.after(target: .rawOnly, previous: nil, editing: true, auto: false) == (true, false), "already yours: stays yours")
+    check(EditFollow.after(target: nil, previous: .rawOnly, editing: true, auto: true) == (false, false), "R going takes off what R added")
+    check(EditFollow.after(target: nil, previous: .rawOnly, editing: true, auto: false) == (true, false), "but not what you added")
+    check(EditFollow.after(target: .pick, previous: nil, editing: false, auto: false) == (false, false), "pick: no change")
+}
+
+test("status names: a few, then how many more") {
+    check(Bulk.names(["A"]) == "A" && Bulk.names(["A", "B"]) == "A and B", "\(Bulk.names(["A", "B"]))")
+    check(Bulk.names(["A", "B", "C"]) == "A, B and C", Bulk.names(["A", "B", "C"]))
+    check(Bulk.names(["A", "B", "C", "D", "E"]) == "A, B, C and 2 more", Bulk.names(["A", "B", "C", "D", "E"]))
+}
+
 try? fm.removeItem(at: runRoot)
 print("\n\(passed) checks passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)
