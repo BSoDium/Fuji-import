@@ -1,0 +1,56 @@
+# Before/after screenshots of Fuji Cull (and the Fuji Import alert) for a pull request that changes them, on macOS 27
+# with the Xcode 27 SDK. Demo library only: generated photos, nothing real. The pictures are an artifact of the run.
+name: Screenshots
+
+on:
+  pull_request:
+    paths: ['cull/**', 'app/**', '.github/workflows/screenshots.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: screenshots-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  screenshots:
+    name: Fuji Cull screenshots (macOS 27)
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Tool versions
+        run: sw_vers; swiftc --version
+      - name: Build this branch (left in cull/build, not installed)
+        run: cull/build.sh
+      - name: Core tests on macOS 27
+        run: cull/build.sh test
+      - name: Build the base branch, for "before"
+        if: github.event_name == 'pull_request'
+        run: |
+          git worktree add "$RUNNER_TEMP/before" "${{ github.event.pull_request.base.sha }}"
+          "$RUNNER_TEMP/before/cull/build.sh"
+      - name: Screenshots, after
+        run: cull/snapshots.sh "cull/build/Fuji Cull.app" "$RUNNER_TEMP/shots/after" new
+      - name: Screenshots, before
+        if: github.event_name == 'pull_request'
+        run: cull/snapshots.sh "$RUNNER_TEMP/before/cull/build/Fuji Cull.app" "$RUNNER_TEMP/shots/before"
+      - name: Fuji Import alert, drawn by itself
+        run: |
+          swiftc -O app/main.swift -o "$RUNNER_TEMP/fuji-import"
+          for look in light dark; do
+            [ "$look" = dark ] && defaults write -g AppleInterfaceStyle Dark || defaults delete -g AppleInterfaceStyle 2>/dev/null || true
+            FUJI_IMPORT_SNAPSHOT="$RUNNER_TEMP/shots/after/import-alert-$look.png" timeout 60 "$RUNNER_TEMP/fuji-import" alert \
+              "Please do not format your SD card" "The card was removed during import, with 12 of 240 files left to copy. Please reconnect the card." || true
+          done
+          defaults delete -g AppleInterfaceStyle 2>/dev/null || true
+          ls "$RUNNER_TEMP/shots/after" | grep import || echo "no alert picture"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: ${{ runner.temp }}/shots
+          retention-days: 30

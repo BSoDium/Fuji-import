@@ -6,6 +6,9 @@
 //                                    previous one, so each card keeps a single, up-to-date notification.
 //                                    KIND: start (banner), progress (silent update), safe / problem (banner + sound).
 //                                    Exit 2: notifications not allowed.
+//   Fuji Import alert TITLE BODY     a warning alert in Fuji Import's own name and icon, for a problem that must not be
+//                                    missed (a notification can be). Exit 0 once it is closed.
+//   Fuji Import choose-folder PROMPT the standard Open panel for a folder; prints the folder's path. Exit 1: cancelled.
 import AppKit
 import UserNotifications
 
@@ -57,6 +60,62 @@ func notificationStatus() -> Never {     // "Fuji Import notification-status": f
     exit(0)
 }
 
+
+/// Shows the app in front for as long as a window of it is up, without a Dock icon (it stays a background app).
+func presentInFront() {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    if #available(macOS 14, *) { app.activate() } else { app.activate(ignoringOtherApps: true) }
+}
+
+func alert() -> Never {
+    guard args.count >= 4 else { exit(64) }
+    presentInFront()
+    let a = NSAlert()
+    a.alertStyle = .warning            // macOS badges the app's icon with the caution sign
+    a.messageText = args[2]
+    a.informativeText = args[3]
+    a.addButton(withTitle: "OK")
+    // FUJI_IMPORT_SNAPSHOT=/tmp/alert.png (development only): the alert draws itself into that file and closes.
+    if let path = ProcessInfo.processInfo.environment["FUJI_IMPORT_SNAPSHOT"] {
+        let t = Timer(timeInterval: 1, repeats: false) { _ in
+            if let v = a.window.contentView?.superview ?? a.window.contentView,
+               let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
+                v.cacheDisplay(in: v.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+            }
+            exit(0)
+        }
+        RunLoop.main.add(t, forMode: .modalPanel)
+    }
+    a.runModal()
+    exit(0)
+}
+
+func chooseFolder() -> Never {
+    guard args.count >= 3 else { exit(64) }
+    presentInFront()
+    let panel = NSOpenPanel()
+    panel.canChooseDirectories = true
+    panel.canChooseFiles = false
+    panel.canCreateDirectories = true
+    panel.allowsMultipleSelection = false
+    panel.message = args[2]
+    panel.prompt = "Choose"
+    // Start where cloud drives live (Nextcloud, iCloud Drive), when there are any.
+    let cloud = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/CloudStorage")
+    if FileManager.default.fileExists(atPath: cloud.path) { panel.directoryURL = cloud }
+    guard panel.runModal() == .OK, let url = panel.url else { exit(1) }
+    print(url.path)
+    exit(0)
+}
+
+if args.count > 1 && args[1] == "alert" {
+    alert()
+}
+if args.count > 1 && args[1] == "choose-folder" {
+    chooseFolder()
+}
 if args.count > 1 && args[1] == "notification-status" {
     notificationStatus()
 }

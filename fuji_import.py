@@ -92,8 +92,16 @@ def notify(headline, detail="", kind="start", card=None):
         osascript("on run a", 'display notification (item 2 of a) with title "Fuji Import" subtitle (item 1 of a)'
                   + sound, "end run", args=[headline, detail])
     if problem:
-        osascript("on run a", "display alert (item 1 of a) message (item 2 of a) as warning", "end run",
-                  args=[headline.lstrip("⚠️ "), detail], wait=False)
+        alert(headline.lstrip("⚠️ "), detail)
+
+
+def alert(title, detail):
+    """A warning alert that stays until it is closed: in Fuji Import's own name and icon when the app is there, else
+    (or if the app fails) from AppleScript, as before. Doesn't wait for it to be closed."""
+    fallback = ('osascript -e "on run a" -e "display alert (item 1 of a) message (item 2 of a) as warning" '
+                '-e "end run" "$1" "$2"')
+    subprocess.Popen(["/bin/sh", "-c", f'"$0" alert "$1" "$2" || {fallback}', str(NOTIFIER), title, detail],
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 # ---------------------------------------------------------------- files
@@ -397,9 +405,19 @@ def check_backup():
 
 
 def choose_folder(cfg, why="Please choose where your photos should be saved."):
-    r = subprocess.run(["osascript", "-e", "on run a", "-e", "POSIX path of (choose folder with prompt (item 1 of a))",
-                        "-e", "end run", why], capture_output=True, text=True)
-    if r.returncode:
+    # The Open panel in Fuji Import's own name when the app is there (exit 1: cancelled); AppleScript's otherwise.
+    r = None
+    if NOTIFIER.exists():
+        try:
+            r = subprocess.run([str(NOTIFIER), "choose-folder", why], capture_output=True, text=True)
+        except OSError:
+            r = None
+        if r and r.returncode not in (0, 1):
+            r = None
+    if r is None:
+        r = subprocess.run(["osascript", "-e", "on run a", "-e", "POSIX path of (choose folder with prompt (item 1 of a))",
+                            "-e", "end run", why], capture_output=True, text=True)
+    if r.returncode or not r.stdout.strip():
         return None
     path = Path(r.stdout.strip().rstrip("/"))
     cfg.update(destination=str(path), destination_inode=path.stat().st_ino)
