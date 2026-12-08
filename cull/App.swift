@@ -4083,12 +4083,12 @@ struct WelcomeSheet: View {
         VStack(alignment: .leading, spacing: 0) {
             Image(nsImage: NSApp.applicationIconImage)
                 .resizable().interpolation(.high)
-                .frame(width: 72, height: 72)
+                .frame(width: 64, height: 64)
                 .padding(.leading, -4)          // the icon's artwork sits inside a transparent margin: line it up
                 .accessibilityHidden(true)
             Text("Welcome to Fuji Cull")
                 .font(.largeTitle.weight(.bold))
-                .padding(.top, 14)
+                .padding(.top, 12)
                 .accessibilityAddTraits(.isHeader)
             Text("Go through a card’s photos quickly, keep the good ones, and move the rest to the Trash.")
                 .font(.body)
@@ -4098,7 +4098,7 @@ struct WelcomeSheet: View {
                 .font(.callout).foregroundStyle(.secondary)
                 .padding(.top, 4)
 
-            VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 18) {
                 ForEach(steps) { step in
                     HStack(alignment: .top, spacing: 14) {
                         Image(systemName: step.symbol)
@@ -4122,12 +4122,12 @@ struct WelcomeSheet: View {
                     .accessibilityElement(children: .combine)
                 }
             }
-            .padding(.top, 28)
+            .padding(.top, 24)
 
             Button("Show All Keyboard Shortcuts") { dismiss(); model.showKeys = true }
                 .buttonStyle(.link)
                 .font(.callout)
-                .padding(.top, 24)
+                .padding(.top, 22)
 
             // The one way on, alone and centred, with room around it.
             Button { dismiss() } label: { Text("Get Started").frame(width: 200) }
@@ -4135,9 +4135,9 @@ struct WelcomeSheet: View {
                 .controlSize(.large)
                 .keyboardShortcut(.defaultAction)
                 .frame(maxWidth: .infinity)
-                .padding(.top, 28)
+                .padding(.top, 22)
         }
-        .padding(.horizontal, 48).padding(.top, 40).padding(.bottom, 32)
+        .padding(.horizontal, 48).padding(.top, 32).padding(.bottom, 28)
         .frame(width: 560, alignment: .leading)
     }
 }
