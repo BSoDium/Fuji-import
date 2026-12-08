@@ -4064,10 +4064,10 @@ struct WelcomeSheet: View {
     }
     private let steps: [Step] = [
         .init(symbol: "photo.on.rectangle", title: "Look through your photos",
-              text: "Move with the arrow keys. Press Space to look at one photo closely, and Space or Esc to come back.",
-              keys: ["← →", "Space"]),
+              text: "Move with the arrow keys, and press Space to look closer (Space or Esc comes back). Shots taken in a burst fold into one stack: S opens it.",
+              keys: ["← →", "Space", "S"]),
         .init(symbol: "star", title: "Decide on each photo",
-              text: "P picks a keeper. X deletes it (both its JPEG and RAW). J keeps only the JPEG and R keeps only the RAW, for a pair. U clears your decision. Marking moves you on to the next photo. To decide on many at once, select them (⌘-click, Shift-click, drag or ⌘A) and press the key once.",
+              text: "P picks a keeper, X deletes both its JPEG and RAW, J keeps only the JPEG and R only the RAW. U clears it. Select several (⌘-click, Shift-click, drag or ⌘A) to mark them at once.",
               keys: ["P", "X", "J", "R", "U"]),
         .init(symbol: "pencil", title: "Set aside the ones to edit",
               text: "E adds a photo to To Edit, so you can find it again later. A opens it in Affinity. Keeping only the RAW puts it in To Edit for you.",
@@ -4083,21 +4083,21 @@ struct WelcomeSheet: View {
             VStack(spacing: 8) {
                 Image(nsImage: NSApp.applicationIconImage)
                     .resizable().interpolation(.high)
-                    .frame(width: 80, height: 80)
+                    .frame(width: 64, height: 64)
                     .accessibilityHidden(true)
                 Text("Welcome to Fuji Cull")
                     .font(.largeTitle.weight(.bold))
                     .accessibilityAddTraits(.isHeader)
                 Text("Go through a card’s photos quickly, keep the good ones, and move the rest to the Trash.")
-                    .font(.title3).foregroundStyle(.secondary)
+                    .font(.body).foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.horizontal, 16)
-            .padding(.bottom, 26)
+            .padding(.bottom, 22)
 
             // Then the steps, each a tinted symbol with a headline, a line of text and its keys.
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 14) {
                 ForEach(steps) { step in
                     HStack(alignment: .top, spacing: 14) {
                         Image(systemName: step.symbol)
@@ -4120,10 +4120,6 @@ struct WelcomeSheet: View {
                     }
                     .accessibilityElement(children: .combine)
                 }
-                Text("The bar above the photos filters them, and shots taken in a burst fold into one stack: press S to open it.")
-                    .font(.callout).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.leading, 50)
             }
 
             // One prominent way on, centred and wide, with the secondary choice as a link under it.
@@ -4137,9 +4133,9 @@ struct WelcomeSheet: View {
                     .font(.callout)
                 Text("You can open this again from the Help menu.").font(.caption).foregroundStyle(.secondary)
             }
-            .padding(.top, 28)
+            .padding(.top, 22)
         }
-        .padding(.horizontal, 40).padding(.top, 36).padding(.bottom, 24)
+        .padding(.horizontal, 36).padding(.top, 28).padding(.bottom, 20)
         .frame(width: 540)
     }
 }
@@ -4985,6 +4981,8 @@ enum SelfSnapshot {
         let env = ProcessInfo.processInfo.environment
         let delay = Double(env["FUJI_CULL_SNAPSHOT_DELAY"] ?? "") ?? 4
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            // In front, as a window being used is: the key window's controls (the default button) draw in colour.
+            NSApp.activate()
             guard let window = NSApp.windows.first(where: { $0.isVisible && $0.toolbar != nil })
                 ?? NSApp.windows.first(where: \.isVisible) else {
                 try? "no window\n".write(toFile: base + ".txt", atomically: true, encoding: .utf8)
@@ -5016,7 +5014,9 @@ enum SelfSnapshot {
             }
             if env["FUJI_CULL_SNAPSHOT_LOUPE"] == "burst" { CullModel.current?.snapshotLoupeBurst() }
             if let b = env["FUJI_CULL_SNAPSHOT_BULK"] { CullModel.current?.snapshotBulk(b) }
-            var report = "window: \(Int(window.frame.width))x\(Int(window.frame.height)) title: \(window.title) subtitle: \(window.subtitle)\n"
+            window.makeKeyAndOrderFront(nil)
+            var report = "window: \(Int(window.frame.width))x\(Int(window.frame.height)) title: \(window.title) subtitle: \(window.subtitle)"
+                + " screen: \(NSScreen.main.map { "\(Int($0.frame.width))x\(Int($0.frame.height))" } ?? "none")\n"
             let original = window.toolbar?.displayMode
             if let tb = window.toolbar {
                 report += "toolbar display mode at launch: \(name(tb.displayMode)), customisable: \(tb.allowsUserCustomization)\n"
@@ -5155,10 +5155,12 @@ enum SelfSnapshot {
     /// When the window server can't be asked (locked screen, FUJI_CULL_SNAPSHOT_SELFDRAW=1, or no picture back), the
     /// window and its sheet draw themselves and the sheet is laid over the window where it sits.
     private static func writeWithSheets(_ window: NSWindow, to path: String) -> Bool {
-        if !screenLocked, captureWithSheets(window, to: path) { lastMethod = "window server"; return true }
-        lastMethod = "self-drawn"
+        // Each window on its own from the window server (Liquid Glass included, and whole even where it runs past a
+        // small screen), else drawn by itself; the sheet is then laid over the window where it hangs.
+        let fromServer = !screenLocked
+        lastMethod = fromServer ? "window server" : "self-drawn"
         guard let frame = window.contentView?.superview ?? window.contentView,
-              let base = draw(frame) else { return false }
+              let base = (fromServer ? serverImage(window) : nil) ?? draw(frame) else { return false }
         let size = frame.bounds.size
         guard let out = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * 2), pixelsHigh: Int(size.height * 2),
                                          bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
@@ -5168,7 +5170,8 @@ enum SelfSnapshot {
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = ctx
         base.draw(in: NSRect(origin: .zero, size: size))
-        if let sheet = window.attachedSheet, let view = sheet.contentView?.superview ?? sheet.contentView, let img = draw(view) {
+        if let sheet = window.attachedSheet, let view = sheet.contentView?.superview ?? sheet.contentView,
+           let img = (fromServer ? serverImage(sheet) : nil) ?? draw(view) {
             // A sheet hangs from the window's top, centred: place it as it is on screen, relative to the window.
             let r = NSRect(x: sheet.frame.minX - window.frame.minX, y: sheet.frame.minY - window.frame.minY,
                            width: sheet.frame.width, height: sheet.frame.height)
@@ -5204,17 +5207,14 @@ enum SelfSnapshot {
         return image
     }
 
-    private static func captureWithSheets(_ window: NSWindow, to path: String) -> Bool {
+    /// One window as the window server shows it, without its shadow, at full resolution.
+    private static func serverImage(_ window: NSWindow) -> NSImage? {
         typealias Capture = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
-        guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage"),
-              let screenHeight = NSScreen.screens.first?.frame.height else { return false }
+        guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage") else { return nil }
         let capture = unsafeBitCast(sym, to: Capture.self)
-        let f = window.frame
-        let rect = CGRect(x: f.minX, y: screenHeight - f.maxY, width: f.width, height: f.height)   // top-left origin
-        // options 2 | 8 = windows above this one, and this one; image options 1 | 8 = no shadow, full resolution
-        guard let image = capture(rect, 2 | 8, UInt32(window.windowNumber), 1 | 8)?.takeRetainedValue(),
-              let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else { return false }
-        return (try? png.write(to: URL(fileURLWithPath: path))) != nil
+        // option 8 = this window only; image options 1 | 8 = without its shadow, at full resolution
+        guard let image = capture(.null, 8, UInt32(window.windowNumber), 1 | 8)?.takeRetainedValue() else { return nil }
+        return NSImage(cgImage: image, size: window.frame.size)
     }
 
     /// Whether this run draws its snapshot in-process: then views avoid what cacheDisplay can't draw (Liquid Glass).

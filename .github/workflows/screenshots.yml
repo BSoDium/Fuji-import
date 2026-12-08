@@ -24,7 +24,7 @@ jobs:
         with:
           fetch-depth: 0
       - name: Tool versions
-        run: sw_vers; swiftc --version
+        run: sw_vers; swiftc --version; system_profiler SPDisplaysDataType | grep -i resolution || true
       - name: Build this branch (left in cull/build, not installed)
         run: cull/build.sh
       - name: Core tests on macOS 27

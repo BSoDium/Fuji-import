@@ -17,7 +17,7 @@ trap 'rm -rf "$WORK"' EXIT
 
 shot() {   # name appearance [ENV=VALUE ...]
     local name="$1" look="$2"; shift 2
-    rm -rf "$WORK/home"; cp -R "$WORK/base" "$WORK/home"
+    rm -rf "$WORK/home"; cp -Rp "$WORK/base" "$WORK/home"   # -p: the demo's file times are its shooting times
     env FUJI_CULL_HOME="$WORK/home" FUJI_CULL_SNAPSHOT="$OUT/$name-$look" FUJI_CULL_SNAPSHOT_QUIT=1 \
         FUJI_CULL_SNAPSHOT_APPEARANCE="$look" FUJI_CULL_SNAPSHOT_WIDTH=1280 FUJI_CULL_SNAPSHOT_HEIGHT=820 "$@" \
         "$BIN" >"$WORK/$name-$look.log" 2>&1 &

@@ -13,7 +13,8 @@ import AppKit
 import UserNotifications
 
 let args = CommandLine.arguments
-let center = UNUserNotificationCenter.current()
+// Asked for only where needed: outside an app bundle (the alert, a test run) it would stop the process.
+var center: UNUserNotificationCenter { UNUserNotificationCenter.current() }
 
 func runImporter() -> Never {
     let script = FileManager.default.homeDirectoryForCurrentUser
