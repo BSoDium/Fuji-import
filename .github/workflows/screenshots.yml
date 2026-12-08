@@ -49,16 +49,13 @@ jobs:
             '<key>CFBundleIdentifier</key><string>local.fuji-import.ci</string>' '<key>CFBundleName</key><string>Fuji Import</string>' \
             '<key>CFBundleExecutable</key><string>Fuji Import</string>' '<key>CFBundleIconFile</key><string>AppIcon</string>' \
             '<key>CFBundlePackageType</key><string>APPL</string>' '<key>LSUIElement</key><true/>' '</dict></plist>' > "$app/Contents/Info.plist"
-          ln -sf "$app/Contents/MacOS/Fuji Import" "$RUNNER_TEMP/fuji-import"
-          for look in light dark; do
-            [ "$look" = dark ] && defaults write -g AppleInterfaceStyle Dark || defaults delete -g AppleInterfaceStyle 2>/dev/null || true
-            FUJI_IMPORT_SNAPSHOT="$RUNNER_TEMP/shots/after/import-alert-$look.png" "$RUNNER_TEMP/fuji-import" alert \
+          for look in light; do   # the binary inside its bundle, so the alert finds the bundle's icon
+            FUJI_IMPORT_SNAPSHOT="$RUNNER_TEMP/shots/after/import-alert-$look.png" "$app/Contents/MacOS/Fuji Import" alert \
               "Please do not format your SD card" "The card was removed during import, with 12 of 240 files left to copy. Please reconnect the card." &
             pid=$!   # macOS has no timeout(1): stop it after 30 s if the alert never draws itself
             for _ in $(seq 1 30); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
             kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
           done
-          defaults delete -g AppleInterfaceStyle 2>/dev/null || true
           ls "$RUNNER_TEMP/shots/after" | grep import || echo "no alert picture"
       - name: Pictures in the log too (JPEG, base64 in chunks), for reviewers who can't download artifacts
         run: |
