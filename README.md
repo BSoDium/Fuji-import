@@ -105,7 +105,7 @@ Insert a card. That's it. Each card gets **one notification that updates itself*
 
 Only "safe to format" and problems make a sound. If you close the lid or lose the connection, Fuji Import carries on where it left off.
 
-Once photos are copied, the notification has a **Review Photos** button, which opens [Fuji Cull](#fuji-cull-preview) on them (when it is installed) so you can sort them while they upload. A card left in because you eject cards yourself gets an **Eject Card** button. Ejecting a card never makes it safe to format: wait for "safe to format".
+Once photos are copied, the notification has a **Review Photos** button, which opens [Fuji Cull](#fuji-cull-preview) on them (when it is installed) so you can sort them while they upload. A card left in because you eject cards yourself gets an **Eject Card** button. When the button ejects the card, its notification quietly changes to a short "ejected" (still "don't format it yet" until it is safe to format), without a second banner; only a card that couldn't be ejected is told about again. Ejecting a card never makes it safe to format: wait for "safe to format".
 
 **To check where things stand,** open **Fuji Import** from Spotlight or `Applications` in your home folder. It imports any card that's in, and tells you whether uploads are finished.
 

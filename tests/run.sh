@@ -252,7 +252,7 @@ run; [ "$(told)" = 2 ] && ok "put back with an empty DCIM: told again" || bad "t
 tail -n +$((L+1)) "$T/home/import.log" | grep "No photos on your" | tail -1 | grep -q "\[eject\]" \
   && ok "the notice has an Eject Card button" || bad "no Eject Card button on the notice"
 tok=$(/usr/bin/python3 -c 'import sys; sys.path.insert(0, "."); import fuji_import as f, pathlib; print(f.volume_token(pathlib.Path(sys.argv[1]))[0])' "$BLANK")
-run --eject "no-photos-$tok"; [ ! -d "$BLANK/ACTIVITY" ] && grep -q "Nothing was imported from it" "$T/home/import.log" \
+run --eject "no-photos-$tok"; [ ! -d "$BLANK/ACTIVITY" ] && grep -q "card is ejected" "$T/home/import.log" \
   && ok "Eject Card ejected the card with no photos" || bad "card with no photos not ejected"
 hdiutil detach -force -quiet "$BLANK" 2>/dev/null; unset FUJI_IMPORT_CARD_BUSES
 
@@ -264,7 +264,7 @@ since() { tail -n +$((L+1)) "$T/home/import.log"; }
 [ -d "$CARD/DCIM" ] && since | grep -q "\[review, eject\]" && ok "card kept in, notification has Review Photos and Eject Card" \
   || bad "card ejected, or buttons missing"
 id=$(/usr/bin/python3 -c 'import json,sys; c=json.load(open(sys.argv[1]))["cards"]; print(next(k for k, r in c.items() if r["first"] == "100-0001"))' "$T/home/cards.json")
-run --eject "$id"; [ ! -d "$CARD/DCIM" ] && since | grep -q "It has been ejected" && ok "Eject Card ejected it" || bad "not ejected by the button"
+run --eject "$id"; [ ! -d "$CARD/DCIM" ] && since | grep -q "card is ejected" && ok "Eject Card ejected it" || bad "not ejected by the button"
 run --set eject=copied
 
 echo "20. After import: Nextcloud edits, deletions, clock shifts, checksums, other makes (tests/test_importer.py)"

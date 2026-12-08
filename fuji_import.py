@@ -984,13 +984,16 @@ def card_actions(rec, cfg, result=None):
     return acts
 
 
-def announce_safe(rec, result, earlier=False, cfg=None):
+def announce_safe(rec, result, earlier=False, cfg=None, clicked=False):
     """The "safe to format" notification. Whether the card can be taken out is in the headline, which a banner
     always shows in full: "safe" must never be read as "pull it out now" while it is still mounted.
 
     result None: the card is not inserted. What is on it now can't be checked (photos may have been taken since it
     was imported), so the card is not called safe to format outright: the message says which photos are uploaded,
-    what to check in the camera, and that inserting the card lets Fuji Import check."""
+    what to check in the camera, and that inserting the card lets Fuji Import check.
+
+    clicked: result is the Eject Card button's. Ejected, the notification is then updated quietly to a short "ejected",
+    without a second banner: the card leaving is the answer to the click. A failure is still shown in full."""
     name = card_name(rec)
     if result == CHANGED:
         rec["eject_pending"] = False
@@ -1012,7 +1015,9 @@ def announce_safe(rec, result, earlier=False, cfg=None):
     backed_up = ("All the files on this card were backed up to Nextcloud earlier. " if earlier
                  else "All your files have been backed up to Nextcloud. ")
     rec["eject_pending"] = result == LOCKED or isinstance(result, str) and result != KEPT_IN
-    if result is True:
+    if result is True and clicked:
+        notify(f"✅ Your {name} is ejected and safe to format", "", "progress", rec, card_actions(rec, cfg, result))
+    elif result is True:
         notify(f"✅ Your {name} is safe to format", "It has been ejected: you can take it out. " + backed_up
                + last_photo(rec), "safe", rec, card_actions(rec, cfg, result))
     elif result == LOCKED:
@@ -1043,9 +1048,11 @@ def eject_when_copied(cfg):
     return bool(cfg and cfg.get("eject_when_done") and cfg.get("eject_when_copied", True))
 
 
-def announce_copied(rec, result, cfg=None):
+def announce_copied(rec, result, cfg=None, clicked=False):
     """Copied to this Mac, not yet uploaded: the card can be taken out, but must not be formatted. Both halves are
-    in the headline, which a banner always shows in full. The card is never called safe to format here."""
+    in the headline, which a banner always shows in full. The card is never called safe to format here.
+    clicked: as in announce_safe, an eject from the Eject Card button updates the notification quietly to a short
+    "ejected", which still says not to format it."""
     name, n = card_name(rec), rec["count"]
     left = (f"{files(n)} {'is' if n == 1 else 'are'} still uploading to Nextcloud: you'll get a \"safe to format\" "
             "notification once everything is there.")
@@ -1054,7 +1061,10 @@ def announce_copied(rec, result, cfg=None):
         log(f"{name}: put back with other contents than when it was scanned; it will be imported again")
         return
     rec["eject_pending"] = result == LOCKED or isinstance(result, str) and result != KEPT_IN
-    if result is True:
+    if result is True and clicked:
+        notify(f"☁️ Your {name} is ejected: don't format it yet", left, "progress", rec,
+               card_actions(rec, cfg, result))
+    elif result is True:
         notify(f"☁️ You can take out your {name}, but don't format it yet", "It has been ejected. Every file is "
                "copied to this Mac and checked. " + left, "start", rec, card_actions(rec, cfg, result))
     elif result is None:
@@ -1192,8 +1202,8 @@ def tell_no_photos(vol, cfg, rec=None, result=KEPT_IN):
     did (eject()'s answer), to update the notification."""
     rec = rec or {"id": f"no-photos-{vol.name}", "capacity": shutil.disk_usage(vol).total}
     headline, button = f"No photos on your {card_name(rec)}", ["eject=" + rec["id"]]
-    if result is True:
-        notify(headline, "It has been ejected: you can take it out. Nothing was imported from it.", "start", rec)
+    if result is True:      # asked for with Eject Card: updated quietly to a short "ejected", no second banner
+        notify(f"Your {card_name(rec)} is ejected", "", "progress", rec)
         return
     if result is None:
         log(f"{vol}: taken out before it could be ejected")
@@ -1293,10 +1303,10 @@ def eject_asked(cid, cfg):
         return
     if rec.get("state") == "uploading" and can_come_out(rec, cfg):
         rec["eject_asked"] = True
-        announce_copied(rec, eject(rec, cfg), cfg)
+        announce_copied(rec, eject(rec, cfg), cfg, clicked=True)
     elif rec.get("state") == "safe":
         rec["eject_asked"] = True
-        announce_safe(rec, eject(rec, cfg), cfg=cfg)
+        announce_safe(rec, eject(rec, cfg), cfg=cfg, clicked=True)
     else:
         log(f"Eject Card: {card_name(rec)} is {rec.get('state')}; not ejected")
         return
