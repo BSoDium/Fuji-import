@@ -4586,7 +4586,7 @@ struct ContentView: View {
             Text(model.status).lineLimit(1).truncationMode(.tail).font(.subheadline)
                 .foregroundStyle(Color.primary.opacity(0.8))
                 .frame(minWidth: 0, idealWidth: keys == nil ? 0 : 60, maxWidth: .infinity, alignment: .leading)
-            if let keys {
+            if let keys, model.folder != nil {     // no photos yet: no keys to explain
                 KeyHelp(loupe: model.loupe, compact: keys == .compact).fixedSize()
             }
         }
