@@ -967,6 +967,12 @@ final class CullModel: ObservableObject {
         let set = Bulk.normalized(multi, entries: entries)
         let value = set.count > 1 ? set : []
         if value != multi { multi = value }
+        // The photo in focus stays one of the selected ones, so what looks selected is what gets marked.
+        if !multi.isEmpty, selection.map({ !multi.contains($0) }) ?? true {
+            selection = navigationIDs.first(where: multi.contains)
+        } else if set.count == 1, let only = set.first, selection != only {
+            selection = only
+        }
     }
 
     /// "14 of 1,500 selected · 9 in closed stacks", for the footer while several photos are selected.
@@ -1334,7 +1340,7 @@ final class CullModel: ObservableObject {
                 + Bulk.names(r.skipped.compactMap { photo($0)?.stem })
         }
         status = line + "."
-        if r.add.isEmpty, r.remove.isEmpty { NSSound.beep() }
+        if r.add.isEmpty, r.remove.isEmpty { NSSound.beep(); return }
         saveReview()
         if filter == .toEdit { keepBulkSelectionVisible(wasShown: navigationIDs) }
     }
@@ -2190,6 +2196,9 @@ struct GridPane: View {
     /// The selection rectangle being dragged, in the grid's own coordinates, and what was selected when it started.
     @State private var marquee: CGRect?
     @State private var marqueeBase: Set<String> = []
+    /// True while the drag is under way; SwiftUI resets it when the drag ends or is cancelled (the window loses
+    /// focus mid-drag), which onEnded alone doesn't see.
+    @GestureState private var dragging = false
 
     var body: some View {
         GeometryReader { geo in
@@ -2243,6 +2252,7 @@ struct GridPane: View {
                         }
                     }
                     .simultaneousGesture(marqueeDrag)
+                    .onChange(of: dragging) { _, now in if !now { endMarquee() } }
                 }
                 .modifier(GridChips())
                 // A new scroll view when sideways scrolling comes or goes: changing the axes of the same one kept its
@@ -2342,6 +2352,7 @@ struct GridPane: View {
     /// selection. Only tiles laid out on screen (and just around it) are hit: the grid doesn't scroll by itself.
     private var marqueeDrag: some Gesture {
         DragGesture(minimumDistance: 6, coordinateSpace: .named(TileFrames.space))
+            .updating($dragging) { _, state, _ in state = true }
             .onChanged { v in
                 if marquee == nil {
                     let mods = NSEvent.modifierFlags
@@ -2353,11 +2364,14 @@ struct GridPane: View {
                 marquee = r
                 model.selectByMarquee(base: marqueeBase, hit: tileFrames.hit(r))
             }
-            .onEnded { _ in
-                marquee = nil
-                // The tap that ends the drag comes in the same event: it must still see the drag.
-                DispatchQueue.main.async { model.marqueeActive = false }
-            }
+            .onEnded { _ in endMarquee() }
+    }
+
+    /// The drag finished or was cancelled: the rectangle goes, and clicks count again.
+    private func endMarquee() {
+        marquee = nil
+        // The tap that ends the drag comes in the same event: it must still see the drag.
+        DispatchQueue.main.async { model.marqueeActive = false }
     }
 
     private func toggle(_ key: String) { withAnimation(Motion.stack) { model.toggleStack(key) } }
