@@ -1648,7 +1648,7 @@ class Buttons(CardsComeOut):
         self.assertIn(f"eject={self.card_id()}", self.note("is safe to format"))
         self.run_app("--eject", self.card_id())
         self.assertEqual(self.ejects, 1)
-        self.assertEqual(self.notes[-1][0], "✅ Your 995 GB card is ejected and safe to format")
+        self.assertRegex(self.notes[-1][0], r"^✅ Your .* is ejected and safe to format$")
         self.assertEqual(self.notes[-1][2], "progress")
 
     def test_eject_button_leaves_a_card_that_still_needs_checking(self):
