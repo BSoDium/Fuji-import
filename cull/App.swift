@@ -4990,6 +4990,7 @@ enum SelfSnapshot {
             }
             // FUJI_CULL_SNAPSHOT_WIDTH=900 sizes the window first; FUJI_CULL_SNAPSHOT_INFO=1 opens the details panel.
             // Always sized (1360 x 900 unless asked): a run would otherwise get the size the last one left behind.
+            window.makeKeyAndOrderFront(nil)     // before sizing: ordering front would fit the window to a small screen
             var f = window.frame
             f.size.width = Double(env["FUJI_CULL_SNAPSHOT_WIDTH"] ?? "") ?? 1360
             let h = Double(env["FUJI_CULL_SNAPSHOT_HEIGHT"] ?? "") ?? 900
@@ -5014,7 +5015,6 @@ enum SelfSnapshot {
             }
             if env["FUJI_CULL_SNAPSHOT_LOUPE"] == "burst" { CullModel.current?.snapshotLoupeBurst() }
             if let b = env["FUJI_CULL_SNAPSHOT_BULK"] { CullModel.current?.snapshotBulk(b) }
-            window.makeKeyAndOrderFront(nil)
             var report = "window: \(Int(window.frame.width))x\(Int(window.frame.height)) title: \(window.title) subtitle: \(window.subtitle)"
                 + " screen: \(NSScreen.main.map { "\(Int($0.frame.width))x\(Int($0.frame.height))" } ?? "none")\n"
             let original = window.toolbar?.displayMode
@@ -5171,9 +5171,10 @@ enum SelfSnapshot {
                                          bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
                                          colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
               let ctx = NSGraphicsContext(bitmapImageRep: out) else { return false }
-        out.size = size
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = ctx
+        ctx.cgContext.scaleBy(x: 2, y: 2)        // the context counts pixels: draw in points, at 2x
+        out.size = size
         base.draw(in: NSRect(origin: .zero, size: size))
         if let sheet = window.attachedSheet, let view = sheet.contentView?.superview ?? sheet.contentView,
            let img = (fromServer ? serverImage(sheet) : nil) ?? draw(view) {
