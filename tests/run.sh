@@ -268,7 +268,10 @@ run --eject "$id"; [ ! -d "$CARD/DCIM" ] && since | grep -q "It has been ejected
 run --set eject=copied
 
 echo "20. After import: Nextcloud edits, deletions, clock shifts, checksums, other makes (tests/test_importer.py)"
-if /usr/bin/python3 tests/test_importer.py > "$T/unit.log" 2>&1; then
+# Without the FUJI_IMPORT_* settings above: sh keeps (and exports) a variable set for one call of a function, such
+# as FUJI_IMPORT_BACKUP_GRACE=0 run --check, and the unit tests expect the defaults.
+if env $(env | sed -n 's/^\(FUJI_IMPORT_[A-Z_]*\)=.*/-u \1/p') /usr/bin/python3 tests/test_importer.py \
+     > "$T/unit.log" 2>&1; then
   ok "$(grep -o 'Ran [0-9]* tests' "$T/unit.log" | sed 's/Ran //') passed"
 else
   bad "see below"; grep -E "^(FAIL|ERROR):" "$T/unit.log"

@@ -1542,6 +1542,22 @@ class NoPhotos(Importer):
         self.assertIn("It has been ejected: you can take it out. Nothing was imported from it.", self.log())
         self.assertNotIn("safe to format", self.log())
 
+    def test_card_with_photos_since_gets_no_eject_notice(self):
+        # A card that keeps its ID after shooting: the old Eject Card button must not say "eject it in the Finder"
+        self.f.hardware_serial = lambda disk: "SERIAL1"
+        card = self.card()
+        self.run_app()
+        (cid,) = self.f.read_cards()
+        self.assertEqual(cid, "hw:SERIAL1")
+        self.photo(card, "DSCF0001.RAF")
+        before = self.log()
+        self.press_eject(cid)
+        self.assertEqual(self.ejected(), [])
+        after = self.log()[len(before):]
+        self.assertNotIn("No photos", after)
+        self.assertNotIn("Eject it in the Finder", after)
+        self.assertIn("has photos now", after)
+
     def test_camera_card_with_photos_is_not_told(self):
         self.photo(self.card(), "DSCF0001.RAF")
         self.run_app()

@@ -1198,6 +1198,9 @@ def tell_no_photos(vol, cfg, rec=None, result=KEPT_IN):
     if result is None:
         log(f"{vol}: taken out before it could be ejected")
         return
+    if result == CHANGED:   # photos on it now (a card that keeps its ID): it is imported, nothing to say here
+        log(f"{vol}: has photos now; not ejected, it will be imported")
+        return
     if result == LOCKED:
         notify(headline, "The Mac is locked, and macOS doesn't release a card until you unlock it. Unlock it, then "
                "click Eject Card again.", "start", rec, button)
