@@ -5066,8 +5066,13 @@ enum SelfSnapshot {
                 if env["FUJI_CULL_SNAPSHOT_WELCOME"] == "1" {
                     CullModel.current?.showWelcome = true
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                        // The sheet on its own: on a small screen (a CI runner's) the window shrinks under a tall sheet.
                         let file = "\(base)-welcome.png"
-                        report += writeWithSheets(window, to: file) ? "wrote \(file) (\(lastMethod))\n" : "could not draw \(file)\n"
+                        if let sheet = window.attachedSheet {
+                            report += write(sheet, to: file) ? "wrote \(file) (\(lastMethod))\n" : "could not draw \(file)\n"
+                        } else {
+                            report += "no welcome sheet\n"
+                        }
                         done()
                     }
                     return

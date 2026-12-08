@@ -41,7 +41,15 @@ jobs:
         run: cull/snapshots.sh "$RUNNER_TEMP/before/cull/build/Fuji Cull.app" "$RUNNER_TEMP/shots/before"
       - name: Fuji Import alert, drawn by itself
         run: |
-          swiftc -O app/main.swift -o "$RUNNER_TEMP/fuji-import"
+          # A throwaway bundle in the runner's temp folder, laid out as install.sh makes it, so the alert has its icon.
+          app="$RUNNER_TEMP/Fuji Import.app"; mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+          swiftc -O app/main.swift -o "$app/Contents/MacOS/Fuji Import"
+          swift app/make_icon.swift "$RUNNER_TEMP/AppIcon.iconset" && iconutil -c icns "$RUNNER_TEMP/AppIcon.iconset" -o "$app/Contents/Resources/AppIcon.icns" || true
+          printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' '<plist version="1.0"><dict>' \
+            '<key>CFBundleIdentifier</key><string>local.fuji-import.ci</string>' '<key>CFBundleName</key><string>Fuji Import</string>' \
+            '<key>CFBundleExecutable</key><string>Fuji Import</string>' '<key>CFBundleIconFile</key><string>AppIcon</string>' \
+            '<key>CFBundlePackageType</key><string>APPL</string>' '<key>LSUIElement</key><true/>' '</dict></plist>' > "$app/Contents/Info.plist"
+          ln -sf "$app/Contents/MacOS/Fuji Import" "$RUNNER_TEMP/fuji-import"
           for look in light dark; do
             [ "$look" = dark ] && defaults write -g AppleInterfaceStyle Dark || defaults delete -g AppleInterfaceStyle 2>/dev/null || true
             FUJI_IMPORT_SNAPSHOT="$RUNNER_TEMP/shots/after/import-alert-$look.png" "$RUNNER_TEMP/fuji-import" alert \
