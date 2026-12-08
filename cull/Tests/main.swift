@@ -522,7 +522,7 @@ test("a photo is left whole while Nextcloud doesn't have every file, or an uploa
     let plan = s.plan(cloud: { states[$0.lastPathComponent] })
     check(plan.items.map(\.photoID) == ["d"], "only D: \(plan.items.map(\.photoID))")
     let why = Dictionary(plan.blocked.map { ($0.photoID, $0.reason) }, uniquingKeysWith: { a, _ in a })
-    check(why["a"] == "not uploaded to Nextcloud yet" && why["c"] == "not uploaded to Nextcloud yet", "pending: \(why)")
+    check(why["a"] == "not uploaded to the cloud drive yet" && why["c"] == "not uploaded to the cloud drive yet", "pending: \(why)")
     check(why["b"]?.contains("quota") == true, "error: \(why)")
     check(s.plan(cloud: { _ in .local }).items.count == 4, "outside any cloud folder: allowed")
     check(Session.cloudBlock(nil) == nil && Session.cloudBlock(.missing) == nil, "unknown or gone: left to the other checks")
@@ -943,6 +943,24 @@ test("status names: a few, then how many more") {
     check(Bulk.names(["A"]) == "A" && Bulk.names(["A", "B"]) == "A and B", "\(Bulk.names(["A", "B"]))")
     check(Bulk.names(["A", "B", "C"]) == "A, B and C", Bulk.names(["A", "B", "C"]))
     check(Bulk.names(["A", "B", "C", "D", "E"]) == "A, B, C and 2 more", Bulk.names(["A", "B", "C", "D", "E"]))
+}
+
+test("cloud drives: CloudStorage providers and iCloud Drive count, other folders don't") {
+    let h = "/Users/someone"
+    check(CloudDrive.root("\(h)/Library/CloudStorage/Nextcloud-cloud.example.org/Photos/2026")
+          == "\(h)/Library/CloudStorage/Nextcloud-cloud.example.org", "nextcloud root")
+    check(CloudDrive.root("\(h)/Library/Mobile Documents/com~apple~CloudDocs/Photos")
+          == "\(h)/Library/Mobile Documents/com~apple~CloudDocs", "icloud root")
+    check(CloudDrive.contains("\(h)/Library/Mobile Documents/com~apple~CloudDocs/Photos/"), "trailing slash")
+    check(!CloudDrive.contains("\(h)/Pictures/Fuji"), "plain folder")
+    check(!CloudDrive.contains("\(h)/Library/CloudStorage"), "the CloudStorage folder itself is no drive")
+    check(!CloudDrive.contains("/Volumes/CloudStorage/Photos"), "a folder merely named CloudStorage")
+    check(CloudDrive.name("\(h)/Library/CloudStorage/Nextcloud-cloud.example.org/Photos") == "Nextcloud", "nextcloud name")
+    check(CloudDrive.name("\(h)/Library/CloudStorage/GoogleDrive-a@b.c/My Drive/P") == "Google Drive", "google name")
+    check(CloudDrive.name("\(h)/Library/CloudStorage/Dropbox/P") == "Dropbox", "dropbox name")
+    check(CloudDrive.name("\(h)/Library/CloudStorage/OneDrive-Personal/P") == "OneDrive", "onedrive name")
+    check(CloudDrive.name("\(h)/Library/Mobile Documents/com~apple~CloudDocs/P") == "iCloud Drive", "icloud name")
+    check(CloudDrive.name("\(h)/Pictures") == nil, "no name outside")
 }
 
 try? fm.removeItem(at: runRoot)
