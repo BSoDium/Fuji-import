@@ -4078,42 +4078,43 @@ struct WelcomeSheet: View {
     ]
 
     var body: some View {
-        VStack(spacing: 0) {
-            // As Apple's own apps welcome you: the app's icon, a large centred title and one line on what it is for.
-            VStack(spacing: 8) {
-                Image(nsImage: NSApp.applicationIconImage)
-                    .resizable().interpolation(.high)
-                    .frame(width: 64, height: 64)
-                    .accessibilityHidden(true)
-                Text("Welcome to Fuji Cull")
-                    .font(.largeTitle.weight(.bold))
-                    .accessibilityAddTraits(.isHeader)
-                Text("Go through a card’s photos quickly, keep the good ones, and move the rest to the Trash.")
-                    .font(.body).foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 22)
+        // As Apple's own welcome sheets (TV, Music, Freeform) are laid out: everything on one leading edge, the app's
+        // icon, a large title and a short introduction, then the steps, and the one way on centred at the bottom.
+        VStack(alignment: .leading, spacing: 0) {
+            Image(nsImage: NSApp.applicationIconImage)
+                .resizable().interpolation(.high)
+                .frame(width: 72, height: 72)
+                .padding(.leading, -4)          // the icon's artwork sits inside a transparent margin: line it up
+                .accessibilityHidden(true)
+            Text("Welcome to Fuji Cull")
+                .font(.largeTitle.weight(.bold))
+                .padding(.top, 14)
+                .accessibilityAddTraits(.isHeader)
+            Text("Go through a card’s photos quickly, keep the good ones, and move the rest to the Trash.")
+                .font(.body)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 6)
+            Text("You can open this again from the Help menu.")
+                .font(.callout).foregroundStyle(.secondary)
+                .padding(.top, 4)
 
-            // Then the steps, each a tinted symbol with a headline, a line of text and its keys.
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 20) {
                 ForEach(steps) { step in
                     HStack(alignment: .top, spacing: 14) {
                         Image(systemName: step.symbol)
-                            .font(.title.weight(.regular))
+                            .font(.title2.weight(.regular))
                             .symbolRenderingMode(.hierarchical)
                             .foregroundStyle(.tint)
-                            .frame(width: 36)
+                            .frame(width: 28, alignment: .leading)
                             .accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: 3) {
+                        VStack(alignment: .leading, spacing: 4) {
                             Text(step.title).font(.headline)
                             Text(step.text).font(.callout).foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                             HStack(spacing: 6) {
                                 ForEach(step.keys, id: \.self) { k in KeyCap(key: k, title: nil, small: false) }
                             }
-                            .padding(.top, 3)
+                            .padding(.top, 4)
                             .accessibilityElement(children: .ignore)
                             .accessibilityLabel("Keys: " + step.keys.map(KeyCap.spoken).joined(separator: ", "))
                         }
@@ -4121,22 +4122,23 @@ struct WelcomeSheet: View {
                     .accessibilityElement(children: .combine)
                 }
             }
+            .padding(.top, 28)
 
-            // One prominent way on, centred and wide, with the secondary choice as a link under it.
-            VStack(spacing: 10) {
-                Button { dismiss() } label: { Text("Get Started").frame(minWidth: 180) }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.extraLarge)
-                    .keyboardShortcut(.defaultAction)
-                Button("Show All Keyboard Shortcuts") { dismiss(); model.showKeys = true }
-                    .buttonStyle(.link)
-                    .font(.callout)
-                Text("You can open this again from the Help menu.").font(.caption).foregroundStyle(.secondary)
-            }
-            .padding(.top, 22)
+            Button("Show All Keyboard Shortcuts") { dismiss(); model.showKeys = true }
+                .buttonStyle(.link)
+                .font(.callout)
+                .padding(.top, 24)
+
+            // The one way on, alone and centred, with room around it.
+            Button { dismiss() } label: { Text("Get Started").frame(width: 200) }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .keyboardShortcut(.defaultAction)
+                .frame(maxWidth: .infinity)
+                .padding(.top, 28)
         }
-        .padding(.horizontal, 36).padding(.top, 28).padding(.bottom, 20)
-        .frame(width: 540)
+        .padding(.horizontal, 48).padding(.top, 40).padding(.bottom, 32)
+        .frame(width: 560, alignment: .leading)
     }
 }
 
