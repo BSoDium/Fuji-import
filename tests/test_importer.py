@@ -1334,6 +1334,65 @@ class EarlyRemoval(CardsComeOut):
         self.assertNotIn("is safe to format", self.log())
 
 
+class FlaggedCardOut(CardsComeOut):
+    """A card flagged "please check" that is already out: the regular checks (which the LaunchAgent now also starts
+    for flagged files alone) look for its files again. Back, identical and uploaded: the card gets its normal
+    message, once. Anything else: it stays "please check"."""
+
+    def flagged(self):
+        self.copied_card()
+        photo = self.dest / "DSCF0002.RAF"
+        self.kept = photo.read_bytes()
+        photo.unlink()
+        self.uploads("uploaded")
+        self.run_app("--check")
+        self.assertEqual(self.state(), "check")
+        self.assertFalse((self.vols / "CARD").exists())
+        return photo
+
+    def test_photo_back_clears_and_says_so_once(self):
+        photo = self.flagged()
+        photo.write_bytes(self.kept)
+        mark = len(self.log())
+        self.run_app()                          # as the LaunchAgent starts it: no card in, nothing uploading
+        self.assertEqual(self.state(), "safe")
+        self.run_app()
+        self.run_app("--check")
+        said = self.since(mark)
+        self.assertEqual(said.count("Everything from your"), 1)
+        self.assertNotIn("is safe to format", said)     # the card is out: not called safe outright
+        self.assertEqual(self.f.load_checks(), {})
+
+    def test_different_photo_back_stays_flagged(self):
+        photo = self.flagged()
+        photo.write_bytes(b"x" * len(self.kept))        # same name and size, other content
+        self.run_app()
+        self.assertEqual(self.state(), "check")
+        self.assertNotIn("Everything from your", self.log())
+
+    def test_back_but_not_uploaded_waits(self):
+        photo = self.flagged()
+        photo.write_bytes(self.kept)
+        self.uploading(photo)
+        self.run_app()
+        self.assertEqual(self.state(), "uploading")
+        self.assertNotIn("Everything from your", self.log())
+        self.uploads("uploaded")
+        self.run_app("--check")
+        self.assertEqual(self.state(), "safe")
+
+    def test_looked_for_at_most_every_quarter_hour(self):
+        photo = self.flagged()
+        self.f.RECHECK_EVERY = 900
+        self.run_app("--check")                         # looked for, still missing
+        photo.write_bytes(self.kept)
+        self.run_app("--check")
+        self.assertEqual(self.state(), "check")         # too soon to look again
+        os.utime(self.home / "checks-looked-at", (T0, T0))
+        self.run_app("--check")
+        self.assertEqual(self.state(), "safe")
+
+
 class NoPhotos(Importer):
     """A card with nothing to import (no DCIM, an empty one, or an empty camera folder) is told about once per
     insertion, instead of nothing at all. It is never called safe to format, nor ejected."""

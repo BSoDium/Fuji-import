@@ -216,7 +216,25 @@ FUJI_IMPORT_CHECK_GRACE=0 srun --check; FUJI_IMPORT_CHECK_GRACE=0 srun --check
 tail -n +$((L+1)) "$S/home/import.log" | grep -q "is safe to format" && bad "called safe with a changed file" || ok "never called safe"
 hdiutil detach -force -quiet "$SW"
 
-echo "17. A card with no photos is told about once per insertion, and the LaunchAgent starts Fuji Import for it"
+echo "17. A flagged card that is out: the LaunchAgent has Fuji Import look again, and it clears once the photos are back"
+sagent() { FUJI_IMPORT_HOME="$S/home" FUJI_IMPORT_OPEN=echo FUJI_IMPORT_AGENT_DELAY=0 /bin/sh agent.sh; }
+touch -t 200001010000 "$S/home/checks-looked-at"; L=$(wc -l < "$S/home/import.log")
+[ -n "$(sagent)" ] && ok "LaunchAgent starts Fuji Import for the flagged files" || bad "LaunchAgent ignores files to check"
+srun; [ -z "$(sagent)" ] && ok "then waits 15 minutes before looking again" || bad "LaunchAgent would start it again at once"
+[ "$(sstate)" = check ] && ok "still \"please check\" while the photos are missing" || bad "state $(sstate)"
+hdiutil attach -quiet -nobrowse -readonly -mountpoint "$SW" "$T/swap.dmg" 2>/dev/null
+cp "$SW/DCIM/100_FUJI/DSCF0004.JPG" "$S/dest/DSCF0004.JPG.tmp"; cp "$SW/DCIM/100_FUJI/DSCF0005.JPG" "$S/dest/"
+hdiutil detach -force -quiet "$SW"; head -c 200000 /dev/urandom > "$S/dest/DSCF0004.JPG"   # one is back, one still wrong
+touch -t 200001010000 "$S/home/checks-looked-at"; srun
+[ "$(sstate)" = check ] && ok "one photo still different: still \"please check\"" || bad "state $(sstate) with a changed photo"
+mv "$S/dest/DSCF0004.JPG.tmp" "$S/dest/DSCF0004.JPG"; touch -t 200001010000 "$S/home/checks-looked-at"
+[ -n "$(sagent)" ] && srun && [ "$(sstate)" = safe ] && ok "both back and uploaded: safe" || bad "state $(sstate)"
+srun; touch -t 200001010000 "$S/home/checks-looked-at"; srun
+[ "$(tail -n +$((L+1)) "$S/home/import.log" | grep -c "Everything from your")" = 1 ] && ok "its normal message, once" \
+  || bad "told $(tail -n +$((L+1)) "$S/home/import.log" | grep -c "Everything from your") times"
+[ -z "$(sagent)" ] && ok "nothing flagged: LaunchAgent leaves it alone" || bad "LaunchAgent still starts it"
+
+echo "18. A card with no photos is told about once per insertion, and the LaunchAgent starts Fuji Import for it"
 export FUJI_IMPORT_CARD_BUSES="Disk Image"     # virtual cards count as cards in a reader
 BLANK="$T/vols/NO NAME"; mkcard "$T/blank.dmg" 50m "$BLANK"; mkdir -p "$BLANK/ACTIVITY"; echo POW-ON > "$BLANK/ACTIVITY/0001.LOG"
 agent() { FUJI_IMPORT_OPEN=echo FUJI_IMPORT_AGENT_DELAY=0 /bin/sh agent.sh; }
@@ -233,7 +251,7 @@ run; [ "$(told)" = 2 ] && ok "put back with an empty DCIM: told again" || bad "t
   && ok "left in, not called safe to format" || bad "blank card ejected or called safe"
 hdiutil detach -force -quiet "$BLANK"; unset FUJI_IMPORT_CARD_BUSES
 
-echo "18. Eject left to the person: an Eject Card button on the notification ejects the card"
+echo "19. Eject left to the person: an Eject Card button on the notification ejects the card"
 run --set eject=never; run --set after_import=button
 hdiutil attach -quiet -nobrowse -mountpoint "$CARD" "$T/card.dmg" 2>/dev/null
 echo "button photo" > "$CARD/DCIM/100_FUJI/DSCF0015.JPG"; L=$(wc -l < "$T/home/import.log"); run
@@ -244,7 +262,7 @@ id=$(/usr/bin/python3 -c 'import json,sys; c=json.load(open(sys.argv[1]))["cards
 run --eject "$id"; [ ! -d "$CARD/DCIM" ] && since | grep -q "It has been ejected" && ok "Eject Card ejected it" || bad "not ejected by the button"
 run --set eject=copied
 
-echo "19. After import: Nextcloud edits, deletions, clock shifts, checksums, other makes (tests/test_importer.py)"
+echo "20. After import: Nextcloud edits, deletions, clock shifts, checksums, other makes (tests/test_importer.py)"
 if /usr/bin/python3 tests/test_importer.py > "$T/unit.log" 2>&1; then
   ok "$(grep -o 'Ran [0-9]* tests' "$T/unit.log" | sed 's/Ran //') passed"
 else
