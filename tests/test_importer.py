@@ -1335,6 +1335,8 @@ class NoPhotos(Importer):
 
         def run(cmd, *a, **k):
             self.runs.append(list(cmd))
+            if list(cmd[:2]) == ["diskutil", "eject"]:      # never the real one (and none on Linux)
+                return self.f.subprocess.CompletedProcess(cmd, 0, "", "")
             return real(cmd, *a, **k)
         patch = unittest.mock.patch.object(self.f.subprocess, "run", run)
         patch.start()
@@ -1422,7 +1424,6 @@ class NoPhotos(Importer):
         self.assertEqual((self.home / "no-photos-seen").read_text(), "")
 
     def test_camera_card_with_photos_is_not_told(self):
-        self.config(eject_when_done=False)              # no diskutil on Linux
         self.photo(self.card(), "DSCF0001.RAF")
         self.run_app()
         self.assertEqual(self.told(), 0)
