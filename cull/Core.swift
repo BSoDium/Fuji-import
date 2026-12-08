@@ -288,6 +288,8 @@ final class Session {
     /// Marks the last reload cleared because their photo's files changed (or were replaced) since they were set.
     private(set) var clearedAsChanged: [String] = []
     private var undoStack: [Step] = []
+    /// The photo whose mark the last `undo` took back, if it was a mark (not a Trash move).
+    private(set) var lastUndoneMarkID: String?
     private var importerHome = ImporterState.home
 
     private enum Step {
@@ -448,8 +450,10 @@ final class Session {
     @discardableResult
     func undo(trasher: Trasher) -> String? {
         guard let step = undoStack.popLast() else { return nil }
+        lastUndoneMarkID = nil
         switch step {
         case let .mark(id, old, oldSignature):
+            lastUndoneMarkID = id
             marks[id] = old
             signatures[id] = oldSignature
             return "Undid mark on \(photo(id)?.stem ?? id)"

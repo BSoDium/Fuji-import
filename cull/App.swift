@@ -288,7 +288,7 @@ final class CullModel: ObservableObject {
     private var focusStatus = ""
     private var stackStatus = ""
     @Published var loupe = false {
-        didSet { if !loupe { actualSize = false; showRAW = false; revealSelection() } }
+        didSet { if !loupe { actualSize = false; showRAW = false; loupeShownID = nil; revealSelection() } }
     }
     @Published var actualSize = false       // loupe at 100%
     @Published var showRAW = false          // loupe shows the developed RAW (downloads it); reset on every move
@@ -318,6 +318,13 @@ final class CullModel: ObservableObject {
     @Published var showKeys = false
     /// The welcome sheet: shown once at first launch, and from Help ▸ Welcome to Fuji Cull.
     @Published var showWelcome = false
+    /// The photo the full-screen view is actually showing. It lags the selection while a photo loads (a RAW from
+    /// Nextcloud takes a while), and a mark is only set on a photo that has been seen.
+    @Published var loupeShownID: String?
+    /// To Edit as it was before each mark, per photo (and whether R had put it there), so ⌘Z puts it back with the mark.
+    private var editBeforeMark: [String: [(edit: Bool, auto: Bool)]] = [:]
+    /// Photos that R added to To Edit by itself: only those leave again when R is undone or cleared.
+    private var autoEdit: Set<String> = []
     @Published var refit = 0                // bumped to lay the grid out again for the window as it is now
     @Published private(set) var cloud: [String: CloudState] = [:]    // per photo: its files' worst state
     @Published private(set) var syncSummary = SyncSummary()
@@ -674,6 +681,7 @@ final class CullModel: ObservableObject {
             NSSound.beep()
             return
         }
+        autoEdit.remove(sel)      // yours now: a later R / U leaves it alone
         if toEdit.contains(sel) {
             toEdit.remove(sel)
             status = "\(p.stem) taken off the photos to edit."
@@ -1026,8 +1034,16 @@ final class CullModel: ObservableObject {
         guard !trashBusy else { return }
         revealSelection()       // never mark a frame that isn't on screen
         guard let s = session, let p = selected else { return }
+        // In full screen the picture lags the selection while a photo loads: no marking a photo that hasn't appeared.
+        if loupe, loupeShownID != p.id {
+            status = "\(p.stem) is still loading. Mark it once you can see it."
+            NSSound.beep()
+            return
+        }
         var others = 0
         if !loupe, case .stack(let cover, let frames, _)? = selectedEntry, cover == p.id { others = frames.count - 1 }
+        let previousMark = marks[p.id]
+        let wasEditing = toEdit.contains(p.id), wasAuto = autoEdit.contains(p.id)
         let target = (m != nil && marks[p.id] == m) ? nil : m      // same key again clears it
         guard s.setMark(target, for: p.id) else {
             // J or R on a photo that is already only one file: there is no other half to delete, so nothing to mark.
@@ -1035,14 +1051,16 @@ final class CullModel: ObservableObject {
             status = "\(p.stem) is only a \(only), so there is no other file to remove. P keeps it, X deletes it."
             return
         }
-        // A deleted photo can't be edited; a RAW kept alone is there to be developed, so it joins To Edit.
+        // A deleted photo can't be edited; a RAW kept alone is there to be developed, so it joins To Edit, and leaves
+        // again when that mark goes (R again, or U), unless you put it there yourself with E.
         var editNote = ""
+        if target != previousMark { editBeforeMark[p.id, default: []].append((wasEditing, wasAuto)) }     // one per undo step
         if target == .reject, toEdit.contains(p.id) {
-            toEdit.remove(p.id); editNote = ", taken off To Edit"
+            toEdit.remove(p.id); autoEdit.remove(p.id); editNote = ", taken off To Edit"
         } else if target == .rawOnly, !toEdit.contains(p.id) {
-            toEdit.insert(p.id); editNote = ", added to To Edit"
-        } else if target == nil, m == .rawOnly, toEdit.contains(p.id) {
-            toEdit.remove(p.id); editNote = ", taken off To Edit"     // R again undoes what R did
+            toEdit.insert(p.id); autoEdit.insert(p.id); editNote = ", added to To Edit"
+        } else if target != .rawOnly, previousMark == .rawOnly, autoEdit.contains(p.id), toEdit.contains(p.id) {
+            toEdit.remove(p.id); autoEdit.remove(p.id); editNote = ", taken off To Edit"
         }
         if !editNote.isEmpty { saveReview() }
         status = target.map { "\(p.stem): \($0.label(for: p))\(editNote)" } ?? "\(p.stem): mark cleared\(editNote)"
@@ -1067,6 +1085,15 @@ final class CullModel: ObservableObject {
     func undo() {
         guard let s = session, !trashBusy else { return }
         status = s.undo(trasher: trasher) ?? "Nothing to undo"
+        // The mark came back; To Edit goes back to what it was before that mark too.
+        if let id = s.lastUndoneMarkID, var history = editBeforeMark[id], let was = history.popLast() {
+            editBeforeMark[id] = history
+            if was.auto { autoEdit.insert(id) } else { autoEdit.remove(id) }    // R's To Edit is R's again
+            if was.edit != toEdit.contains(id) {
+                if was.edit { toEdit.insert(id) } else { toEdit.remove(id) }
+                saveReview()
+            }
+        }
         sync()
         keepSelectionVisible()
     }
@@ -2107,10 +2134,8 @@ struct ToolbarProgress: View {
     @EnvironmentObject var model: CullModel
 
     var body: some View {
-        // In the loupe the info bar already shows it.
-        if model.loupe {
-            EmptyView()
-        } else if model.filter == .toEdit {
+        // The same place in the grid and in full screen.
+        if model.filter == .toEdit {
             let e = model.editProgress
             Text("\(e.done.formatted()) of \(e.total.formatted()) edited").monospacedDigit()
                 .font(.system(size: 11)).foregroundStyle(.secondary).padding(.horizontal, 4)
@@ -2619,7 +2644,6 @@ struct LoupePane: View {
     @EnvironmentObject var model: CullModel
     @State private var shown: LoupeImage?
     /// The photo `shown` belongs to: the focus frame is drawn only on its own photo, never ahead of it.
-    @State private var shownID: String?
     @State private var loading = false
     /// Loading for long enough that a spinner is worth showing.
     @State private var slowLoad = false
@@ -2631,8 +2655,8 @@ struct LoupePane: View {
     @ViewBuilder private var pane: some View {
         if let p = model.selected {
             VStack(spacing: 0) {
-                ZoomView(image: shown, actualSize: model.actualSize, center: model.zoomCenter,
-                         recenter: model.recenter, focus: model.showFocus && shownID == p.id ? model.focusPoint : nil,
+                ZoomView(image: model.loupeShownID == p.id || !slowLoad ? shown : nil, actualSize: model.actualSize, center: model.zoomCenter,
+                         recenter: model.recenter, focus: model.showFocus && model.loupeShownID == p.id ? model.focusPoint : nil,
                          onClick: { pt in model.toggleZoom(at: pt) },
                          onCenterChange: { pt in model.zoomCenter = pt })
                 .overlay(alignment: .topLeading) {
@@ -2649,7 +2673,7 @@ struct LoupePane: View {
                 .overlay(alignment: .topTrailing) { modeLabel(p).padding(12) }
                 // A load that takes a moment (a RAW still on Nextcloud) shows it is working, in the middle of the photo.
                 .overlay {
-                    if slowLoad && (shownID != p.id || model.showRAW || p.jpeg == nil) {
+                    if slowLoad && (model.loupeShownID != p.id || model.showRAW || p.jpeg == nil) {
                         ProgressView().controlSize(.regular)
                             .padding(14).glassChip(in: Circle())
                             .transition(.opacity)
@@ -2675,7 +2699,6 @@ struct LoupePane: View {
                             .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                     Spacer()
-                    SortProgress(width: 70).font(.caption)
                     if let pos = model.position {
                         Text("\(pos.index.formatted()) of \(pos.total.formatted())").font(.caption).monospacedDigit()
                             .foregroundStyle(.secondary)
@@ -2714,27 +2737,35 @@ struct LoupePane: View {
         loading = true
         defer { loading = false; slowLoad = false }
         Task { try? await Task.sleep(nanoseconds: 400_000_000); if loading { slowLoad = true } }
+        await loadImage(p)
+        // Nothing could be shown (a RAW macOS can't develop, say): the pane is black for this photo, and it counts as
+        // looked at, so it can still be marked.
+        if !Task.isCancelled, model.loupeShownID != p.id { shown = nil; model.loupeShownID = p.id }
+        if model.status.hasSuffix("is still loading. Mark it once you can see it.") { model.status = "" }
+    }
+
+    private func loadImage(_ p: Photo) async {
         let wantRAW = loupeWantsRAW(showRAW: model.showRAW, hasJPEG: p.jpeg != nil, hasRAW: p.raw != nil)
         // A RAW-only photo: its embedded preview at once if the file is on this Mac, while the RAW is developed.
         if p.jpeg == nil, let r = p.raw, let quick = await Previews.shared.image(r, maxPixels: 2048, rawOnly: true) {
             let size = FullImages.pixelSize(r) ?? CGSize(width: quick.width, height: quick.height)
-            if !Task.isCancelled { shown = LoupeImage(image: quick, fullSize: size, isFull: false, isRAW: true); shownID = p.id }
+            if !Task.isCancelled { shown = LoupeImage(image: quick, fullSize: size, isFull: false, isRAW: true); model.loupeShownID = p.id }
         }
         if let j = p.jpeg {
             let size = FullImages.pixelSize(j) ?? .zero
             if !wantRAW, let quick = await Previews.shared.image(j, maxPixels: 2048), size != .zero {
-                shown = LoupeImage(image: quick, fullSize: size, isFull: false, isRAW: false); shownID = p.id
+                shown = LoupeImage(image: quick, fullSize: size, isFull: false, isRAW: false); model.loupeShownID = p.id
             }
             if !wantRAW, let full = await FullImages.shared.jpeg(j) {
                 guard !Task.isCancelled else { return }
-                shown = LoupeImage(image: full, fullSize: CGSize(width: full.width, height: full.height), isFull: true, isRAW: false); shownID = p.id
+                shown = LoupeImage(image: full, fullSize: CGSize(width: full.width, height: full.height), isFull: true, isRAW: false); model.loupeShownID = p.id
                 model.prefetchNeighbours()
                 return
             }
         }
         if let r = p.raw, wantRAW || p.jpeg == nil {
             if let img = await FullImages.shared.raw(r), !Task.isCancelled {
-                shown = LoupeImage(image: img, fullSize: CGSize(width: img.width, height: img.height), isFull: true, isRAW: true); shownID = p.id
+                shown = LoupeImage(image: img, fullSize: CGSize(width: img.width, height: img.height), isFull: true, isRAW: true); model.loupeShownID = p.id
             } else if !Task.isCancelled {
                 model.status = "\(r.lastPathComponent) couldn't be developed by macOS."
             }
@@ -3259,7 +3290,7 @@ struct TrashProgress: View {
 }
 
 /// The confirmation before anything goes to the Trash: which photos, as thumbnails with what goes from each, the
-/// totals, and what stays and why. Cancel is the safe default (Escape); moving takes a click or ⌘⌫ again.
+/// totals, and what stays and why. Escape cancels; Return (or ⌘⌫) moves, and the button is the solid red primary of the sheet.
 struct TrashSheet: View {
     @EnvironmentObject var model: CullModel
     @Environment(\.dismiss) private var dismiss
@@ -3303,7 +3334,8 @@ struct TrashSheet: View {
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                row(count(.reject), "photo", "JPEG and RAW", symbol: "trash", tint: .red)
+                row(plan.items.filter { $0.mark == .reject && $0.files.count > 1 }.count, "photo", "JPEG and RAW", symbol: "trash", tint: .red)
+                row(plan.items.filter { $0.mark == .reject && $0.files.count == 1 }.count, "photo", "its only file", symbol: "trash", tint: .red)
                 row(count(.jpegOnly), "RAW file", "keeping the JPEG", symbol: "camera.aperture", tint: .orange)
                 row(count(.rawOnly), "JPEG", "keeping the RAW", symbol: "photo", tint: .orange)
             }
@@ -3351,10 +3383,19 @@ struct TrashSheet: View {
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction)
+                // The primary action of a confirmation: solid, the default (Return), and the same softened red as the
+                // toolbar's button. Cancel stays on Escape; ⌘⌫ still confirms, as it opened the sheet.
                 Button(model.needsFolderGrant ? "Move to Trash…" : "Move to Trash", role: .destructive) {
                     model.confirmTrash(plan)      // the plan shown here, handed over: the sheet turns into the progress
                 }
-                .keyboardShortcut(.delete, modifiers: .command)
+                .buttonStyle(.borderedProminent)
+                .tint(Color.red.opacity(0.72))
+                .keyboardShortcut(.defaultAction)
+                .background {
+                    Button("") { model.confirmTrash(plan) }
+                        .keyboardShortcut(.delete, modifiers: .command)
+                        .opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
+                }
             }
             .controlSize(.large)
         }
