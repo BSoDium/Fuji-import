@@ -1483,6 +1483,256 @@ class OneSurfacePerEvent(Importer):
         self.assertEqual(self.alerts, [])
 
 
+class SwapStress(Importer):
+    """Harder versions of the 8 Dec false alarm, on generated files only. Whatever the cloud drive does to a file
+    while its upload is unconfirmed (swaps it for an identical copy under a new inode, replaces it over and over,
+    leaves it half-written for a while, the Mac sleeps or the importer restarts in the middle), the card is never
+    called safe before every photo is back with the checksum of the copy and uploaded, and no "please check" appears
+    for a photo that comes back within the grace period. A real loss still gets exactly one "please check", and that
+    clears by itself once the photo is back. The grace period's clock is the time stored in pending.json."""
+
+    GRACE = 600
+
+    def setUp(self):
+        super().setUp()
+        self.f.CHECK_GRACE = self.GRACE
+
+    def import_waiting(self, n=3, name="DSCF{:04d}.RAF"):
+        folder = self.card()
+        for i in range(1, n + 1):
+            self.photo(folder, name.format(i))
+        self.uploads("uploading")
+        self.run_app()
+        self.assertEqual(self.state(), "uploading")
+        self.uploads("uploaded")
+        return sorted(self.dest.iterdir())
+
+    def age_suspects(self, seconds):
+        """The Mac slept, or the clock moved: every "looking again" started this much earlier."""
+        batches = json.loads(self.f.PENDING.read_text())
+        for b in batches:
+            b["suspect_since"] = {p: t - seconds for p, t in b.get("suspect_since", {}).items()}
+        self.f.PENDING.write_text(json.dumps(batches))
+
+    def suspects(self):
+        return {Path(p).name for b in self.f.load_pending() for p in b.get("suspect_since", {})}
+
+    def swap(self, p, data=None):
+        """The cloud client puts its own copy in place: a new file (new inode) atomically renamed over the old one."""
+        old = p.stat().st_ino
+        tmp = p.with_name("." + p.name + ".swap")
+        tmp.write_bytes(p.read_bytes() if data is None else data)
+        os.replace(tmp, p)
+        self.assertNotEqual(p.stat().st_ino, old)
+
+    def check(self, expect_state=None):
+        self.run_app("--check")
+        if expect_state:
+            self.assertEqual(self.state(), expect_state)
+        self.assertNotIn("is safe to format", self.log()) if expect_state != "safe" else None
+
+    def no_warning(self):
+        self.assertEqual(self.warnings("Please check"), 0, self.log())
+        self.assertEqual(self.f.load_checks(), {})
+
+    # ------------------------------------------------ the cloud client swaps files
+
+    def test_identical_swap_new_inode_while_uploading_then_uploaded(self):
+        files = self.import_waiting()
+        for p in files:
+            self.swap(p)
+        self.uploading(*files)
+        self.check("uploading")
+        self.uploads("uploaded")
+        self.check("safe")
+        self.no_warning()
+        self.assertEqual(self.suspects(), set())
+
+    def test_identical_swap_after_upload_reported(self):
+        files = self.import_waiting()
+        for p in files:
+            self.swap(p)                # already "uploaded" when the check sees the new file
+        self.check("safe")
+        self.no_warning()
+
+    def test_rapid_replace_cycles_never_warn_or_call_safe_early(self):
+        files = self.import_waiting()
+        self.uploading(*files)          # nothing confirmed while the client keeps replacing
+        p = files[1]
+        data = p.read_bytes()
+        for cycle in range(25):         # gone, back, swapped again, checked at every step
+            p.unlink()
+            self.check("uploading")
+            p.write_bytes(data)
+            self.check("uploading")
+            self.swap(p)
+            self.check("uploading")
+            p.unlink()
+            self.check("uploading")
+            p.write_bytes(data)
+            self.age_suspects(self.GRACE // 5)   # 25 cycles take far longer than the grace period in all
+        self.uploads("uploaded")
+        self.check("safe")
+        self.no_warning()
+
+    def test_replace_cycles_with_a_different_photo_in_between(self):
+        """Briefly someone else's bytes (a conflict copy, a half-synced edit), then the photo again: no alarm."""
+        files = self.import_waiting()
+        self.uploading(*files)
+        p = files[0]
+        data = p.read_bytes()
+        others = {str(f): "uploading" for f in files if f != p}
+        for _ in range(10):
+            self.swap(p, os.urandom(len(data)))
+            self.uploads("uploaded", **others)      # the wrong bytes are even reported uploaded
+            self.check("uploading")
+            self.assertEqual(self.suspects(), {p.name})
+            self.age_suspects(self.GRACE - 60)
+            self.check("uploading")
+            self.swap(p, data)
+            self.uploading(*files)
+            self.check("uploading")
+            self.assertEqual(self.suspects(), set())
+        self.uploads("uploaded")
+        self.check("safe")
+        self.no_warning()
+
+    # ------------------------------------------------ partial and delayed uploads
+
+    def test_half_written_copy_then_complete(self):
+        files = self.import_waiting()
+        p = files[2]
+        data = p.read_bytes()
+        self.swap(p, data[: len(data) // 2])      # the client is still writing its copy
+        self.check("uploading")
+        self.age_suspects(self.GRACE - 1)
+        self.check("uploading")
+        self.swap(p, data)
+        self.check("safe")
+        self.no_warning()
+
+    def test_file_reported_local_for_long_is_never_safe(self):
+        """Inside a cloud folder, "local" is not proof of upload: it waits, however long."""
+        files = self.import_waiting()
+        self.uploads("uploaded", **{str(files[0]): "local"})
+        for _ in range(5):
+            self.check("uploading")
+            self.age_suspects(3600)
+        self.uploads("uploaded")
+        self.check("safe")
+        self.no_warning()
+
+    def test_unreadable_copy_keeps_waiting_without_alarm(self):
+        files = self.import_waiting()
+        p = files[0]
+        p.chmod(0)
+        self.addCleanup(p.chmod, 0o644)
+        try:
+            p.read_bytes()
+            self.skipTest("running as a user who can read anything")
+        except PermissionError:
+            pass
+        for _ in range(3):
+            self.check("uploading")
+            self.age_suspects(self.GRACE + 1)
+        p.chmod(0o644)
+        self.check("safe")
+        self.no_warning()
+
+    # ------------------------------------------------ sleep and restart in the middle of the grace period
+
+    def test_restart_mid_grace_keeps_the_clock(self):
+        files = self.import_waiting()
+        p = files[1]
+        data = p.read_bytes()
+        p.unlink()
+        self.check("uploading")
+        started = {Path(q).name: t for b in self.f.load_pending() for q, t in b["suspect_since"].items()}
+        self.f = importlib.reload(self.f)       # the importer is a new process on every LaunchAgent run
+        self.f.CHECK_GRACE = self.GRACE
+        self.age_suspects(self.GRACE // 2)
+        self.check("uploading")
+        after = {Path(q).name: t for b in self.f.load_pending() for q, t in b["suspect_since"].items()}
+        self.assertEqual(set(after), set(started))
+        self.assertLess(after[p.name], started[p.name])     # not restarted from zero
+        p.write_bytes(data)
+        self.check("safe")
+        self.no_warning()
+
+    def test_sleep_longer_than_grace_and_file_came_back_meanwhile(self):
+        files = self.import_waiting()
+        p = files[0]
+        data = p.read_bytes()
+        p.unlink()
+        self.check("uploading")
+        self.age_suspects(8 * 3600)             # lid closed overnight; the swap finished before sleep
+        p.write_bytes(data)
+        self.check("safe")
+        self.no_warning()
+
+    def test_sleep_longer_than_grace_still_gone_warns_once_then_clears(self):
+        files = self.import_waiting()
+        p = files[0]
+        data = p.read_bytes()
+        p.unlink()
+        self.check("uploading")
+        self.age_suspects(8 * 3600)
+        self.check("check")
+        for _ in range(3):
+            self.check("check")
+        self.assertEqual(self.warnings("Please check before formatting"), 1)
+        p.write_bytes(data)                     # the cloud client finally puts it back
+        self.check("safe")
+        self.assertEqual(self.f.load_checks(), {})
+        self.assertEqual(self.log().count("is safe to format"), 1)
+
+    def test_clock_set_back_does_not_shorten_or_trip_the_grace(self):
+        files = self.import_waiting()
+        files[0].unlink()
+        self.check("uploading")
+        self.age_suspects(-3 * 3600)            # suspect time now in the future
+        for _ in range(3):
+            self.check("uploading")
+        self.no_warning()
+
+    # ------------------------------------------------ many files at once
+
+    def test_many_files_all_swapped_at_once(self):
+        files = self.import_waiting(n=300, name="DSCF{:04d}.JPG")
+        self.assertEqual(len(files), 300)
+        datas = {p: p.read_bytes() for p in files}
+        for p in files[::2]:
+            p.unlink()                          # half are gone at the first check
+        for p in files[1::2]:
+            self.swap(p)
+        self.uploading(*files[1::2])
+        self.check("uploading")
+        self.assertEqual(len(self.suspects()), 150)
+        for p in files[::2]:
+            p.write_bytes(datas[p])
+        self.uploading(*files[:10])
+        self.age_suspects(self.GRACE + 1)
+        self.check("uploading")
+        self.assertEqual(self.suspects(), set())
+        self.uploads("uploaded")
+        self.check("safe")
+        self.no_warning()
+
+    def test_many_files_one_really_lost_is_the_only_one_flagged(self):
+        files = self.import_waiting(n=200, name="DSCF{:04d}.JPG")
+        for p in files:
+            self.swap(p)
+        lost = files[137]
+        lost.write_bytes(os.urandom(lost.stat().st_size))   # really changed: not the photo from the card
+        self.check("uploading")
+        self.age_suspects(self.GRACE + 1)
+        self.check("check")
+        self.assertEqual(self.warnings("Please check before formatting"), 1)
+        self.assertEqual(len(self.f.load_checks()), 1)
+        self.assertIn(lost.name, next(iter(self.f.load_checks())))
+        self.assertNotIn("is safe to format", self.log())
+
+
 class OldAppHelper(unittest.TestCase):
     """The new alert and choose-folder commands sent to an older Fuji Import.app, which runs the importer for any
     command it doesn't know: that run must stop at once (exit 70), so the AppleScript fallback shows the alert or
