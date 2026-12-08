@@ -1701,7 +1701,14 @@ def main():
         if waiting:
             notify("☁️ Uploading", f"{files(waiting)} left. Don't format your cards yet.")
         else:
-            notify("✅ Everything is uploaded", f"Every imported file is on {drive_of(cfg)}.")
+            # No ✅ while a card still needs checking: "uploaded" must not read as "every card is fine".
+            open_ = [r for r in read_cards().values() if r.get("state") in ("check", "unconfirmed", "unimported",
+                                                                            "incomplete")]
+            if open_:
+                notify("Nothing left to upload", f"Check before formatting: {', '.join(card_name(r) for r in open_[:2])}"
+                       f"{'…' if len(open_) > 2 else ''}.")
+            else:
+                notify("✅ Everything is uploaded", f"Nothing left to upload to {drive_of(cfg)}.")
     deadline = time.time() + UPLOAD_WAIT
     while waiting and imported and time.time() < deadline:
         time.sleep(15)

@@ -200,7 +200,21 @@ class BeforeUpload(Importer):
         self.assertEqual(self.state(), "check")
         self.assertEqual(self.warnings("Check before formatting"), 1)
         self.assertIn("1 file was moved, deleted or changed before the upload was confirmed", self.log())
-        self.assertNotIn("is safe to format", self.log())
+        self.assertNotIn("safe to format", self.log())
+
+    def test_button_with_no_card_in_never_says_all_good_while_a_card_needs_checking(self):
+        self.import_waiting()
+        (self.dest / "DSCF0002.RAF").unlink()
+        self.uploads("uploaded")
+        self.run_app("--check")
+        shutil.rmtree(self.vols / "CARD")              # taken out
+        self.f.AUTO_MARK.unlink(missing_ok=True)
+        mark = len(self.log())
+        self.run_app("--manual")
+        said = self.log()[mark:]
+        self.assertNotIn("✅", said)
+        self.assertNotIn("Everything is uploaded", said)
+        self.assertIn("Nothing left to upload. Check before formatting: ", said)
 
     def test_moved_out_before_upload_asks_to_check(self):
         self.import_waiting()
@@ -252,7 +266,7 @@ class BeforeUpload(Importer):
         self.uploads("uploaded")
         self.run_app("--check")
         self.assertEqual(self.state(), "safe")
-        self.assertEqual(self.log().count("is safe to format"), 1)
+        self.assertEqual(self.log().count("safe to format"), 1)
         self.assertFalse(json.loads((self.home / "pending.json").read_text()))
 
     def test_destination_renamed_before_upload_is_followed(self):
@@ -626,7 +640,7 @@ class NotImported(Importer):
         self.assertEqual(self.dest_files(), ["DSC00001.JPG"])
         self.assertEqual(self.state(), "unimported")
         self.assertEqual(self.warnings("Fuji Import doesn't copy 1 file on it (PRIVATE/M4ROOT/CLIP/C0001.MP4)"), 1)
-        self.assertNotIn("is safe to format", self.log())
+        self.assertNotIn("safe to format", self.log())
 
     def test_avchd(self):
         self.photo(self.card(folder="100_PANA"), "P1000001.JPG")
@@ -793,7 +807,7 @@ class SafeMeansConfirmed(Importer):
         self.run_app()
         self.run_app("--check")
         self.assertEqual(self.state(), "uploading")
-        self.assertNotIn("is safe to format", self.log())
+        self.assertNotIn("safe to format", self.log())
         self.uploads("uploaded")
         self.run_app("--check")
         self.assertEqual(self.state(), "safe")
@@ -815,7 +829,7 @@ class SafeMeansConfirmed(Importer):
         self.run_app()
         self.assertEqual(self.dest_files(), [])        # not imported again: the history is right about that
         self.assertEqual(self.state(), "unconfirmed")
-        self.assertNotIn("is safe to format", self.log())
+        self.assertNotIn("safe to format", self.log())
         self.assertEqual(self.warnings("Couldn't confirm the upload"), 1)
 
     def test_history_restored_and_photos_on_nextcloud_is_safe(self):
@@ -850,7 +864,7 @@ class SafeMeansConfirmed(Importer):
         p[0].unlink()
         self.run_app()
         self.assertEqual(self.states(), ["check", "check"])
-        self.assertNotIn("is safe to format", self.log())
+        self.assertNotIn("safe to format", self.log())
 
     def test_backup_slot_card_with_the_same_photos(self):
         """The X-T4 in Backup mode writes the same photos to both slots: both cards need checking."""
@@ -1014,7 +1028,7 @@ class SafeMeansConfirmed(Importer):
         shutil.move(hidden, self.dest / "DSCF0002.RAF")
         self.run_app()                                  # the 5-minute run, card still inserted
         self.assertEqual(self.state(), "safe")
-        self.assertIn("is safe to format", self.log())
+        self.assertIn("safe to format", self.log())
 
 class Eject(Importer):
     """A safe card is ejected; when it can't be, the headline says so and Fuji Import tries again later."""
@@ -1168,8 +1182,8 @@ class EarlyRemoval(CardsComeOut):
         self.assertEqual(self.ejects, 1)
         self.assertIn("Ejected, you can take it out", self.log())
         self.assertIn("Don't format your", self.log())
-        self.assertNotIn("is safe to format", self.log())
-        self.assertNotIn("Everything from", self.log())
+        self.assertNotIn("safe to format", self.log())
+        self.assertNotIn("is fully uploaded", self.log())
         self.assertEqual(len(self.dest_files()), 3)
 
     def test_uploaded_after_removal_says_what_to_check_not_plain_safe(self):
@@ -1184,7 +1198,7 @@ class EarlyRemoval(CardsComeOut):
         self.assertIn("only if you haven't shot on it since", said)
         self.assertIn("its last photo in the camera should still be 100-0003", said)
         self.assertIn("Insert the card to check", said)
-        self.assertNotIn("is safe to format", said)
+        self.assertNotIn("safe to format", said)
 
     def test_reinserted_unchanged_after_upload_is_safe_to_format(self):
         self.copied_card()
@@ -1193,7 +1207,7 @@ class EarlyRemoval(CardsComeOut):
         self.reinsert()
         mark = len(self.log())
         self.run_app()
-        self.assertIn("is safe to format", self.since(mark))
+        self.assertIn("safe to format", self.since(mark))
         self.assertEqual(self.ejects, 2)
 
     def test_photos_taken_after_removal_make_it_unsafe_again(self):
@@ -1207,7 +1221,7 @@ class EarlyRemoval(CardsComeOut):
         self.run_app()
         self.assertEqual(self.state(), "uploading")
         self.assertIn("DSCF0004.RAF", self.dest_files())
-        self.assertNotIn("is safe to format", self.since(mark))
+        self.assertNotIn("safe to format", self.since(mark))
         self.assertIn("Ejected, you can take it out", self.since(mark))
 
     def test_card_reinserted_while_uploading_is_told_copied_again(self):
@@ -1217,7 +1231,7 @@ class EarlyRemoval(CardsComeOut):
         self.run_app()
         self.assertEqual(self.state(), "uploading")
         self.assertIn("Ejected, you can take it out", self.since(mark))
-        self.assertNotIn("is safe to format", self.since(mark))
+        self.assertNotIn("safe to format", self.since(mark))
         self.assertEqual(self.ejects, 2)
 
     def test_turned_off_keeps_the_card_in_until_safe(self):
@@ -1229,7 +1243,7 @@ class EarlyRemoval(CardsComeOut):
         self.uploads("uploaded")
         self.run_app("--check")
         self.assertFalse((self.vols / "CARD").exists())
-        self.assertIn("is safe to format", self.log())
+        self.assertIn("safe to format", self.log())
 
     def test_card_still_needed_is_not_ejected(self):
         """A file Fuji Import doesn't import (here outside DCIM): the card is needed to copy it by hand."""
@@ -1264,7 +1278,7 @@ class EarlyRemoval(CardsComeOut):
         self.assertEqual(self.state(), "uploading")
         self.assertEqual(self.warnings("Don't format your"), 1)
         self.assertIn("quota exceeded", self.log())
-        self.assertNotIn("is safe to format", self.log())
+        self.assertNotIn("safe to format", self.log())
 
     def put_back_with_a_new_photo(self):
         """Taken out after the copy, a photo shot in the camera, and put back: same card id (serial or first photo)."""
@@ -1277,14 +1291,14 @@ class EarlyRemoval(CardsComeOut):
         self.put_back_with_a_new_photo()
         mark = len(self.log())
         self.run_app("--check")             # uploads of the first 3 confirmed while the changed card is in
-        self.assertNotIn("is safe to format", self.since(mark))
-        self.assertNotIn("Everything from", self.since(mark))
+        self.assertNotIn("safe to format", self.since(mark))
+        self.assertNotIn("is fully uploaded", self.since(mark))
         self.assertTrue((self.vols / "CARD" / "DCIM").is_dir())
         self.assertEqual(self.ejects, 1)
         self.run_app()                      # the next run imports the new photo
         self.assertIn("DSCF0004.RAF", self.dest_files())
         self.assertEqual(self.state(), "safe")
-        self.assertIn("is safe to format", self.since(mark))
+        self.assertIn("safe to format", self.since(mark))
 
     def test_put_back_changed_while_the_run_waits_on_uploads_is_imported(self):
         """The run that copied the card is still watching its uploads; the run started by the re-insertion finds it
@@ -1308,7 +1322,7 @@ class EarlyRemoval(CardsComeOut):
         self.assertIn("DSCF0004.RAF", self.dest_files())
         self.assertEqual(self.state(), "safe")
         said = self.log()
-        safe = said.index("is safe to format")
+        safe = said.index("safe to format")
         self.assertLess(said.index("1 copied, 0 already there"), safe)    # DSCF0004 imported before "safe"
         rec = next(iter(self.f.read_cards().values()))
         self.assertIn("DSCF0004.RAF", " ".join(rec["keys"]))
@@ -1330,8 +1344,8 @@ class EarlyRemoval(CardsComeOut):
         self.uploads("uploaded")
         self.run_app("--check")
         self.assertEqual(self.state(), "check")
-        self.assertNotIn("Everything from", self.log())
-        self.assertNotIn("is safe to format", self.log())
+        self.assertNotIn("is fully uploaded", self.log())
+        self.assertNotIn("safe to format", self.log())
 
 
 class FlaggedCardOut(CardsComeOut):
@@ -1360,7 +1374,7 @@ class FlaggedCardOut(CardsComeOut):
         self.run_app("--check")
         said = self.since(mark)
         self.assertEqual(said.count("is fully uploaded"), 1)
-        self.assertNotIn("is safe to format", said)     # the card is out: not called safe outright
+        self.assertNotIn("safe to format", said)     # the card is out: not called safe outright
         self.assertEqual(self.f.load_checks(), {})
 
     def test_different_photo_back_stays_flagged(self):
@@ -1433,7 +1447,7 @@ class NoPhotos(Importer):
         self.run_app()
         self.assertEqual(self.told(), 1)
         self.assertIn("Nothing to import from NO NAME", self.log())
-        self.assertNotIn("It holds", self.log())        # its log files are camera housekeeping
+        self.assertNotIn("It has ", self.log())        # its log files are camera housekeeping
         self.run_app()                                  # the 5-minute check, card still in
         self.run_app()
         self.assertEqual(self.told(), 1)
@@ -1637,7 +1651,7 @@ class Buttons(CardsComeOut):
         self.assertIn("Don't format your", self.notes[-1][0])     # ejected is not safe to format
         self.assertEqual(self.notes[-1][2], "progress")    # the click is answered by the card leaving: no banner
         self.assertEqual(self.state(), "uploading")
-        self.assertNotIn("is safe to format", self.log())
+        self.assertNotIn("safe to format", self.log())
 
     def test_eject_button_on_a_safe_card(self):
         self.config(eject_when_done=False)
@@ -1645,7 +1659,7 @@ class Buttons(CardsComeOut):
         self.photo(folder, "DSCF0001.RAF")
         self.run_app()
         self.assertEqual(self.state(), "safe")
-        self.assertIn(f"eject={self.card_id()}", self.note("is safe to format"))
+        self.assertIn(f"eject={self.card_id()}", self.note("safe to format"))
         self.run_app("--eject", self.card_id())
         self.assertEqual(self.ejects, 1)
         self.assertRegex(self.notes[-1][0], r"^✅ .* card ejected, safe to format$")
@@ -1959,7 +1973,7 @@ class SwappedByNextcloud(Importer):
         self.run_app("--check")
         self.assertEqual(self.state(), "check")
         self.assertEqual(self.warnings("Check before formatting"), 1)
-        self.assertNotIn("is safe to format", self.log())
+        self.assertNotIn("safe to format", self.log())
 
     def test_deleted_waits_then_asks_to_check(self):
         self.import_waiting()
@@ -1971,7 +1985,7 @@ class SwappedByNextcloud(Importer):
         self.assertEqual(self.state(), "check")
         self.run_app("--check")
         self.assertEqual(self.warnings("Check before formatting"), 1)
-        self.assertNotIn("is safe to format", self.log())
+        self.assertNotIn("safe to format", self.log())
 
     def test_back_but_not_uploaded_keeps_waiting(self):
         self.import_waiting()
@@ -2011,14 +2025,14 @@ class CheckClearsByItself(Importer):
         self.run_app("--check")
         self.assertEqual(self.state(), "safe")
         self.assertEqual(self.f.load_checks(), {})
-        self.assertEqual(self.log().count("is safe to format"), 1)
+        self.assertEqual(self.log().count("safe to format"), 1)
 
     def test_other_photo_with_the_name_does_not_clear(self):
         p = self.flagged()
         p.write_bytes(os.urandom((self.t / p.name).stat().st_size))
         self.run_app("--check")
         self.assertEqual(self.state(), "check")
-        self.assertNotIn("is safe to format", self.log())
+        self.assertNotIn("safe to format", self.log())
 
     def test_same_photo_back_but_not_uploaded_waits_for_it(self):
         p = self.flagged()
@@ -2124,7 +2138,7 @@ class SwapStress(Importer):
         self.run_app("--check")
         if expect_state:
             self.assertEqual(self.state(), expect_state)
-        self.assertNotIn("is safe to format", self.log()) if expect_state != "safe" else None
+        self.assertNotIn("safe to format", self.log()) if expect_state != "safe" else None
 
     def no_warning(self):
         self.assertEqual(self.warnings("Check before formatting"), 0, self.log())
@@ -2279,7 +2293,7 @@ class SwapStress(Importer):
         p.write_bytes(data)                     # the cloud client finally puts it back
         self.check("safe")
         self.assertEqual(self.f.load_checks(), {})
-        self.assertEqual(self.log().count("is safe to format"), 1)
+        self.assertEqual(self.log().count("safe to format"), 1)
 
     def test_clock_set_back_does_not_shorten_or_trip_the_grace(self):
         files = self.import_waiting()
@@ -2325,7 +2339,7 @@ class SwapStress(Importer):
         self.assertEqual(self.warnings("Check before formatting"), 1)
         self.assertEqual(len(self.f.load_checks()), 1)
         self.assertIn(lost.name, next(iter(self.f.load_checks())))
-        self.assertNotIn("is safe to format", self.log())
+        self.assertNotIn("safe to format", self.log())
 
 
 class OldAppHelper(unittest.TestCase):
