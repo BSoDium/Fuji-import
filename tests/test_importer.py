@@ -1022,7 +1022,7 @@ class Eject(Importer):
     def setUp(self):
         super().setUp()
         self.notes = []
-        self.f.notify = lambda headline, detail="", kind="start", card=None: self.notes.append((headline, detail))
+        self.f.notify = lambda headline, detail="", kind="start", card=None, actions=(): self.notes.append((headline, detail))
         self.f.EJECT_WAIT = 0
         self.mount = self.card("EJ").parent.parent
         self.rec = {"id": "card-1", "mount": str(self.mount), "photos": 1, "last": "DSCF0001.JPG",
@@ -1113,10 +1113,8 @@ class Eject(Importer):
         self.assertFalse(self.rec["eject_pending"])
 
 
-class EarlyRemoval(Importer):
-    """Once every photo is copied to this Mac and checked, the card is ejected and can come out while the upload
-    goes on. It is never called safe to format until every file is confirmed on Nextcloud, and once it is out,
-    "safe" is only said about what was imported, with what to check in the camera."""
+class CardsComeOut(Importer):
+    """Ejecting moves the card out of the volumes folder, as taking it out of the reader would."""
 
     def setUp(self):
         super().setUp()
@@ -1156,6 +1154,12 @@ class EarlyRemoval(Importer):
         self.uploads("uploading")
         self.run_app()
         return folder
+
+
+class EarlyRemoval(CardsComeOut):
+    """Once every photo is copied to this Mac and checked, the card is ejected and can come out while the upload
+    goes on. It is never called safe to format until every file is confirmed on Nextcloud, and once it is out,
+    "safe" is only said about what was imported, with what to check in the camera."""
 
     def test_copied_card_is_ejected_and_not_called_safe(self):
         self.copied_card()
@@ -1221,7 +1225,7 @@ class EarlyRemoval(Importer):
         self.copied_card()
         self.assertTrue((self.vols / "CARD" / "DCIM").is_dir())
         self.assertIn("is copied, but don't format it yet", self.log())
-        self.assertIn("you can eject the card in the Finder", self.log())
+        self.assertIn("you can eject it (Eject Card, or in the Finder)", self.log())
         self.uploads("uploaded")
         self.run_app("--check")
         self.assertFalse((self.vols / "CARD").exists())
@@ -1330,13 +1334,339 @@ class EarlyRemoval(Importer):
         self.assertNotIn("is safe to format", self.log())
 
 
+class FlaggedCardOut(CardsComeOut):
+    """A card flagged "please check" that is already out: the regular checks (which the LaunchAgent now also starts
+    for flagged files alone) look for its files again. Back, identical and uploaded: the card gets its normal
+    message, once. Anything else: it stays "please check"."""
+
+    def flagged(self):
+        self.copied_card()
+        photo = self.dest / "DSCF0002.RAF"
+        self.kept = photo.read_bytes()
+        photo.unlink()
+        self.uploads("uploaded")
+        self.run_app("--check")
+        self.assertEqual(self.state(), "check")
+        self.assertFalse((self.vols / "CARD").exists())
+        return photo
+
+    def test_photo_back_clears_and_says_so_once(self):
+        photo = self.flagged()
+        photo.write_bytes(self.kept)
+        mark = len(self.log())
+        self.run_app()                          # as the LaunchAgent starts it: no card in, nothing uploading
+        self.assertEqual(self.state(), "safe")
+        self.run_app()
+        self.run_app("--check")
+        said = self.since(mark)
+        self.assertEqual(said.count("Everything from your"), 1)
+        self.assertNotIn("is safe to format", said)     # the card is out: not called safe outright
+        self.assertEqual(self.f.load_checks(), {})
+
+    def test_different_photo_back_stays_flagged(self):
+        photo = self.flagged()
+        photo.write_bytes(b"x" * len(self.kept))        # same name and size, other content
+        self.run_app()
+        self.assertEqual(self.state(), "check")
+        self.assertNotIn("Everything from your", self.log())
+
+    def test_back_but_not_uploaded_waits(self):
+        photo = self.flagged()
+        photo.write_bytes(self.kept)
+        self.uploading(photo)
+        self.run_app()
+        self.assertEqual(self.state(), "uploading")
+        self.assertNotIn("Everything from your", self.log())
+        self.uploads("uploaded")
+        self.run_app("--check")
+        self.assertEqual(self.state(), "safe")
+
+    def test_looked_for_at_most_every_quarter_hour(self):
+        photo = self.flagged()
+        self.f.RECHECK_EVERY = 900
+        self.run_app("--check")                         # looked for, still missing
+        photo.write_bytes(self.kept)
+        self.run_app("--check")
+        self.assertEqual(self.state(), "check")         # too soon to look again
+        os.utime(self.home / "checks-looked-at", (T0, T0))
+        self.run_app("--check")
+        self.assertEqual(self.state(), "safe")
+
+
+class NoPhotos(Importer):
+    """A card with nothing to import (no DCIM, an empty one, or an empty camera folder) is told about once per
+    insertion, instead of nothing at all. It is never called safe to format, nor ejected."""
+
+    def setUp(self):
+        super().setUp()
+        self.config(eject_when_done=True)
+        self.ins = {}
+        self.bus = "Secure Digital"
+        self.f.volume_info = lambda vol: {"ParentWholeDisk": "disk-" + vol.name, "BusProtocol": self.bus,
+                                          "MediaName": ""}
+        self.f.insertion_id = lambda disk: self.ins.setdefault(disk, 0x1000 + len(self.ins))
+        self.f.hardware_serial = lambda disk: None
+        self.runs = []
+        real = self.f.subprocess.run
+
+        def run(cmd, *a, **k):
+            self.runs.append(list(cmd))
+            if list(cmd[:2]) == ["diskutil", "eject"]:      # never the real one (and none on Linux)
+                return self.f.subprocess.CompletedProcess(cmd, 0, "", "")
+            return real(cmd, *a, **k)
+        patch = unittest.mock.patch.object(self.f.subprocess, "run", run)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def blank(self, name="NO NAME"):
+        """A card as a camera leaves it after a format in another slot: its own log folder, no DCIM."""
+        vol = self.vols / name
+        (vol / "ACTIVITY").mkdir(parents=True)
+        (vol / "ACTIVITY" / "0001.LOG").write_text("POW-ON\n")
+        return vol
+
+    def told(self):
+        return self.log().count("No photos on your")
+
+    def test_no_dcim_told_once_per_insertion(self):
+        self.blank()
+        self.run_app()
+        self.assertEqual(self.told(), 1)
+        self.assertIn("Nothing to import from NO NAME", self.log())
+        self.assertNotIn("It holds", self.log())        # its log files are camera housekeeping
+        self.run_app()                                  # the 5-minute check, card still in
+        self.run_app()
+        self.assertEqual(self.told(), 1)
+        self.ins["disk-NO NAME"] = 0x2000               # taken out and put back
+        self.run_app()
+        self.assertEqual(self.told(), 2)
+
+    def test_empty_dcim_told(self):
+        vol = self.blank()
+        (vol / "DCIM").mkdir()
+        self.run_app()
+        self.assertEqual(self.told(), 1)
+        self.assertEqual(self.f.read_cards(), {})
+
+    def test_empty_camera_folder_is_not_called_safe_or_ejected(self):
+        self.card()                                     # DCIM/100_FUJI, nothing in it
+        self.run_app()
+        self.assertEqual(self.told(), 1)
+        self.assertNotIn("safe to format", self.log())
+        self.assertFalse(any(c[:2] == ["diskutil", "eject"] for c in self.runs))
+        self.run_app()
+        self.assertEqual(self.told(), 1)
+
+    def test_manual_click_tells_again(self):
+        self.blank()
+        self.run_app()
+        self.run_app("--manual")
+        self.assertEqual(self.told(), 2)
+
+    def test_other_files_are_named(self):
+        vol = self.blank()
+        (vol / "PRIVATE" / "M4ROOT" / "CLIP").mkdir(parents=True)
+        (vol / "PRIVATE" / "M4ROOT" / "CLIP" / "C0001.MP4").write_bytes(b"x")
+        self.run_app()
+        self.assertIn("It holds 1 file that Fuji Import doesn't import (PRIVATE/M4ROOT/CLIP/C0001.MP4)", self.log())
+
+    def test_usb_stick_is_not_told_but_not_looked_at_again(self):
+        self.bus = "USB"
+        self.blank("STICK")
+        self.run_app()
+        self.assertEqual(self.told(), 0)
+        self.assertEqual((self.home / "no-photos-seen").read_text(), f"disk-STICK {0x1000:#x}\n")
+
+    def test_reader_named_for_cards_counts(self):
+        self.bus = "USB"
+        self.f.volume_info = lambda vol: {"ParentWholeDisk": "disk-x", "BusProtocol": "USB",
+                                          "MediaName": "USB3.0 CRW-SD"}
+        self.blank()
+        self.run_app()
+        self.assertEqual(self.told(), 1)
+
+    def test_mac_disk_is_not_told(self):
+        self.f.filesystem = lambda vol: "apfs"
+        self.blank("Archive")
+        self.run_app()
+        self.assertEqual(self.told(), 0)
+
+    def test_seen_list_keeps_only_volumes_still_in(self):
+        vol = self.blank()
+        self.run_app()
+        self.assertIn("disk-NO NAME", (self.home / "no-photos-seen").read_text())
+        shutil.rmtree(vol)
+        self.run_app()
+        self.assertEqual((self.home / "no-photos-seen").read_text(), "")
+
+    def test_camera_card_with_photos_is_not_told(self):
+        self.photo(self.card(), "DSCF0001.RAF")
+        self.run_app()
+        self.assertEqual(self.told(), 0)
+        self.assertEqual(self.state(), "safe")
+
+
+class Buttons(CardsComeOut):
+    """Review Photos (Fuji Cull) and Eject Card on a card's notifications, and the settings behind them."""
+
+    def setUp(self):
+        super().setUp()
+        self.notes = []
+        self.f.EJECT_WAIT = 0
+        real = self.f.notify
+
+        def notify(headline, detail="", kind="start", card=None, actions=()):
+            self.notes.append((headline, list(actions)))
+            real(headline, detail, kind, card, actions)
+        self.f.notify = notify
+
+    def note(self, text):
+        found = [a for h, a in self.notes if text in h]
+        self.assertTrue(found, f"no notification with {text!r}: {self.notes}")
+        return found[-1]
+
+    def card_id(self):
+        (cid,) = self.f.read_cards()
+        return cid
+
+    def test_review_photos_offered_once_copied(self):
+        self.copied_card()
+        review = [f"review={self.dest}"]
+        self.assertEqual(self.note("Uploading from your"), review)     # as soon as the copy is done
+        self.assertEqual(self.note("You can take out your"), review)
+        self.uploads("uploaded")
+        self.run_app("--check")
+        self.assertEqual(self.note("Everything from your"), review)
+        self.assertNotIn("Opening Fuji Cull", self.log())
+
+    def test_open_setting_opens_fuji_cull_once(self):
+        self.config(after_import="open")
+        self.copied_card()
+        self.assertEqual(self.log().count(f"Opening Fuji Cull on {self.dest}"), 1)
+        self.assertEqual(self.note("You can take out your"), [])
+        self.reinsert()
+        self.run_app()                                  # nothing new on it: not opened again
+        self.assertEqual(self.log().count("Opening Fuji Cull"), 1)
+
+    def test_none_setting_offers_nothing(self):
+        self.config(after_import="none")
+        self.copied_card()
+        self.assertEqual(self.note("Uploading from your"), [])
+        self.assertNotIn("Opening Fuji Cull", self.log())
+
+    def test_nothing_new_on_the_card_no_review(self):
+        self.copied_card()
+        self.uploads("uploaded")
+        self.run_app("--check")
+        self.reinsert()
+        self.run_app()
+        self.assertEqual(self.note("safe to format"), [])
+
+    def test_eject_never_offers_the_button_and_the_button_ejects(self):
+        self.config(eject_when_done=False)
+        self.copied_card()
+        cid = self.card_id()
+        self.assertTrue((self.vols / "CARD" / "DCIM").is_dir())
+        self.assertEqual(self.note("is copied, but don't format it yet"), [f"review={self.dest}", f"eject={cid}"])
+        self.run_app("--eject", cid)
+        self.assertEqual(self.ejects, 1)
+        self.assertFalse((self.vols / "CARD").exists())
+        self.assertIn("don't format it yet", self.notes[-1][0])     # ejected is not safe to format
+        self.assertEqual(self.state(), "uploading")
+        self.assertNotIn("is safe to format", self.log())
+
+    def test_eject_button_on_a_safe_card(self):
+        self.config(eject_when_done=False)
+        folder = self.card()
+        self.photo(folder, "DSCF0001.RAF")
+        self.run_app()
+        self.assertEqual(self.state(), "safe")
+        self.assertIn(f"eject={self.card_id()}", self.note("is safe to format"))
+        self.run_app("--eject", self.card_id())
+        self.assertEqual(self.ejects, 1)
+        self.assertIn("It has been ejected: you can take it out", self.log())
+
+    def test_eject_button_leaves_a_card_that_still_needs_checking(self):
+        self.config(eject_when_done=False)
+        folder = self.card()
+        self.photo(folder, "DSCF0001.RAF")
+        (self.vols / "CARD" / "PRIVATE").mkdir()
+        (self.vols / "CARD" / "PRIVATE" / "CLIP0001.XYZ").write_bytes(b"x")
+        self.run_app()
+        self.assertEqual(self.state(), "unimported")
+        self.run_app("--eject", self.card_id())
+        self.assertEqual(self.ejects, 0)
+        self.assertTrue((self.vols / "CARD" / "DCIM").is_dir())
+
+    def test_refused_eject_is_tried_again_whatever_the_setting(self):
+        self.config(eject_when_done=False)
+        self.copied_card()
+        real, refuse = self.f.subprocess.run, [True]
+
+        def run(cmd, *a, **k):
+            if list(cmd[:2]) == ["diskutil", "eject"] and refuse[0]:
+                return self.f.subprocess.CompletedProcess(cmd, 1, "", "dissented by PID 88 (/x/mds_stores)")
+            return real(cmd, *a, **k)
+        with unittest.mock.patch.object(self.f.subprocess, "run", run):
+            self.run_app("--eject", self.card_id())
+            self.assertIn("Spotlight is using it", self.log())
+            refuse[0] = False
+            self.run_app("--check")
+        self.assertEqual(self.ejects, 1)
+        self.assertFalse((self.vols / "CARD").exists())
+        self.assertIn("You can take out your", self.notes[-1][0])
+
+
+class Settings(Importer):
+    """The two choices of Fuji Import's window, kept in config.json."""
+
+    def main_output(self, *args):
+        out = io.StringIO()
+        sys.argv = ["fuji_import.py", *args]
+        with contextlib.redirect_stdout(out):
+            self.f.main()
+        return out.getvalue()
+
+    def test_defaults(self):
+        self.config(eject_when_done=True)
+        self.assertEqual(json.loads(self.main_output("--settings")), {"eject": "copied", "after_import": "button"})
+
+    def test_set_and_read_back(self):
+        self.main_output("--set", "eject=safe")
+        self.main_output("--set", "after_import=open")
+        cfg = self.f.load_config()
+        self.assertEqual((cfg["eject_when_done"], cfg["eject_when_copied"], cfg["after_import"]), (True, False, "open"))
+        self.assertEqual(json.loads(self.main_output("--settings")), {"eject": "safe", "after_import": "open"})
+        self.main_output("--set", "eject=never")
+        self.assertIs(self.f.load_config()["eject_when_done"], False)
+        self.assertIn("Setting changed: eject = never", self.log())
+
+    def test_unknown_value_is_refused(self):
+        with self.assertRaises(ValueError):
+            self.main_output("--set", "eject=sometimes")
+        self.assertNotIn("eject_when_done", self.f.load_config())
+
+    def test_a_run_saving_its_config_keeps_a_setting_changed_meanwhile(self):
+        cfg = self.f.load_config()                      # a run read the config, then the window changed a setting
+        self.f.change_setting("eject", "never")
+        cfg["destination"] = str(self.dest)             # the run saves it (its folder moved, say)
+        self.f.save_config(cfg)
+        self.assertIs(self.f.load_config()["eject_when_done"], False)
+        self.assertIs(cfg["eject_when_done"], False)
+
+    def test_settings_are_backed_up(self):
+        self.main_output("--set", "eject=never")
+        newest = sorted((self.cloud / "FujiImport").glob("backup-*.json"))[-1]
+        self.assertIs(json.loads(newest.read_text())["config"]["eject_when_done"], False)
+
+
 class BackupAlerts(Importer):
     """The settings-backup warnings name the cloud drive the backup is in, not always Nextcloud."""
 
     def setUp(self):
         super().setUp()
         self.notes = []
-        self.f.notify = lambda headline, detail="", kind="start", card=None: self.notes.append((headline, detail))
+        self.f.notify = lambda headline, detail="", kind="start", card=None, actions=(): self.notes.append((headline, detail))
 
     def icloud(self):
         root = self.t / "Library/Mobile Documents/com~apple~CloudDocs"
@@ -1422,11 +1752,9 @@ class InstallerRestore(unittest.TestCase):
         shutil.copy(REPO / "fuji_import.py", self.data)
         self.nextcloud = self.home / "Library/CloudStorage/Nextcloud-cloud.example.org"
         self.icloud = self.home / "Library/Mobile Documents/com~apple~CloudDocs"
-
     def found(self):
         r = self.run_(["bash", "-c", self.check + "\nprevious_backup"], env={"HOME": str(self.home), "PATH": os.environ["PATH"]})
         return r.returncode == 0
-
     def install(self, dest=""):
         r = self.run_([sys.executable, "-c", self.restore, str(self.data), dest], capture_output=True, text=True,
                       env={"HOME": str(self.home), "PATH": os.environ["PATH"]})

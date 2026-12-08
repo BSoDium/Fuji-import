@@ -54,6 +54,17 @@ HOUSEKEEPING = {"thm", "ctg", "bin", "dat", "xml", "mrk", "ind", "inf", "lst", "
 CARD_FILESYSTEMS = {"msdos", "exfat"}   # what cameras format cards with (FAT32 for SDHC, exFAT for SDXC)
 DCF_FOLDER = re.compile(r"[1-9]\d\d[0-9A-Za-z_]{5}$")   # camera folder, as the DCF standard names it: 100CANON
 BACKUP_GRACE = int(os.environ.get("FUJI_IMPORT_BACKUP_GRACE", 86400))  # warn if a backup takes longer to upload
+NO_PHOTOS_SEEN = HOME_DIR / "no-photos-seen"    # "disk4 0x10005485b" per card inserted that was found to hold no
+                                                # photos (or isn't a card): told once, then agent.sh leaves it alone
+# What a card reader calls itself (diskutil's MediaName): a USB stick formatted FAT is not told it has no photos.
+CARD_HINT = re.compile(r"\b(sd|sdhc|sdxc|microsd|cf|cfexpress|card|reader|camera)\b", re.I)
+CARD_BUSES = {"Secure Digital"} | set(filter(None, os.environ.get("FUJI_IMPORT_CARD_BUSES", "").split(",")))  # + tests
+# Settings the person changes in Fuji Import's window (fuji_import.py --set). A run that saves the config for another
+# reason (the folder moved) keeps whatever the file has for them, so a change made meanwhile is never undone.
+SETTINGS = ("eject_when_done", "eject_when_copied", "after_import")
+EJECT_CHOICES = {"copied": (True, True), "safe": (True, False), "never": (False, True)}
+AFTER_IMPORT = ("button", "open", "none")   # Review Photos button (default), open Fuji Cull at once, or nothing
+CULL_APP = "Fuji Cull"
 
 
 class CardGone(Exception):
@@ -74,13 +85,16 @@ def osascript(*lines, args=(), wait=True):
     return (subprocess.run if wait else subprocess.Popen)(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def notify(headline, detail="", kind="start", card=None):
+def notify(headline, detail="", kind="start", card=None, actions=()):
     """Show where things stand. Each card has one notification that is updated in place (grouped per card).
     kind: start (banner), progress (silent update), safe (banner + sound), problem (an alert that stays until it is
     closed, because a missed problem must not lead to a formatted card; the card's notification is only updated
-    quietly, so the problem is not shown twice)."""
+    quietly, so the problem is not shown twice).
+    actions: buttons, as "review=<folder>" (Review Photos, opens Fuji Cull there) or "eject=<card id>" (Eject Card).
+    An older Fuji Import.app ignores them; the plain fallback has none."""
     problem = kind == "problem"
-    log(("PROBLEM: " if problem else "") + headline + (f". {detail}" if detail else ""))
+    log(("PROBLEM: " if problem else "") + headline + (f". {detail}" if detail else "")
+        + (f" [{', '.join(a.split('=')[0] for a in actions)}]" if actions else ""))
     if QUIET:
         return
     key = f"card-{card['id']}" if card else "general"
@@ -89,7 +103,8 @@ def notify(headline, detail="", kind="start", card=None):
     sent = False
     if NOTIFIER.exists():
         try:
-            sent = subprocess.run([str(NOTIFIER), "notify", key, key, "progress" if problem else kind, title, detail],
+            sent = subprocess.run([str(NOTIFIER), "notify", key, key, "progress" if problem else kind, title, detail,
+                                   *actions],
                                   capture_output=True, timeout=90).returncode == 0
         except (OSError, subprocess.TimeoutExpired):
             pass
@@ -248,8 +263,50 @@ def load_config():
     return json.loads(CONFIG.read_text())
 
 
+@contextmanager
+def config_lock():
+    with (HOME_DIR / "config.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 def save_config(cfg):
-    write_atomically(CONFIG, json.dumps(cfg, indent=2, ensure_ascii=False) + "\n")
+    with config_lock():
+        try:
+            current = load_config()
+        except (OSError, ValueError):
+            current = {}
+        for k in SETTINGS:      # changed in the window since this run read the config: the file's value stays
+            if k in current:
+                cfg[k] = current[k]
+        write_atomically(CONFIG, json.dumps(cfg, indent=2, ensure_ascii=False) + "\n")
+    backup_state(cfg)
+
+
+def eject_choice(cfg):
+    """copied: eject once every file is copied here and checked; safe: only once it is safe to format; never."""
+    if not cfg.get("eject_when_done"):
+        return "never"
+    return "copied" if cfg.get("eject_when_copied", True) else "safe"
+
+
+def after_import(cfg):
+    v = cfg.get("after_import")
+    return v if v in AFTER_IMPORT else "button"
+
+
+def change_setting(name, value):
+    """fuji_import.py --set eject=copied|safe|never or after_import=button|open|none (Fuji Import's window)."""
+    if not (name == "eject" and value in EJECT_CHOICES or name == "after_import" and value in AFTER_IMPORT):
+        raise ValueError(f"unknown setting {name}={value}")
+    with config_lock():
+        cfg = load_config()
+        if name == "eject":
+            cfg["eject_when_done"], cfg["eject_when_copied"] = EJECT_CHOICES[value]
+        else:
+            cfg["after_import"] = value
+        write_atomically(CONFIG, json.dumps(cfg, indent=2, ensure_ascii=False) + "\n")
+    log(f"Setting changed: {name} = {value}")
     backup_state(cfg)
 
 
@@ -914,7 +971,19 @@ def when(t):
     return time.strftime("%-d %b at %H:%M", time.localtime(t))
 
 
-def announce_safe(rec, result, earlier=False):
+def card_actions(rec, cfg, result=None):
+    """Buttons on a card's notification. Review Photos once photos from it were copied (opens Fuji Cull on the
+    folder; "after_import": "open" opens it at once instead, "none" offers nothing). Eject Card while the card is
+    still in because ejecting is left to the person: the button ejects it, and never makes it safe to format."""
+    acts = []
+    if cfg and rec.get("review") and after_import(cfg) == "button":
+        acts.append("review=" + rec["review"])
+    if result == KEPT_IN:
+        acts.append("eject=" + rec["id"])
+    return acts
+
+
+def announce_safe(rec, result, earlier=False, cfg=None):
     """The "safe to format" notification. Whether the card can be taken out is in the headline, which a banner
     always shows in full: "safe" must never be read as "pull it out now" while it is still mounted.
 
@@ -936,7 +1005,7 @@ def announce_safe(rec, result, earlier=False):
         notify(f"✅ Everything from your {name} is on Nextcloud",
                f"All {files(n)} imported from it on {when(rec.get('seen', time.time()))} are uploaded. You can format "
                f"it if you haven't taken photos on it since: {last}. Not sure? Insert it and Fuji Import will check.",
-               "safe", rec)
+               "safe", rec, card_actions(rec, cfg, result))
         return
     # earlier: nothing new on the card. Say what is known: it was uploaded, not that it is all still there.
     backed_up = ("All the files on this card were backed up to Nextcloud earlier. " if earlier
@@ -944,17 +1013,19 @@ def announce_safe(rec, result, earlier=False):
     rec["eject_pending"] = result == LOCKED or isinstance(result, str) and result != KEPT_IN
     if result is True:
         notify(f"✅ Your {name} is safe to format", "It has been ejected: you can take it out. " + backed_up
-               + last_photo(rec), "safe", rec)
+               + last_photo(rec), "safe", rec, card_actions(rec, cfg, result))
     elif result == LOCKED:
         notify(f"✅ Your {name} is safe to format, still mounted", "The Mac is locked, and macOS doesn't release a "
                "card until you unlock it: Fuji Import ejects it within 5 minutes of the unlock. " + backed_up
-               + last_photo(rec), "safe", rec)
+               + last_photo(rec), "safe", rec, card_actions(rec, cfg, result))
     elif isinstance(result, str) and result != KEPT_IN:
         why = f"It couldn't be ejected: {result}. " if result else "macOS couldn't eject it. "
         notify(f"✅ Your {name} is safe to format, still mounted", why + "Eject it in the Finder before you take "
-               "it out; Fuji Import also tries again every 5 minutes. " + backed_up + last_photo(rec), "safe", rec)
+               "it out; Fuji Import also tries again every 5 minutes. " + backed_up + last_photo(rec),
+               "safe", rec, card_actions(rec, cfg, result))
     else:
-        notify(f"✅ Your {name} is safe to format", backed_up + last_photo(rec), "safe", rec)
+        notify(f"✅ Your {name} is safe to format", backed_up + last_photo(rec), "safe", rec,
+               card_actions(rec, cfg, result))
 
 
 def can_come_out(rec, cfg):
@@ -971,7 +1042,7 @@ def eject_when_copied(cfg):
     return bool(cfg and cfg.get("eject_when_done") and cfg.get("eject_when_copied", True))
 
 
-def announce_copied(rec, result):
+def announce_copied(rec, result, cfg=None):
     """Copied to this Mac, not yet uploaded: the card can be taken out, but must not be formatted. Both halves are
     in the headline, which a banner always shows in full. The card is never called safe to format here."""
     name, n = card_name(rec), rec["count"]
@@ -984,21 +1055,23 @@ def announce_copied(rec, result):
     rec["eject_pending"] = result == LOCKED or isinstance(result, str) and result != KEPT_IN
     if result is True:
         notify(f"☁️ You can take out your {name}, but don't format it yet", "It has been ejected. Every file is "
-               "copied to this Mac and checked. " + left, "start", rec)
+               "copied to this Mac and checked. " + left, "start", rec, card_actions(rec, cfg, result))
     elif result is None:
         notify(f"☁️ Your {name} is copied, but don't format it yet", "Every file is copied to this Mac and "
-               "checked. " + left, "start", rec)
+               "checked. " + left, "start", rec, card_actions(rec, cfg, result))
     elif result == KEPT_IN:
         notify(f"☁️ Your {name} is copied, but don't format it yet", "Every file is copied to this Mac and "
-               "checked: you can eject the card in the Finder and take it out. " + left, "start", rec)
+               "checked: you can eject it (Eject Card, or in the Finder) and take it out. " + left, "start", rec,
+               card_actions(rec, cfg, result))
     elif result == LOCKED:
         notify(f"☁️ Your {name} is copied, still mounted: don't format it", "The Mac is locked, and macOS doesn't "
                "release a card until you unlock it: Fuji Import ejects it within 5 minutes of the unlock. " + left,
-               "start", rec)
+               "start", rec, card_actions(rec, cfg, result))
     else:
         why = f"It couldn't be ejected: {result}. " if result else "macOS couldn't eject it. "
         notify(f"☁️ Your {name} is copied, still mounted: don't format it", why + "Eject it in the Finder before "
-               "you take it out; Fuji Import also tries again every 5 minutes. " + left, "start", rec)
+               "you take it out; Fuji Import also tries again every 5 minutes. " + left, "start", rec,
+               card_actions(rec, cfg, result))
 
 
 def keep_eject_pending(rec):
@@ -1006,6 +1079,7 @@ def keep_eject_pending(rec):
     with card_db() as data:
         if rec["id"] in data["cards"]:
             data["cards"][rec["id"]]["eject_pending"] = bool(rec.get("eject_pending"))
+            data["cards"][rec["id"]]["eject_asked"] = bool(rec.get("eject_pending") and rec.get("eject_asked"))
 
 
 def retry_eject(rec, cfg):
@@ -1020,9 +1094,9 @@ def retry_eject(rec, cfg):
     elif result is True and rec["state"] == "safe":
         rec["eject_pending"] = False
         notify(f"✅ Your {card_name(rec)} is safe to format", "It has been ejected: you can take it out. "
-               + last_photo(rec), "safe", rec)
+               + last_photo(rec), "safe", rec, card_actions(rec, cfg, True))
     elif result is True:
-        announce_copied(rec, True)
+        announce_copied(rec, True, cfg)
 
 
 def kept_in(rec, cfg):
@@ -1035,12 +1109,12 @@ def announce(rec, cfg=None, earlier=False):
     """Tell the user where a card stands; eject it once it is safe to format, if enabled."""
     state, n, name = rec["state"], rec["count"], card_name(rec)
     if state == "safe":
-        announce_safe(rec, eject(rec, cfg) if cfg and cfg.get("eject_when_done") else kept_in(rec, cfg), earlier)
+        announce_safe(rec, eject(rec, cfg) if cfg and cfg.get("eject_when_done") else kept_in(rec, cfg), earlier, cfg)
     elif state == "uploading" and cfg and can_come_out(rec, cfg):
-        announce_copied(rec, eject(rec, cfg) if eject_when_copied(cfg) else kept_in(rec, cfg))
+        announce_copied(rec, eject(rec, cfg) if eject_when_copied(cfg) else kept_in(rec, cfg), cfg)
     elif state == "uploading":
         notify(f"☁️ Uploading from your {name}", f"{files(n)} remaining. Please do not format the card yet.",
-               "start", rec)
+               "start", rec, card_actions(rec, cfg))
     elif state == "check":
         notify(f"⚠️ Please check before formatting your {name}", f"{files(n)} moved, deleted or changed before the "
                "upload could be confirmed. Please make sure your files are on Nextcloud.", "problem", rec)
@@ -1090,12 +1164,101 @@ def refresh_cards(cfg, quiet=False):
                                                  state == "safe" and prev in ("uploading", "check", "incomplete",
                                                                                "unconfirmed")):
                 announce(rec, cfg)
-            elif not quiet and rec.get("eject_pending") and (state == "safe" and cfg and cfg.get("eject_when_done")
-                                                             or state == "uploading" and eject_when_copied(cfg)):
+            elif not quiet and rec.get("eject_pending") and (
+                    rec.get("eject_asked") and state in ("safe", "uploading")     # Eject Card was clicked
+                    or state == "safe" and cfg and cfg.get("eject_when_done")
+                    or state == "uploading" and eject_when_copied(cfg)):
                 retry_eject(rec, cfg)
             elif state not in ("safe", "uploading"):
                 rec.pop("eject_pending", None)
+                rec.pop("eject_asked", None)
     return data
+
+
+# ---------------------------------------------------------------- cards with no photos, Eject Card, Fuji Cull
+
+def card_like(vol, info):
+    """A card in a reader (or a camera), as opposed to a USB stick that happens to be FAT: it has a DCIM folder, or
+    the reader says what it is (the built-in one is "Secure Digital"; USB ones usually name SD or a card reader)."""
+    if (vol / "DCIM").is_dir() or info.get("BusProtocol") in CARD_BUSES:
+        return True
+    return bool(CARD_HINT.search(f"{info.get('MediaName', '')} {info.get('IORegistryEntryName', '')}"))
+
+
+def tell_no_photos(vol, cfg, rec=None):
+    """A card with nothing to import: say so once, rather than nothing at all. The card is left in, and not called
+    safe to format: that is only said of photos seen uploaded."""
+    rec = rec or {"id": f"no-photos-{vol.name}", "capacity": shutil.disk_usage(vol).total}
+    others = skipped_files(vol, cfg)
+    detail = (f"Nothing to import from {vol.name}. If you took photos, check in the camera which card it saved "
+              "them to.")
+    if others:
+        detail += (f" It holds {files(len(others))} that Fuji Import doesn't import ({', '.join(others[:2])}"
+                   f"{'…' if len(others) > 2 else ''}).")
+    notify(f"No photos on your {card_name(rec)}", detail, "start", rec)
+
+
+def photo_less_cards(cfg, manual=False):
+    """Cards that cards() leaves out: no DCIM folder, or none with a camera folder in it. Each is told about once
+    per insertion (by the disk's registry ID, new on each insertion); a click on Fuji Import tells again. The IDs
+    of every FAT or exFAT volume looked at, cards or not, go to no-photos-seen, so agent.sh starts Fuji Import for
+    a volume only once. Returns how many cards were told about."""
+    try:
+        seen = set(NO_PHOTOS_SEEN.read_text().splitlines())
+    except OSError:
+        seen = set()
+    camera, current, told = set(cards()), set(), 0
+    for vol in sorted(VOLUMES.iterdir()):
+        try:
+            if vol in camera or vol.is_symlink() or not vol.is_dir() or filesystem(vol) not in CARD_FILESYSTEMS:
+                continue
+            info = volume_info(vol)
+            disk = info.get("ParentWholeDisk")
+            ins = insertion_id(disk) if disk else None
+            token = f"{disk} {ins:#x}" if ins else None
+            if token:
+                current.add(token)
+            if not manual and (token is None or token in seen):
+                continue
+            if removable(vol) and card_like(vol, info):
+                tell_no_photos(vol, cfg, {"id": f"no-photos-{token or vol.name}",
+                                          "capacity": shutil.disk_usage(vol).total})
+                told += 1
+        except OSError as e:
+            log(f"Cannot read {vol}: {e}")
+    if current != seen:
+        write_atomically(NO_PHOTOS_SEEN, "".join(t + "\n" for t in sorted(current)))
+    return told
+
+
+def eject_asked(cid, cfg):
+    """The Eject Card button (fuji_import.py --eject CARD_ID): eject a card that is copied or safe to format, and
+    update its notification as an automatic eject would. A card in any other state stays in. Ejecting never makes
+    a card safe to format: the notification still says whether it is."""
+    rec = read_cards().get(cid)
+    if not rec or rec.get("importing"):
+        log(f"Eject Card: {cid} is unknown or being imported; not ejected")
+        return
+    if rec.get("state") == "uploading" and can_come_out(rec, cfg):
+        rec["eject_asked"] = True
+        announce_copied(rec, eject(rec, cfg), cfg)
+    elif rec.get("state") == "safe":
+        rec["eject_asked"] = True
+        announce_safe(rec, eject(rec, cfg), cfg=cfg)
+    else:
+        log(f"Eject Card: {card_name(rec)} is {rec.get('state')}; not ejected")
+        return
+    keep_eject_pending(rec)
+
+
+def open_cull(folder):
+    """after_import "open": Fuji Cull comes up on the folder the photos were just copied to."""
+    log(f"Opening {CULL_APP} on {folder}")
+    if QUIET:
+        return
+    r = subprocess.run(["open", "-a", CULL_APP, str(folder)], capture_output=True, text=True)
+    if r.returncode:
+        log(f"Could not open {CULL_APP}: {(r.stderr or r.stdout).strip()}")
 
 
 # ---------------------------------------------------------------- import
@@ -1148,9 +1311,11 @@ def import_card(card, rec, folder, cfg):
                f"({', '.join(failed[:3])}{'…' if len(failed) > 3 else ''}). Please reconnect the card to try again.",
                "problem", rec)
     else:
+        review = [f"review={folder}"] if copied and after_import(cfg) == "button" else []
         notify(f"☁️ Uploading from your {name}", f"{files(len(placed))} copied to {folder.name}. Please do not "
                "format the card yet.",
-               "progress", rec)
+               "progress", rec, review)
+    rec["copied"] = copied
     return (placed, keys), not failed
 
 
@@ -1429,7 +1594,17 @@ def main():
         sys.exit(70)
     for d in (HOME_DIR, STAGING):
         d.mkdir(parents=True, exist_ok=True)
+    if "--settings" in sys.argv:        # for Fuji Import's window
+        cfg = load_config()
+        print(json.dumps({"eject": eject_choice(cfg), "after_import": after_import(cfg)}))
+        return
+    if "--set" in sys.argv:             # --set eject=safe: from Fuji Import's window, while an import may be running
+        change_setting(*sys.argv[sys.argv.index("--set") + 1].split("=", 1))
+        return
     cfg = load_config()
+    if "--eject" in sys.argv:           # the Eject Card button; not behind the import lock, which a run holds while
+        eject_asked(sys.argv[sys.argv.index("--eject") + 1], cfg)   # it waits for uploads
+        return
     lock = (HOME_DIR / "lock").open("w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -1456,6 +1631,7 @@ def main():
     imported = import_cards(cfg, done, copied, manual)
     if imported is None:
         return
+    photo_less_cards(cfg, manual)
     waiting = check_uploads(cfg)
     tell_copied(cfg, copied)
     if manual and not done:     # button clicked with no card in: say whether uploads are done
@@ -1473,6 +1649,7 @@ def main():
             if more is None:
                 return
             imported = imported or more
+        photo_less_cards(cfg)
         waiting = check_uploads(cfg)
         tell_copied(cfg, copied)
     if imported and waiting:
@@ -1527,14 +1704,24 @@ def import_cards(cfg, done, copied, manual):
             finally:
                 with card_db() as data:
                     data["cards"][info["id"]].pop("importing", None)
+            if rec.get("copied") or result is None and (seen[card] or manual):
+                with card_db() as data:     # Review Photos on its notifications from now on; or nothing new on it
+                    if rec.get("copied"):
+                        data["cards"][info["id"]]["review"] = str(folder)
+                    else:
+                        data["cards"][info["id"]].pop("review", None)
             if result and result[0]:
                 imported = True
+            if rec.get("copied") and ok and after_import(cfg) == "open":
+                open_cull(folder)
             before = read_cards().get(info["id"], {}).get("state")
             verify_card(rec, folder, cfg)
             rec = refresh_cards(cfg, quiet=True)["cards"][info["id"]]
             if rec["state"] == "uploading" and (result and result[0] and ok or result is None and (seen[card] or manual)):
                 if info["id"] not in copied:
                     copied.append(info["id"])   # told after the next upload check (tell_copied)
+            elif result is None and (seen[card] or manual) and not rec["keys"] and not rec.get("skipped"):
+                tell_no_photos(card, cfg, rec)      # a camera folder, but empty: not "safe to format", not ejected
             elif result is None and (seen[card] or manual):    # nothing new on it: say where it stands
                 announce(rec, cfg, earlier=True)
                 keep_eject_pending(rec)

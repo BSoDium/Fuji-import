@@ -1,35 +1,75 @@
-// Fuji Import.app: the button, the holder of macOS permissions, and the notifier.
+// Fuji Import.app: the button, the holder of macOS permissions, the notifier, and its settings.
 //
-//   Fuji Import                      run the importer (when opened from Finder, Spotlight or the LaunchAgent)
-//   Fuji Import notify ID GROUP KIND TITLE BODY
+//   Fuji Import                      run the importer (when opened from Finder, Spotlight or the LaunchAgent). Opened
+//                                    by hand, it also shows its settings while it looks for cards. Opened by a click on
+//                                    a notification's button, it does what the button says instead.
+//   Fuji Import notify ID GROUP KIND TITLE BODY [review=FOLDER] [eject=CARD]
 //                                    show or update a notification. A notification with the same ID replaces the
 //                                    previous one, so each card keeps a single, up-to-date notification.
 //                                    KIND: start (banner), progress (silent update), safe / problem (banner + sound).
+//                                    review=FOLDER: a Review Photos button, which opens Fuji Cull on FOLDER (only if
+//                                    Fuji Cull is installed). eject=CARD: an Eject Card button (fuji_import.py --eject).
 //                                    Exit 2: notifications not allowed.
 //   Fuji Import alert TITLE BODY     a warning alert in Fuji Import's own name and icon, for a problem that must not be
 //                                    missed (a notification can be). Exit 0 once it is closed.
 //   Fuji Import choose-folder PROMPT the standard Open panel for a folder; prints the folder's path. Exit 1: cancelled.
+//   Fuji Import settings             the settings window alone, without looking for cards.
 import AppKit
 import UserNotifications
 
 let args = CommandLine.arguments
 // Asked for only where needed: outside an app bundle (the alert, a test run) it would stop the process.
 var center: UNUserNotificationCenter { UNUserNotificationCenter.current() }
+let inBundle = Bundle.main.bundleIdentifier != nil
+let dataDir = FileManager.default.homeDirectoryForCurrentUser
+    .appendingPathComponent("Library/Application Support/FujiImport")
+// FUJI_IMPORT_SCRIPT (development only): another fuji_import.py, e.g. the repository's with a test FUJI_IMPORT_HOME.
+let script = ProcessInfo.processInfo.environment["FUJI_IMPORT_SCRIPT"]
+    ?? dataDir.appendingPathComponent("fuji_import.py").path
+let cullID = "local.fuji-cull"
 
-func runImporter() -> Never {
-    let script = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Application Support/FujiImport/fuji_import.py").path
+func importer(_ arguments: [String]) -> Process {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-    p.arguments = [script, "--manual"]
-    do { try p.run() } catch { exit(1) }
+    p.arguments = [script] + arguments
+    return p
+}
+
+/// The importer's output, for the short commands (--settings, --set). nil if it failed.
+func importerOutput(_ arguments: [String]) -> String? {
+    let p = importer(arguments), out = Pipe()
+    p.standardOutput = out
+    p.standardError = FileHandle.nullDevice
+    do { try p.run() } catch { return nil }
+    let data = out.fileHandleForReading.readDataToEndOfFile()
     p.waitUntilExit()
-    exit(p.terminationStatus)
+    return p.terminationStatus == 0 ? String(data: data, encoding: .utf8) : nil
+}
+
+var cullURL: URL? { NSWorkspace.shared.urlForApplication(withBundleIdentifier: cullID) }
+
+// MARK: Notifications
+
+/// The buttons a notification can have, as categories (macOS knows a notification's buttons by its category).
+func registerCategories() {
+    let review = UNNotificationAction(identifier: "review", title: "Review Photos", options: [])
+    let eject = UNNotificationAction(identifier: "eject", title: "Eject Card", options: [])
+    center.setNotificationCategories([
+        UNNotificationCategory(identifier: "review", actions: [review], intentIdentifiers: [], options: []),
+        UNNotificationCategory(identifier: "eject", actions: [eject], intentIdentifiers: [], options: []),
+        UNNotificationCategory(identifier: "review-eject", actions: [review, eject], intentIdentifiers: [], options: []),
+    ])
 }
 
 func notify() -> Never {
     guard args.count >= 7 else { exit(64) }
     let (id, group, kind, title, body) = (args[2], args[3], args[4], args[5], args[6])
+    var info: [String: String] = [:]
+    for a in args.dropFirst(7) {
+        let parts = a.split(separator: "=", maxSplits: 1).map(String.init)
+        if parts.count == 2, ["review", "eject"].contains(parts[0]) { info[parts[0]] = parts[1] }
+    }
+    if cullURL == nil { info["review"] = nil }      // no Fuji Cull here: no button that can't work
     let done = DispatchSemaphore(value: 0)
     var status: Int32 = 0
     center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
@@ -40,6 +80,9 @@ func notify() -> Never {
         content.threadIdentifier = group
         content.interruptionLevel = kind == "progress" ? .passive : .active   // passive: updates quietly
         if kind == "safe" || kind == "problem" { content.sound = .default }
+        content.userInfo = info
+        content.categoryIdentifier = ["review", "eject"].filter { info[$0] != nil }.joined(separator: "-")
+        if !info.isEmpty { registerCategories() }
         center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil)) { error in
             if error != nil { status = 1 }
             done.signal()
@@ -66,10 +109,29 @@ func notificationStatus() -> Never {     // "Fuji Import notification-status": f
 func presentInFront() {
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
+    // A snapshot is drawn light: drawn by itself, the window's material comes out white, and dark mode's text with it.
+    if ProcessInfo.processInfo.environment["FUJI_IMPORT_SNAPSHOT"] != nil { app.appearance = NSAppearance(named: .aqua) }
     app.finishLaunching()
     // Not activate(): it is only in the macOS 14 SDK, and install.sh compiles this on Macs from macOS 12. A failed
     // build there would leave the new fuji_import.py with the old app (see the FUJI_IMPORT_HELPER guard in it).
     app.activate(ignoringOtherApps: true)
+}
+
+/// FUJI_IMPORT_SNAPSHOT=/tmp/alert.png (development only): the alert draws itself into that file and closes.
+func snapshotWhenShown(_ a: NSAlert) {
+    guard let path = ProcessInfo.processInfo.environment["FUJI_IMPORT_SNAPSHOT"] else { return }
+    let t = Timer(timeInterval: 1, repeats: false) { _ in
+        let w = a.window
+        FileHandle.standardError.write("alert window \(w.frame) visible \(w.isVisible)\n".data(using: .utf8)!)
+        if let v = w.contentView?.superview ?? w.contentView,
+           let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
+            v.cacheDisplay(in: v.bounds, to: rep)
+            do { try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path)) }
+            catch { FileHandle.standardError.write("could not write \(path): \(error)\n".data(using: .utf8)!) }
+        }
+        exit(0)
+    }
+    RunLoop.main.add(t, forMode: .modalPanel)
 }
 
 func alert() -> Never {
@@ -80,21 +142,7 @@ func alert() -> Never {
     a.messageText = args[2]
     a.informativeText = args[3]
     a.addButton(withTitle: "OK")
-    // FUJI_IMPORT_SNAPSHOT=/tmp/alert.png (development only): the alert draws itself into that file and closes.
-    if let path = ProcessInfo.processInfo.environment["FUJI_IMPORT_SNAPSHOT"] {
-        let t = Timer(timeInterval: 1, repeats: false) { _ in
-            let w = a.window
-            FileHandle.standardError.write("alert window \(w.frame) visible \(w.isVisible)\n".data(using: .utf8)!)
-            if let v = w.contentView?.superview ?? w.contentView,
-               let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
-                v.cacheDisplay(in: v.bounds, to: rep)
-                do { try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path)) }
-                catch { FileHandle.standardError.write("could not write \(path): \(error)\n".data(using: .utf8)!) }
-            }
-            exit(0)
-        }
-        RunLoop.main.add(t, forMode: .modalPanel)
-    }
+    snapshotWhenShown(a)
     a.runModal()
     exit(0)
 }
@@ -117,6 +165,165 @@ func chooseFolder() -> Never {
     exit(0)
 }
 
+// MARK: Settings
+
+/// Two choices, kept in the importer's config.json (fuji_import.py --settings / --set). Ejecting never makes a card
+/// safe to format: only the "safe to format" notification says that.
+func showSettings(looking: Bool) {
+    let a = NSAlert()
+    a.messageText = "Fuji Import"
+    a.informativeText = looking
+        ? "Looking for cards now: notifications show how it goes. To come back to these settings, open Fuji Import again."
+        : "To come back to these settings, open Fuji Import."
+    a.addButton(withTitle: "Done")
+    let ejects = [("copied", "As soon as it is copied to this Mac"), ("safe", "Only once it is safe to format"),
+                  ("never", "Never: an Eject Card button instead")]
+    let afters = [("button", "Offer a Review Photos button"), ("open", "Open Fuji Cull on them"),
+                  ("none", "Nothing")]
+    guard let text = importerOutput(["--settings"]),
+          let current = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: String] else {
+        snapshotWhenShown(a)
+        a.runModal()                    // an importer without settings: the message alone
+        return
+    }
+    func popup(_ items: [(String, String)], _ value: String?) -> NSPopUpButton {
+        let p = NSPopUpButton(frame: .zero, pullsDown: false)
+        p.addItems(withTitles: items.map { $0.1 })
+        p.selectItem(at: items.firstIndex { $0.0 == value } ?? 0)
+        return p
+    }
+    func label(_ s: String, small: Bool = false) -> NSTextField {
+        let l = NSTextField(wrappingLabelWithString: s)
+        if small { l.font = .systemFont(ofSize: NSFont.smallSystemFontSize); l.textColor = .secondaryLabelColor }
+        l.preferredMaxLayoutWidth = 330
+        return l
+    }
+    let eject = popup(ejects, current["eject"]), after = popup(afters, current["after_import"])
+    let hasCull = cullURL != nil
+    after.isEnabled = hasCull
+    let grid = NSGridView(views: [
+        [label("Eject the card:"), eject],
+        [NSGridCell.emptyContentView, label("Ejected or not, don't format a card before Fuji Import says it is safe "
+                                            + "to format.", small: true)],
+        [label("When photos are copied:"), after],
+        [NSGridCell.emptyContentView, label(hasCull ? "Fuji Cull opens on the folder they were copied to, to sort "
+                                            + "them while they upload." : "Fuji Cull is not installed.", small: true)],
+    ])
+    grid.column(at: 0).xPlacement = .trailing
+    grid.rowAlignment = .firstBaseline
+    grid.columnSpacing = 8
+    grid.rowSpacing = 6
+    grid.row(at: 2).topPadding = 8
+    grid.frame.size = grid.fittingSize
+    a.accessoryView = grid
+    snapshotWhenShown(a)
+    a.runModal()
+    let chosenEject = ejects[eject.indexOfSelectedItem].0, chosenAfter = afters[after.indexOfSelectedItem].0
+    if chosenEject != current["eject"] { _ = importerOutput(["--set", "eject=" + chosenEject]) }
+    if hasCull, chosenAfter != current["after_import"] { _ = importerOutput(["--set", "after_import=" + chosenAfter]) }
+}
+
+func settingsOnly() -> Never {
+    presentInFront()
+    showSettings(looking: false)
+    exit(0)
+}
+
+// MARK: Running
+
+/// A run of the importer, with the app up meanwhile so a click on a notification's button reaches it: macOS gives
+/// the click to the running app, or starts the app for it.
+final class Launch: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
+    var run: Process?
+    var busy = 0            // buttons being carried out, and the settings window
+    var clicked = false     // this launch came from a button
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        if inBundle { center.delegate = self }      // before launching ends, or a click that started the app is lost
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // The LaunchAgent leaves auto-run for the importer: then nobody is there to see a window.
+        if FileManager.default.fileExists(atPath: dataDir.appendingPathComponent("auto-run").path) {
+            start()
+            return
+        }
+        // Opened by hand, or by a click on a notification. A button's click comes in at once: give it a moment.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+            guard !self.clicked else { return }
+            self.start()
+            self.settings()
+        }
+    }
+
+    /// Opened again while this run looks for cards or waits on uploads: the settings, unless it was the LaunchAgent
+    /// (which leaves auto-run; this run already looks for any card it was started for).
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        let mark = dataDir.appendingPathComponent("auto-run")
+        if FileManager.default.fileExists(atPath: mark.path) {
+            if run != nil { try? FileManager.default.removeItem(at: mark) }
+            return false
+        }
+        settings()
+        return false
+    }
+
+    var settingsOpen = false
+    func settings() {
+        guard !settingsOpen else { return }
+        settingsOpen = true
+        busy += 1
+        NSApp.activate(ignoringOtherApps: true)
+        showSettings(looking: run?.isRunning == true)
+        busy -= 1
+        settingsOpen = false
+        finish()
+    }
+
+    func start() {
+        let p = importer(["--manual"])
+        p.terminationHandler = { _ in DispatchQueue.main.async { self.finish() } }
+        do { try p.run(); run = p } catch { exit(1) }
+    }
+
+    func finish() {
+        guard busy == 0, run?.isRunning != true else { return }
+        exit(run?.terminationStatus ?? 0)
+    }
+
+    func userNotificationCenter(_ c: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                withCompletionHandler completionHandler: @escaping () -> Void) {
+        let info = response.notification.request.content.userInfo
+        let action = response.actionIdentifier
+        DispatchQueue.main.async {
+            defer { completionHandler() }
+            if action == "review", let folder = info["review"] as? String, let app = cullURL {
+                self.clicked = true
+                self.busy += 1
+                let config = NSWorkspace.OpenConfiguration()
+                config.activates = true
+                NSWorkspace.shared.open([URL(fileURLWithPath: folder, isDirectory: true)], withApplicationAt: app,
+                                        configuration: config) { _, _ in
+                    DispatchQueue.main.async { self.busy -= 1; self.finish() }
+                }
+            } else if action == "eject", let card = info["eject"] as? String {
+                self.clicked = true
+                self.busy += 1
+                let p = importer(["--eject", card])
+                p.terminationHandler = { _ in DispatchQueue.main.async { self.busy -= 1; self.finish() } }
+                do { try p.run() } catch { self.busy -= 1; self.finish() }
+            }
+            // A click on the notification itself starts the app as if opened by hand (see above).
+        }
+    }
+
+    // Shown even while the app is in front (its settings window open).
+    func userNotificationCenter(_ c: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .list, .sound])
+    }
+}
+
 if args.count > 1 && args[1] == "alert" {
     alert()
 }
@@ -129,4 +336,10 @@ if args.count > 1 && args[1] == "notification-status" {
 if args.count > 1 && args[1] == "notify" {
     notify()
 }
-runImporter()
+if args.count > 1 && args[1] == "settings" {
+    settingsOnly()
+}
+let launch = Launch()
+NSApplication.shared.setActivationPolicy(.accessory)
+NSApplication.shared.delegate = launch
+NSApplication.shared.run()
