@@ -4098,7 +4098,7 @@ struct WelcomeSheet: View {
                 .font(.callout).foregroundStyle(.secondary)
                 .padding(.top, 4)
 
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 24) {
                 ForEach(steps) { step in
                     HStack(alignment: .top, spacing: 14) {
                         Image(systemName: step.symbol)
@@ -4124,20 +4124,21 @@ struct WelcomeSheet: View {
             }
             .padding(.top, 24)
 
-            Button("Show All Keyboard Shortcuts") { dismiss(); model.showKeys = true }
-                .buttonStyle(.link)
-                .font(.callout)
-                .padding(.top, 22)
-
-            // The one way on, alone and centred, with room around it.
-            Button { dismiss() } label: { Text("Get Started").frame(width: 200) }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .keyboardShortcut(.defaultAction)
-                .frame(maxWidth: .infinity)
-                .padding(.top, 22)
+            // One row, as Apple's own sheets end: the secondary link on the leading side, the solid primary button
+            // (Return) on the trailing side.
+            HStack(alignment: .center) {
+                Button("Show All Keyboard Shortcuts") { dismiss(); model.showKeys = true }
+                    .buttonStyle(.link)
+                    .font(.callout)
+                Spacer(minLength: 16)
+                Button { dismiss() } label: { Text("Get Started").frame(minWidth: 120) }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .keyboardShortcut(.defaultAction)
+            }
+            .padding(.top, 36)
         }
-        .padding(.horizontal, 48).padding(.top, 32).padding(.bottom, 28)
+        .padding(.horizontal, 48).padding(.top, 32).padding(.bottom, 32)
         .frame(width: 560, alignment: .leading)
     }
 }
