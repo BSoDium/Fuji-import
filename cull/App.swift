@@ -348,9 +348,12 @@ final class CullModel: ObservableObject {
     @Published var recenter = 0             // bumped to move the 100% view to zoomCenter
     @Published var focusPoint: FocusArea?   // of the photo in the loupe, if the camera recorded it
     @Published var showFocus = true
-    @Published var showInfo = false {
+    /// Open or closed as you left it: the panel comes back at the next launch. Snapshot runs neither read nor write it.
+    private static let remembersInfo = ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT"] == nil
+    @Published var showInfo = remembersInfo && UserDefaults.standard.bool(forKey: "showInfo") {
         didSet {
             guard showInfo != oldValue else { return }
+            if Self.remembersInfo { UserDefaults.standard.set(showInfo, forKey: "showInfo") }
             // Set in the same change as showInfo, so the grid never sees "closed and not sliding" for a frame.
             panelClosingRun &+= 1
             panelClosing = !showInfo
@@ -1883,12 +1886,19 @@ struct HalvesBadges: View {
 
 /// How the chips over photos are drawn. Glass samples and blurs what is under each chip on every frame: over a grid
 /// of hundreds of marked photos that is hundreds of blurs per frame while scrolling, which is what made a heavily
-/// marked folder crawl. So the grid's chips are baked: the same stained glass, drawn over a blurred copy of the
-/// tile's photo made once when the thumbnail loads (ChipBackdrop), so they cost an image each and look the same
-/// still or scrolling. The loupe keeps live glass. `gridChips` = "glass" puts live glass in the grid too.
+/// marked folder crawl. So the grid's chips are real Liquid Glass while it is at rest, and while it scrolls they are
+/// baked: the same stained glass over a blurred copy of the tile's photo made once when the thumbnail loads
+/// (ChipBackdrop), which is an image per chip and costs next to nothing. The loupe keeps live glass.
+/// `gridChips` = "glass" or "baked" fixes one style.
 enum ChipStyle: String {
     case glass, baked
-    static var grid: ChipStyle { UserDefaults.standard.string(forKey: "gridChips") == "glass" ? .glass : .baked }
+    static func grid(scrolling: Bool) -> ChipStyle {
+        switch UserDefaults.standard.string(forKey: "gridChips") {
+        case "baked": return .baked
+        case "glass": return .glass
+        default: return scrolling ? .baked : .glass
+        }
+    }
 }
 
 private struct ChipStyleKey: EnvironmentKey { static let defaultValue = ChipStyle.glass }
@@ -2269,10 +2279,20 @@ enum Motion {
     }
 }
 
-/// The grid's chip style (see ChipStyle). A modifier of its own, so the grid's body stays small enough for the compiler.
+/// The grid's chips are baked while it scrolls and real glass when it stops. A modifier of its own, so the grid's body stays small enough for the compiler.
 struct GridChips: ViewModifier {
+    @State private var scrolling = false
     func body(content: Content) -> some View {
-        content.environment(\.chipStyle, ChipStyle.grid)
+        if #available(macOS 15, *) {
+            content
+                .environment(\.chipStyle, ChipStyle.grid(scrolling: scrolling))
+                .onScrollPhaseChange { _, phase in
+                    let now = phase != .idle
+                    if now != scrolling { scrolling = now }
+                }
+        } else {
+            content.environment(\.chipStyle, ChipStyle.grid(scrolling: true))     // no scroll phase: baked chips
+        }
     }
 }
 
@@ -5205,7 +5225,7 @@ enum SelfSnapshot {
             // FUJI_CULL_BENCH_MARKS=0.4 marks that share of the photos first (FUJI_CULL_HOME or the demo only).
             if let f = Double(env["FUJI_CULL_BENCH_MARKS"] ?? ""), let model = CullModel.current {
                 model.demoMarkRandom(f)
-                report += "marked \(model.count(.removing)) to remove, \(model.count(.picks)) picks; grid chips \(ChipStyle.grid.rawValue)\n"
+                report += "marked \(model.count(.removing)) to remove, \(model.count(.picks)) picks; grid chips \(ChipStyle.grid(scrolling: false).rawValue)\n"
             }
             if let n = Int(env["FUJI_CULL_MARK_BENCH"] ?? ""), let model = CullModel.current {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
