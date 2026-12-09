@@ -4292,7 +4292,8 @@ struct KeyHelp: View {
     var compact = false
     private var keys: [(String, String)] {
         if compact { return [] }
-        return loupe ? [("P", "pick"), ("X", "delete both"), ("Z", "100%"), ("Esc", "grid")]
+        // Z toggles, so its label says what it does next, not what is showing (the status line says that).
+        return loupe ? [("P", "pick"), ("X", "delete both"), ("Z", model.actualSize ? "zoom out" : "zoom in"), ("Esc", "grid")]
                      : [("P", "pick"), ("X", "delete both"), ("E", "to edit"), ("Space", "look closer")]
     }
     var body: some View {
