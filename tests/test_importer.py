@@ -1512,10 +1512,14 @@ class NoPhotos(Importer):
         self.run_app()
         self.assertIn("No photos on your", self.log())
         self.assertIn("[eject]", self.log())
+        kinds, real = [], self.f.notify
+        self.f.notify = lambda h, d="", kind="start", card=None, actions=(): (kinds.append((kind, list(actions))),
+                                                                              real(h, d, kind, card, actions))
         self.press_eject(f"no-photos-disk-NO NAME {0x1000:#x}")
         self.assertEqual(self.ejected(), [str(vol)])
-        self.assertIn("It has been ejected: you can take it out. Nothing was imported from it.", self.log())
+        self.assertIn("is ejected", self.log().splitlines()[-1])
         self.assertNotIn("safe to format", self.log())
+        self.assertEqual(kinds, [("progress", [])])     # updated quietly, without its button: no second banner
 
     def test_eject_leaves_a_card_put_in_again(self):
         self.blank()
@@ -1539,7 +1543,7 @@ class NoPhotos(Importer):
         (cid,) = self.f.read_cards()
         self.press_eject(cid)
         self.assertEqual(self.ejected(), [str(self.vols / "CARD")])
-        self.assertIn("It has been ejected: you can take it out. Nothing was imported from it.", self.log())
+        self.assertIn("card is ejected", self.log())
         self.assertNotIn("safe to format", self.log())
 
     def test_card_with_photos_since_gets_no_eject_notice(self):
@@ -1575,12 +1579,12 @@ class Buttons(CardsComeOut):
         real = self.f.notify
 
         def notify(headline, detail="", kind="start", card=None, actions=()):
-            self.notes.append((headline, list(actions)))
+            self.notes.append((headline, list(actions), kind))
             real(headline, detail, kind, card, actions)
         self.f.notify = notify
 
     def note(self, text):
-        found = [a for h, a in self.notes if text in h]
+        found = [a for h, a, _ in self.notes if text in h]
         self.assertTrue(found, f"no notification with {text!r}: {self.notes}")
         return found[-1]
 
@@ -1631,6 +1635,7 @@ class Buttons(CardsComeOut):
         self.assertEqual(self.ejects, 1)
         self.assertFalse((self.vols / "CARD").exists())
         self.assertIn("don't format it yet", self.notes[-1][0])     # ejected is not safe to format
+        self.assertEqual(self.notes[-1][2], "progress")    # the click is answered by the card leaving: no banner
         self.assertEqual(self.state(), "uploading")
         self.assertNotIn("is safe to format", self.log())
 
@@ -1643,7 +1648,8 @@ class Buttons(CardsComeOut):
         self.assertIn(f"eject={self.card_id()}", self.note("is safe to format"))
         self.run_app("--eject", self.card_id())
         self.assertEqual(self.ejects, 1)
-        self.assertIn("It has been ejected: you can take it out", self.log())
+        self.assertRegex(self.notes[-1][0], r"^✅ Your .* is ejected and safe to format$")
+        self.assertEqual(self.notes[-1][2], "progress")
 
     def test_eject_button_leaves_a_card_that_still_needs_checking(self):
         self.config(eject_when_done=False)
@@ -1669,11 +1675,13 @@ class Buttons(CardsComeOut):
         with unittest.mock.patch.object(self.f.subprocess, "run", run):
             self.run_app("--eject", self.card_id())
             self.assertIn("Spotlight is using it", self.log())
+            self.assertEqual(self.notes[-1][2], "start")   # a refused eject is shown
             refuse[0] = False
             self.run_app("--check")
         self.assertEqual(self.ejects, 1)
         self.assertFalse((self.vols / "CARD").exists())
         self.assertIn("You can take out your", self.notes[-1][0])
+        self.assertEqual(self.notes[-1][2], "start")       # ejected later, by itself: told with a banner
 
 
 class Settings(Importer):
