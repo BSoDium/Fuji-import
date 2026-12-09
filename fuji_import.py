@@ -119,7 +119,7 @@ def notify(headline, detail="", kind="start", card=None, actions=()):
 # Set for the app's alert and choose-folder commands. An older Fuji Import.app (this script updated, the app not, e.g.
 # an install.sh that stopped at the app's build) doesn't know them and runs this script instead: main() then exits 70
 # at once, so the AppleScript fallback shows the alert or the chooser, rather than a second run that could lose the
-# alert or tell "All your files have been backed up" after a problem.
+# alert or tell "Everything is uploaded" after a problem.
 HELPER_ENV = dict(os.environ, FUJI_IMPORT_HELPER="1")
 
 
@@ -335,6 +335,11 @@ def drive_label(path):
     return drive_name(root) if root else "your cloud drive"
 
 
+def drive_of(cfg):
+    """The cloud drive the photos go to, by name, for a message."""
+    return drive_label(cfg["destination"]) if cfg and cfg.get("destination") else "your cloud drive"
+
+
 def backup_dir(cfg):
     d = cfg.get("backup_dir")
     return Path(d).expanduser() if d else None
@@ -462,7 +467,7 @@ def backup_state(cfg):
         flag = HOME_DIR / "backup-failed"
         if not flag.exists():   # warn once, not on every run, until a backup works again
             flag.touch()
-            notify("⚠️ Your settings could not be backed up", "Your photos are not affected. Please check that the "
+            notify("⚠️ Settings not backed up", "Your photos aren't affected. Check that the "
                    f"{b.name} folder is available in {drive_label(b)}.")
     else:
         (HOME_DIR / "backup-failed").unlink(missing_ok=True)
@@ -489,11 +494,11 @@ def check_backup():
         waiting["warned"] = time.time()
         write_atomically(BACKUP_PENDING, json.dumps(waiting) + "\n")
         drive = drive_label(waiting["path"])
-        notify(f"⚠️ Your settings backup has not reached {drive}", f"It has been waiting for {hours(age)}. Your photos "
-               f"are not affected. Please check that {drive} is running and shows no errors.", "problem")
+        notify(f"⚠️ Settings backup hasn't reached {drive}", f"Waiting for {hours(age)}. Your photos aren't affected. "
+               f"Check that {drive} is running and shows no errors.", "problem")
 
 
-def choose_folder(cfg, why="Please choose where your photos should be saved."):
+def choose_folder(cfg, why="Choose a folder for your photos."):
     # The Open panel in Fuji Import's own name when the app is there (exit 1: cancelled); AppleScript's otherwise.
     r = None
     if NOTIFIER.exists():
@@ -546,10 +551,10 @@ def destination(cfg):
     root = cloud_root(path)
     if root and not root.is_dir():
         drive = drive_name(root)
-        notify(f"⚠️ {drive} is unavailable", f"The {root.name} folder could not be found. Please make sure that "
-               f"{drive} is running and signed in. Nothing was imported and your card was not changed.", "problem")
+        notify(f"⚠️ {drive} is unavailable", f"Can't find the {root.name} folder. Make sure {drive} is running and "
+               "signed in. Nothing was imported, and your card wasn't changed.", "problem")
         return None
-    return find_moved(cfg) or choose_folder(cfg, f"The folder \"{path.name}\" could not be found. Please choose where your photos should be saved.")
+    return find_moved(cfg) or choose_folder(cfg, f"Can't find the folder “{path.name}”. Choose a folder for your photos.")
 
 
 # ---------------------------------------------------------------- cards
@@ -851,7 +856,7 @@ def card_name(rec):
 def last_photo(rec):
     """What to compare with the camera's playback before formatting (several cards can have the same size)."""
     if not rec["photos"]:
-        return "The card contains no photos."
+        return "No photos on the card."
     shot = time.strftime("%-d %b %H:%M", time.localtime(rec["last_shot"]))
     return f"Last photo: {rec['last']}, {shot}."
 
@@ -985,8 +990,9 @@ def card_actions(rec, cfg, result=None):
 
 
 def announce_safe(rec, result, earlier=False, cfg=None, clicked=False):
-    """The "safe to format" notification. Whether the card can be taken out is in the headline, which a banner
-    always shows in full: "safe" must never be read as "pull it out now" while it is still mounted.
+    """The "safe to format" notification. A card that is still mounted says "not ejected" in the headline: "safe"
+    must never be read as "pull it out now" while it is still in. Headlines are kept short (a banner shows its title
+    on one line) and give the verdict first.
 
     result None: the card is not inserted. What is on it now can't be checked (photos may have been taken since it
     was imported), so the card is not called safe to format outright: the message says which photos are uploaded,
@@ -1003,32 +1009,31 @@ def announce_safe(rec, result, earlier=False, cfg=None, clicked=False):
     if result is None:
         rec["eject_pending"] = False
         n = len(rec.get("keys", []))
-        last = (f"in the camera, its last photo should still be {rec['last']} "
-                f"({time.strftime('%-d %b %H:%M', time.localtime(rec['last_shot']))})" if rec.get("photos")
+        last = (f"its last photo in the camera should still be {rec['last']}, "
+                f"{time.strftime('%-d %b %H:%M', time.localtime(rec['last_shot']))}" if rec.get("photos")
                 else "it should still be empty in the camera")
-        notify(f"✅ Everything from your {name} is on Nextcloud",
-               f"All {files(n)} imported from it on {when(rec.get('seen', time.time()))} are uploaded. You can format "
-               f"it if you haven't taken photos on it since: {last}. Not sure? Insert it and Fuji Import will check.",
+        notify(f"✅ Your {name} is fully uploaded",
+               f"All {files(n)} imported on {when(rec.get('seen', time.time()))} are on {drive_of(cfg)}. Format it "
+               f"only if you haven't shot on it since: {last}. Not sure? Insert the card to check.",
                "safe", rec, card_actions(rec, cfg, result))
         return
     # earlier: nothing new on the card. Say what is known: it was uploaded, not that it is all still there.
-    backed_up = ("All the files on this card were backed up to Nextcloud earlier. " if earlier
-                 else "All your files have been backed up to Nextcloud. ")
+    backed_up = (f"Every file was already on {drive_of(cfg)}. " if earlier
+                 else f"Every file is on {drive_of(cfg)}. ")
     rec["eject_pending"] = result == LOCKED or isinstance(result, str) and result != KEPT_IN
     if result is True and clicked:
-        notify(f"✅ Your {name} is ejected and safe to format", "", "progress", rec, card_actions(rec, cfg, result))
+        notify(f"✅ {name} ejected, safe to format", "", "progress", rec, card_actions(rec, cfg, result))
     elif result is True:
-        notify(f"✅ Your {name} is safe to format", "It has been ejected: you can take it out. " + backed_up
+        notify(f"✅ Your {name} is safe to format", "Ejected, you can take it out. " + backed_up
                + last_photo(rec), "safe", rec, card_actions(rec, cfg, result))
     elif result == LOCKED:
-        notify(f"✅ Your {name} is safe to format, still mounted", "The Mac is locked, and macOS doesn't release a "
-               "card until you unlock it: Fuji Import ejects it within 5 minutes of the unlock. " + backed_up
-               + last_photo(rec), "safe", rec, card_actions(rec, cfg, result))
+        notify(f"✅ {name} safe to format, not ejected", "Your Mac is locked. The card ejects within 5 minutes "
+               "after you unlock it. " + backed_up + last_photo(rec), "safe", rec,
+               card_actions(rec, cfg, result))
     elif isinstance(result, str) and result != KEPT_IN:
-        why = f"It couldn't be ejected: {result}. " if result else "macOS couldn't eject it. "
-        notify(f"✅ Your {name} is safe to format, still mounted", why + "Eject it in the Finder before you take "
-               "it out; Fuji Import also tries again every 5 minutes. " + backed_up + last_photo(rec),
-               "safe", rec, card_actions(rec, cfg, result))
+        why = f"Not ejected: {result}. " if result else "Not ejected: macOS refused. "
+        notify(f"✅ {name} safe to format, not ejected", why + "Eject it in the Finder before you take "
+               "it out. " + backed_up + last_photo(rec), "safe", rec, card_actions(rec, cfg, result))
     else:
         notify(f"✅ Your {name} is safe to format", backed_up + last_photo(rec), "safe", rec,
                card_actions(rec, cfg, result))
@@ -1049,40 +1054,38 @@ def eject_when_copied(cfg):
 
 
 def announce_copied(rec, result, cfg=None, clicked=False):
-    """Copied to this Mac, not yet uploaded: the card can be taken out, but must not be formatted. Both halves are
-    in the headline, which a banner always shows in full. The card is never called safe to format here.
+    """Copied to this Mac, not yet uploaded: the card can be taken out, but must not be formatted. The headline
+    starts with "Don't format", the part a banner can't cut off; whether it is ejected comes first in the body.
+    The card is never called safe to format here.
     clicked: as in announce_safe, an eject from the Eject Card button updates the notification quietly to a short
     "ejected", which still says not to format it."""
     name, n = card_name(rec), rec["count"]
-    left = (f"{files(n)} {'is' if n == 1 else 'are'} still uploading to Nextcloud: you'll get a \"safe to format\" "
-            "notification once everything is there.")
+    left = f"{files(n)} still uploading to {drive_of(cfg)}."
     if result == CHANGED:
         rec["eject_pending"] = False
         log(f"{name}: put back with other contents than when it was scanned; it will be imported again")
         return
     rec["eject_pending"] = result == LOCKED or isinstance(result, str) and result != KEPT_IN
     if result is True and clicked:
-        notify(f"☁️ Your {name} is ejected: don't format it yet", left, "progress", rec,
+        notify(f"☁️ Don't format your {name} yet", "Ejected. " + left, "progress", rec,
                card_actions(rec, cfg, result))
     elif result is True:
-        notify(f"☁️ You can take out your {name}, but don't format it yet", "It has been ejected. Every file is "
-               "copied to this Mac and checked. " + left, "start", rec, card_actions(rec, cfg, result))
+        notify(f"☁️ Don't format your {name} yet", "Ejected, you can take it out. Every file is copied to this "
+               "Mac and checked. " + left, "start", rec, card_actions(rec, cfg, result))
     elif result is None:
-        notify(f"☁️ Your {name} is copied, but don't format it yet", "Every file is copied to this Mac and "
+        notify(f"☁️ Don't format your {name} yet", "Every file is copied to this Mac and "
                "checked. " + left, "start", rec, card_actions(rec, cfg, result))
     elif result == KEPT_IN:
-        notify(f"☁️ Your {name} is copied, but don't format it yet", "Every file is copied to this Mac and "
-               "checked: you can eject it (Eject Card, or in the Finder) and take it out. " + left, "start", rec,
+        notify(f"☁️ Don't format your {name} yet", "Every file is copied to this Mac and "
+               "checked, so you can eject the card and take it out. " + left, "start", rec,
                card_actions(rec, cfg, result))
     elif result == LOCKED:
-        notify(f"☁️ Your {name} is copied, still mounted: don't format it", "The Mac is locked, and macOS doesn't "
-               "release a card until you unlock it: Fuji Import ejects it within 5 minutes of the unlock. " + left,
-               "start", rec, card_actions(rec, cfg, result))
+        notify(f"☁️ Don't format your {name} yet", "Not ejected: your Mac is locked. The card ejects within "
+               "5 minutes after you unlock it. " + left, "start", rec, card_actions(rec, cfg, result))
     else:
-        why = f"It couldn't be ejected: {result}. " if result else "macOS couldn't eject it. "
-        notify(f"☁️ Your {name} is copied, still mounted: don't format it", why + "Eject it in the Finder before "
-               "you take it out; Fuji Import also tries again every 5 minutes. " + left, "start", rec,
-               card_actions(rec, cfg, result))
+        why = f"Not ejected: {result}. " if result else "Not ejected: macOS refused. "
+        notify(f"☁️ Don't format your {name} yet", why + "Eject it in the Finder before "
+               "you take it out. " + left, "start", rec, card_actions(rec, cfg, result))
 
 
 def keep_eject_pending(rec):
@@ -1104,8 +1107,8 @@ def retry_eject(rec, cfg):
         rec["eject_pending"] = False
     elif result is True and rec["state"] == "safe":
         rec["eject_pending"] = False
-        notify(f"✅ Your {card_name(rec)} is safe to format", "It has been ejected: you can take it out. "
-               + last_photo(rec), "safe", rec, card_actions(rec, cfg, True))
+        notify(f"✅ Your {card_name(rec)} is safe to format", "Ejected, you can take it out. "
+               f"Every file is on {drive_of(cfg)}. " + last_photo(rec), "safe", rec, card_actions(rec, cfg, True))
     elif result is True:
         announce_copied(rec, True, cfg)
 
@@ -1118,28 +1121,28 @@ def kept_in(rec, cfg):
 
 def announce(rec, cfg=None, earlier=False):
     """Tell the user where a card stands; eject it once it is safe to format, if enabled."""
-    state, n, name = rec["state"], rec["count"], card_name(rec)
+    state, n, name, drive = rec["state"], rec["count"], card_name(rec), drive_of(cfg)
     if state == "safe":
         announce_safe(rec, eject(rec, cfg) if cfg and cfg.get("eject_when_done") else kept_in(rec, cfg), earlier, cfg)
     elif state == "uploading" and cfg and can_come_out(rec, cfg):
         announce_copied(rec, eject(rec, cfg) if eject_when_copied(cfg) else kept_in(rec, cfg), cfg)
     elif state == "uploading":
-        notify(f"☁️ Uploading from your {name}", f"{files(n)} remaining. Please do not format the card yet.",
+        notify(f"☁️ Don't format your {name} yet", f"Uploading to {drive}: {files(n)} left.",
                "start", rec, card_actions(rec, cfg))
     elif state == "check":
-        notify(f"⚠️ Please check before formatting your {name}", f"{files(n)} moved, deleted or changed before the "
-               "upload could be confirmed. Please make sure your files are on Nextcloud.", "problem", rec)
+        notify(f"⚠️ Check before formatting your {name}", f"{files(n)} {'was' if n == 1 else 'were'} moved, deleted "
+               f"or changed before the upload was confirmed. Make sure your photos are on {drive}.", "problem", rec)
     elif state == "unconfirmed":
-        notify(f"⚠️ Please check before formatting your {name}", f"The upload of {files(n)} could not be confirmed "
-               "(imported on another Mac, or interrupted, and not found in your folder). Please make sure your files "
-               "are on Nextcloud.", "problem", rec)
+        notify(f"⚠️ Check before formatting your {name}", f"Couldn't confirm the upload of {files(n)}. They were "
+               "imported on another Mac, or the import stopped, and they aren't in your folder. Make sure your "
+               f"photos are on {drive}.", "problem", rec)
     elif state == "unimported":
         skipped = rec["skipped"]
-        notify(f"⚠️ Please check before formatting your {name}", f"{files(n)} on it {'is' if n == 1 else 'are'} not "
-               f"imported by Fuji Import ({', '.join(skipped[:2])}{'…' if n > 2 else ''}). Please copy "
-               f"{'it' if n == 1 else 'them'} yourself before formatting.", "problem", rec)
+        notify(f"⚠️ Check before formatting your {name}", f"Fuji Import doesn't copy {files(n)} on it "
+               f"({', '.join(skipped[:2])}{'…' if n > 2 else ''}). Copy {'it' if n == 1 else 'them'} yourself "
+               "first.", "problem", rec)
     elif state == "incomplete":
-        notify(f"⚠️ Please do not format your {name}", f"{files(n)} not yet imported. Please reconnect the card.",
+        notify(f"⚠️ Don't format your {name}", f"{files(n)} not imported yet. Insert the card again.",
                "problem", rec)
 
 
@@ -1212,18 +1215,16 @@ def tell_no_photos(vol, cfg, rec=None, result=KEPT_IN):
         log(f"{vol}: has photos now; not ejected, it will be imported")
         return
     if result == LOCKED:
-        notify(headline, "The Mac is locked, and macOS doesn't release a card until you unlock it. Unlock it, then "
-               "click Eject Card again.", "start", rec, button)
+        notify(headline, "Your Mac is locked. Unlock it, then click Eject Card again.", "start", rec, button)
         return
     if result != KEPT_IN:
-        why = f"It couldn't be ejected: {result}. " if result else "macOS couldn't eject it. "
+        why = f"Couldn't eject: {result}. " if result else "macOS couldn't eject it. "
         notify(headline, why + "Eject it in the Finder, or click Eject Card again.", "start", rec, button)
         return
     others = skipped_files(vol, cfg)
-    detail = (f"Nothing to import from {vol.name}. If you took photos, check in the camera which card it saved "
-              "them to.")
+    detail = f"Nothing to import from {vol.name}. If you took photos, check which card the camera saved them to."
     if others:
-        detail += (f" It holds {files(len(others))} that Fuji Import doesn't import ({', '.join(others[:2])}"
+        detail += (f" It has {files(len(others))} Fuji Import doesn't copy ({', '.join(others[:2])}"
                    f"{'…' if len(others) > 2 else ''}).")
     notify(headline, detail, "start", rec, button)
 
@@ -1334,11 +1335,11 @@ def import_card(card, rec, folder, cfg):
     need = sum(t[2] for t in todo)
     for where in (HOME_DIR, folder):
         if shutil.disk_usage(where).free < need + 2 * 10**9:
-            notify(f"⚠️ Please do not format your {name}", f"There is not enough free space on this Mac "
-                   f"({need / 1e9:.1f} GB required). Nothing was imported.", "problem", rec)
+            notify(f"⚠️ Don't format your {name}", f"Not enough space on this Mac ({need / 1e9:.1f} GB needed). "
+                   "Nothing was imported.", "problem", rec)
             return [], False
-    notify(f"📥 Importing from your {name}", f"{files(len(todo))}, {need / 1e9:.1f} GB. Please keep the card "
-           "connected.", "start", rec)
+    notify(f"📥 Importing from your {name}", f"{files(len(todo))}, {need / 1e9:.1f} GB. Keep the card in until "
+           "it's done.", "start", rec)
     placed, keys, copied, failed, done = [], {}, 0, [], 0
     batch = new_batch(rec, folder)
     for src, key, _ in todo:
@@ -1358,8 +1359,8 @@ def import_card(card, rec, folder, cfg):
         except CardGone:
             tmp.unlink(missing_ok=True)
             left = len(todo) - done
-            notify(f"⚠️ Please do not format your {name}", f"The card was removed during import, with {left} of "
-                   f"{files(len(todo))} not yet copied. Please reconnect it to finish.", "problem", rec)
+            notify(f"⚠️ Don't format your {name}", f"It was taken out with {left} of {files(len(todo))} not copied "
+                   "yet. Insert it again to finish.", "problem", rec)
             return (placed, keys), False
         except OSError as e:
             failed.append(src.name)
@@ -1369,14 +1370,13 @@ def import_card(card, rec, folder, cfg):
     backup_state(cfg)
     log(f"{name}: {copied} copied, {len(placed) - copied} already there → {folder}")
     if failed:
-        notify(f"⚠️ Please do not format your {name}", f"{files(len(failed))} could not be copied "
-               f"({', '.join(failed[:3])}{'…' if len(failed) > 3 else ''}). Please reconnect the card to try again.",
+        notify(f"⚠️ Don't format your {name}", f"{files(len(failed))} couldn't be copied "
+               f"({', '.join(failed[:3])}{'…' if len(failed) > 3 else ''}). Insert the card again to retry.",
                "problem", rec)
     else:
         review = [f"review={folder}"] if copied and after_import(cfg) == "button" else []
-        notify(f"☁️ Uploading from your {name}", f"{files(len(placed))} copied to {folder.name}. Please do not "
-               "format the card yet.",
-               "progress", rec, review)
+        notify(f"☁️ Don't format your {name} yet", f"{files(len(placed))} copied to {folder.name}, now "
+               f"uploading to {drive_of(cfg)}.", "progress", rec, review)
     rec["copied"] = copied
     return (placed, keys), not failed
 
@@ -1565,13 +1565,14 @@ def check_uploads(cfg):
         age = time.time() - b["started"]
         if lasting and time.time() - b["warned"] > 3600:
             b["warned"] = time.time()
-            notify(f"⚠️ Please do not format your {name}", f"Nextcloud could not upload {files(len(lasting))} "
+            notify(f"⚠️ Don't format your {name}", f"{drive_of(cfg)} couldn't upload {files(len(lasting))} "
                    f"({status[lasting[0]][6:]}).", "problem", rec)
         elif age > 3600 and time.time() - b["warned"] > 6 * 3600:
             b["warned"] = time.time()
-            hint = "" if nextcloud_running() else " Please open Nextcloud."
-            notify(f"⚠️ Please do not format your {name} yet", f"{files(len(b['files']))} still waiting to upload "
-                   f"after {hours(age)}.{hint}", "problem", rec)
+            drive = drive_of(cfg)
+            hint = " Open Nextcloud." if drive == "Nextcloud" and not nextcloud_running() else ""
+            notify(f"⚠️ Don't format your {name} yet", f"{files(len(b['files']))} still waiting to upload to "
+                   f"{drive} after {hours(age)}.{hint}", "problem", rec)
         keep.append(b)
     confirm(confirmed)              # confirmed before the waiting record goes: a crash leaves it waiting, not lost
     if checks != load_checks():
@@ -1698,9 +1699,16 @@ def main():
     tell_copied(cfg, copied)
     if manual and not done:     # button clicked with no card in: say whether uploads are done
         if waiting:
-            notify("☁️ Upload in progress", f"{files(waiting)} remaining. Please do not format your cards yet.")
+            notify("☁️ Uploading", f"{files(waiting)} left. Don't format your cards yet.")
         else:
-            notify("✅ All your files have been backed up")
+            # No ✅ while a card still needs checking: "uploaded" must not read as "every card is fine".
+            open_ = [r for r in read_cards().values() if r.get("state") in ("check", "unconfirmed", "unimported",
+                                                                            "incomplete")]
+            if open_:
+                notify("Nothing left to upload", f"Check before formatting: {', '.join(card_name(r) for r in open_[:2])}"
+                       f"{'…' if len(open_) > 2 else ''}.")
+            else:
+                notify("✅ Everything is uploaded", f"Nothing left to upload to {drive_of(cfg)}.")
     deadline = time.time() + UPLOAD_WAIT
     while waiting and imported and time.time() < deadline:
         time.sleep(15)
@@ -1754,7 +1762,7 @@ def import_cards(cfg, done, copied, manual):
         refresh_cards(cfg, quiet=True)
         folder = destination(cfg)
         if not folder:
-            notify("⚠️ Import cancelled", "No folder was chosen. Your card was not changed.", "problem")
+            notify("⚠️ Import cancelled", "No folder chosen. Your card wasn't changed.", "problem")
             return None
         for card in new:
             done.add(card)
@@ -1797,5 +1805,5 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as e:
-        notify("⚠️ The import could not be completed", f"Please do not format your card. Details: {e}", "problem")
+        notify("⚠️ Import failed", f"Don't format your card. Error: {e}", "problem")
         raise

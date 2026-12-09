@@ -17,7 +17,7 @@ The camera's format menu only says Slot 1 or Slot 2, and cards of the same size 
 
 "Safe to format" means every file reached Nextcloud, not that it is all still there: if you delete or move photos afterwards, the card is not re-checked against your folder. Photos you delete or edit in Nextcloud are never imported again from the card.
 
-If a photo is deleted, moved out of the folder or saved over **before** its upload was confirmed, the card is not called safe. You get *"Please check before formatting your 32 GB card"* instead: the original from the card may not be on Nextcloud. Nextcloud sometimes swaps a file for its own identical copy just after uploading it, so a file that is gone or changed is first looked at again for 10 minutes, still waiting (never "safe"): if a file with the copy's checksum is back and uploaded, it is confirmed with no warning.
+If a photo is deleted, moved out of the folder or saved over **before** its upload was confirmed, the card is not called safe. You get *"Check before formatting your 32 GB card"* instead: the original from the card may not be on Nextcloud. Nextcloud sometimes swaps a file for its own identical copy just after uploading it, so a file that is gone or changed is first looked at again for 10 minutes, still waiting (never "safe"): if a file with the copy's checksum is back and uploaded, it is confirmed with no warning.
 
 **Before formatting a slot,** play back its last photo. It must match the last "safe to format" message.
 
@@ -33,8 +33,8 @@ On the X-T4: playback shows the slot icon and the frame number (`101-1122`) at t
 | Crash, power loss, killed process | Partial copies are discarded on next run; finished files are on disk and recorded as waiting for upload before they count as imported. Reinsert to finish. |
 | Network down, Nextcloud closed or server down | Files wait on the Mac. If Nextcloud isn't running, it is started. Upload errors raise an alert only if they last over 10 minutes (short outages clear by themselves); after an hour without upload, a reminder. |
 | Cloud drive folder unavailable (Nextcloud signed out, …) | Nothing is imported; alert. Waiting uploads keep waiting: they are not taken for deleted photos. |
-| Photo deleted, moved out or saved over before its upload was confirmed | Looked at again for 10 minutes (the cloud drive may just be swapping it for its own copy), then a "Please check before formatting" alert. The card is never reported safe to format. An edit is recognised by its checksum (a file Nextcloud already removed from the Mac is downloaded for it). A file that can't be read to check keeps waiting. |
-| Videos or other media on the card that the app doesn't import | "Please check before formatting" alert naming them. The card is never reported safe to format. |
+| Photo deleted, moved out or saved over before its upload was confirmed | Looked at again for 10 minutes (the cloud drive may just be swapping it for its own copy), then a "Check before formatting" alert. The card is never reported safe to format. An edit is recognised by its checksum (a file Nextcloud already removed from the Mac is downloaded for it). A file that can't be read to check keeps waiting. |
+| Videos or other media on the card that the app doesn't import | "Check before formatting" alert naming them. The card is never reported safe to format. |
 | Photo folder renamed or moved in Nextcloud while uploads wait | Followed: uploads are confirmed in the new place. |
 | Photo deleted, moved or edited after "safe to format" | Nothing: it is not imported again, and an edit saved over it is kept. |
 | Clock or time zone changed (file times on the card shift) | Each photo is recognised by its checksum, so nothing is imported twice and deleted photos stay deleted. |
@@ -42,7 +42,7 @@ On the X-T4: playback shows the slot icon and the frame number (`101-1122`) at t
 | Disk full | Nothing is imported; alert. |
 | Restart, logout, sleep | Picks up at login: a card left in is imported, waiting uploads are checked again, and Nextcloud is started if needed. |
 | Mac lost | History and settings are in Nextcloud. Anything not yet "safe to format" is still on the card. |
-| New Mac, reinstall or second Mac | The history restored from Nextcloud stops re-imports, but only uploads confirmed by a Mac count as proof. A card with other photos is checked against your folder by checksum: found and uploaded is safe, otherwise "Please check before formatting". |
+| New Mac, reinstall or second Mac | The history restored from Nextcloud stops re-imports, but only uploads confirmed by a Mac count as proof. A card with other photos is checked against your folder by checksum: found and uploaded is safe, otherwise "Check before formatting". |
 
 ## Other cameras
 
@@ -52,7 +52,7 @@ File types imported by default: JPEG, HEIF/HEIC, TIFF, MOV, MP4, and the RAW for
 
 **Not tested with a real camera of another make,** only with virtual cards laid out like theirs. Known limits:
 
-- Only files in `DCIM` are imported. Cameras that save video elsewhere (Sony's `PRIVATE/M4ROOT`, AVCHD) won't have their videos imported. Such a card is never called safe to format: you get *"Please check before formatting"*, naming the files to copy yourself. The same goes for any file in `DCIM` whose type is not in your settings or not known (for example Nikon's N-RAW `.NEV`). Only camera housekeeping files (thumbnails, catalogues, print orders) are left out without a word.
+- Only files in `DCIM` are imported. Cameras that save video elsewhere (Sony's `PRIVATE/M4ROOT`, AVCHD) won't have their videos imported. Such a card is never called safe to format: you get *"Check before formatting"*, naming the files to copy yourself. The same goes for any file in `DCIM` whose type is not in your settings or not known (for example Nikon's N-RAW `.NEV`). Only camera housekeeping files (thumbnails, catalogues, print orders) are left out without a word.
 - Cards of other makes count only when macOS reports them as removable media. Some CFexpress readers report fixed media: such cards are ignored.
 - "Last photo" in the safe-to-format message uses the folder and file numbers (`100-0042` for `100CANON/IMG_0042.CR3`), which matches most cameras' playback, but not all.
 

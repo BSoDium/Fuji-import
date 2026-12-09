@@ -728,7 +728,7 @@ test("focus area from ImageIO's {ExifAux} AFInfo, as read from a real X-T4 RAF")
 
 test("sync summary: text and worst state") {
     check(SyncSummary([]).text == "No photos", "empty")
-    check(SyncSummary([.local, .local]).text == "Not in Nextcloud", "local")
+    check(SyncSummary([.local, .local]).text == "Not in a cloud drive", "local")
     check(SyncSummary([.uploaded, .uploaded]).text == "Nextcloud: all uploaded", "all up")
     check(SyncSummary([.uploaded, .uploading, .waiting]).text == "Nextcloud: uploading 2 of 3", "pending")
     let e = SyncSummary([.uploaded, .uploading, .error("quota")])

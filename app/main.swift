@@ -209,8 +209,8 @@ final class SettingsCloser: NSObject, NSWindowDelegate {
 /// safe to format: only the "safe to format" notification says that.
 func showSettings(looking: Bool) {
     let ejects = [("copied", "When copied to this Mac"), ("safe", "When safe to format"),
-                  ("never", "Never (offer a button)")]
-    let afters = [("button", "Show a Review Photos button"), ("open", "Open Fuji Cull automatically"),
+                  ("never", "Never")]
+    let afters = [("button", "Show Review Photos button"), ("open", "Open Fuji Cull"),
                   ("none", "Do nothing")]
     let current = importerOutput(["--settings"])
         .flatMap { (try? JSONSerialization.jsonObject(with: Data($0.utf8))) as? [String: String] }
@@ -263,7 +263,7 @@ func showSettings(looking: Bool) {
     let icon = NSImageView(image: NSApp.applicationIconImage)
     icon.widthAnchor.constraint(equalToConstant: 64).isActive = true
     icon.heightAnchor.constraint(equalToConstant: 64).isActive = true
-    let intro = (looking ? "Checking your cards in the background. " : "") + "Open Fuji Import anytime to change these."
+    let intro = (looking ? "Looking for cards in the background. " : "") + "Open Fuji Import again to change these."
     let heading = NSStackView(views: [text("Fuji Import", size: 22, weight: .bold), text(intro)])
     heading.orientation = .vertical
     heading.alignment = .leading
@@ -283,9 +283,9 @@ func showSettings(looking: Bool) {
     let eject = popup(ejects, current?["eject"]), after = popup(afters, current?["after_import"])
     after.isEnabled = hasCull
     if current != nil {             // an importer without settings: the heading alone
-        views += [row("Eject card", eject, note: "Ejecting doesn't mean a card is safe to format."),
-                  row("After copying", after, note: hasCull ? "Fuji Cull opens on the new photos while they upload."
-                                                            : "Fuji Cull isn't installed.")]
+        views += [row("Eject cards", eject, note: "Ejected doesn't mean safe to format. Wait for the notification."),
+                  row("After import", after, note: hasCull ? "Sort new photos in Fuji Cull while they upload."
+                                                           : "Fuji Cull isn't installed.")]
     }
     views.append(footer)
     let content = NSStackView(views: views)

@@ -49,14 +49,24 @@ jobs:
             '<key>CFBundleIdentifier</key><string>local.fuji-import.ci</string>' '<key>CFBundleName</key><string>Fuji Import</string>' \
             '<key>CFBundleExecutable</key><string>Fuji Import</string>' '<key>CFBundleIconFile</key><string>AppIcon</string>' \
             '<key>CFBundlePackageType</key><string>APPL</string>' '<key>LSUIElement</key><true/>' '</dict></plist>' > "$app/Contents/Info.plist"
-          for look in light; do   # the binary inside its bundle, so the alert finds the bundle's icon
-            FUJI_IMPORT_SNAPSHOT="$RUNNER_TEMP/shots/after/import-alert-$look.png" "$app/Contents/MacOS/Fuji Import" alert \
-              "Please do not format your SD card" "The card was removed during import, with 12 of 240 files left to copy. Please reconnect the card." &
-            pid=$!   # macOS has no timeout(1): stop it after 30 s if the alert never draws itself
+          # The settings window reads its two choices from the importer: a stand-in that answers --settings.
+          echo 'import json, sys; "--settings" in sys.argv and print(json.dumps({"eject": "copied", "after_import": "button"}))' > "$RUNNER_TEMP/stub.py"
+          snap() {   # snap OUT.png ARGS…: one window, drawn by itself; macOS has no timeout(1), so stop it after 30 s
+            out=$1; shift
+            FUJI_IMPORT_SCRIPT="$RUNNER_TEMP/stub.py" FUJI_IMPORT_SNAPSHOT="$out" "$@" &
+            pid=$!
             for _ in $(seq 1 30); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
             kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
-          done
-          ls "$RUNNER_TEMP/shots/after" | grep import || echo "no alert picture"
+          }
+          bin="$app/Contents/MacOS/Fuji Import"   # inside its bundle, so windows find the bundle's icon
+          snap "$RUNNER_TEMP/shots/after/import-alert-light.png" "$bin" alert \
+            "Don't format your 32 GB card" "It was taken out with 12 of 240 files not copied yet. Insert it again to finish."
+          snap "$RUNNER_TEMP/shots/after/import-settings-light.png" "$bin" settings
+          if [ -d "$RUNNER_TEMP/before/app" ]; then   # the base branch's window, for comparison
+            swiftc -O "$RUNNER_TEMP/before/app/main.swift" -o "$bin" && \
+              snap "$RUNNER_TEMP/shots/before/import-settings-light.png" "$bin" settings
+          fi
+          ls "$RUNNER_TEMP/shots/after" "$RUNNER_TEMP/shots/before" 2>/dev/null | grep import || echo "no Fuji Import picture"
       - name: Pictures in the log too (JPEG, base64 in chunks), for reviewers who can't download artifacts
         run: |
           cd "$RUNNER_TEMP/shots"
