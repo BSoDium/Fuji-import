@@ -358,7 +358,9 @@ func showSettings(looking: Bool) {
     // settings windows of the Mac's own apps.
     let probe = NSRect(x: 0, y: 0, width: 100, height: 100)
     let titleBar = NSWindow.frameRect(forContentRect: probe, styleMask: [.titled]).height - probe.height
-    content.edgeInsets = NSEdgeInsets(top: titleBar, left: 24, bottom: 20, right: 24)
+    // Room above the icon and at its left, so it isn't crowded by the traffic lights (which sit 20 pt from the edge);
+    // the same at the right and bottom so the window is even all round.
+    content.edgeInsets = NSEdgeInsets(top: titleBar + 16, left: 32, bottom: 28, right: 32)
     window.contentView = content
     window.setContentSize(content.fittingSize)
     window.center()
