@@ -48,4 +48,23 @@ for look in light dark; do
         shot settings "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_SETTINGS=1
     fi
 done
+
+# On a CI runner only: the grid as macOS puts it on screen (screencapture), once with the grid's baked chips and once
+# with live Liquid Glass, which a window that draws itself can't show. For comparing the two; skipped where the
+# runner can't capture its screen.
+if [ "$HOOKS" = new ] && [ "${CI:-}" = true ]; then
+    for chips in baked glass; do
+        if [ "$chips" = glass ]; then defaults write local.fuji-cull gridChips glass; else defaults delete local.fuji-cull gridChips 2>/dev/null; fi
+        for look in light dark; do
+            rm -rf "$WORK/home"; cp -Rp "$WORK/base" "$WORK/home"
+            style=(); [ "$look" = dark ] && style=(-AppleInterfaceStyle Dark)
+            env FUJI_CULL_HOME="$WORK/home" FUJI_CULL_DEMO=1 "$BIN" "${style[@]}" >"$WORK/live.log" 2>&1 &
+            pid=$!
+            sleep 20
+            screencapture -x "$OUT/live-$chips-$look.png" || echo "(no screen capture here)"
+            kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+        done
+    done
+    defaults delete local.fuji-cull gridChips 2>/dev/null
+fi
 ls "$OUT"

@@ -62,6 +62,7 @@ jobs:
           snap "$RUNNER_TEMP/shots/after/import-alert-light.png" "$bin" alert \
             "Don't format your 32 GB card" "It was taken out with 12 of 240 files not copied yet. Insert it again to finish."
           snap "$RUNNER_TEMP/shots/after/import-settings-light.png" "$bin" settings
+          FUJI_IMPORT_SNAPSHOT_APPEARANCE=dark snap "$RUNNER_TEMP/shots/after/import-settings-dark.png" "$bin" settings
           if [ -d "$RUNNER_TEMP/before/app" ]; then   # the base branch's window, for comparison
             swiftc -O "$RUNNER_TEMP/before/app/main.swift" -o "$bin" && \
               snap "$RUNNER_TEMP/shots/before/import-settings-light.png" "$bin" settings

@@ -125,6 +125,12 @@ func snapshotWhenShown(_ w: NSWindow) {
     guard let path = ProcessInfo.processInfo.environment["FUJI_IMPORT_SNAPSHOT"] else { return }
     let t = Timer(timeInterval: 1, repeats: false) { _ in
         FileHandle.standardError.write("window \(w.frame) visible \(w.isVisible)\n".data(using: .utf8)!)
+        let policy = [NSApplication.ActivationPolicy.regular: "regular", .accessory: "accessory", .prohibited: "prohibited"]
+        let buttons = [("close", NSWindow.ButtonType.closeButton), ("minimize", .miniaturizeButton), ("zoom", .zoomButton)]
+            .map { name, b in w.standardWindowButton(b).map { "\(name) \($0.isHidden ? "hidden" : $0.isEnabled ? "on" : "dimmed")" } ?? "\(name) none" }
+        FileHandle.standardError.write(("policy \(policy[NSApp.activationPolicy()] ?? "?"); menus "
+            + (NSApp.mainMenu?.items.map(\.title).joined(separator: ", ") ?? "none") + "; "
+            + buttons.joined(separator: ", ") + "\n").data(using: .utf8)!)
         if let v = w.contentView?.superview ?? w.contentView,
            let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
             v.cacheDisplay(in: v.bounds, to: rep)
@@ -180,7 +186,51 @@ func chooseFolder() -> Never {
 
 // MARK: Settings
 
-/// The settings window: Esc and ⌘W close it, as the close button does (the app has no menu bar to give it ⌘W).
+/// The menu bar while the settings are up (Fuji Import has none otherwise): the app's menu with Hide and Quit, and
+/// a Window menu. Quit closes the settings, as Done does; an import still running carries on in the background.
+final class SettingsMenu: NSObject {
+    static let shared = SettingsMenu()
+    /// Its items work while the settings window runs modally.
+    @objc var worksWhenModal: Bool { true }
+    @objc func quit(_ sender: Any?) { settingsWindow?.performClose(nil) }
+
+    lazy var menu: NSMenu = {
+        let bar = NSMenu()
+        func submenu(_ title: String, _ items: [NSMenuItem]) -> NSMenu {
+            let m = NSMenu(title: title)
+            for i in items { m.addItem(i) }
+            let holder = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            holder.submenu = m
+            bar.addItem(holder)
+            return m
+        }
+        func item(_ title: String, _ action: Selector?, _ key: String = "", _ mods: NSEvent.ModifierFlags = .command,
+                  target: AnyObject? = nil) -> NSMenuItem {
+            let i = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            i.keyEquivalentModifierMask = mods
+            i.target = target
+            return i
+        }
+        _ = submenu("Fuji Import", [
+            item("Hide Fuji Import", #selector(NSApplication.hide(_:)), "h", target: NSApp),
+            item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option], target: NSApp),
+            item("Show All", #selector(NSApplication.unhideAllApplications(_:)), target: NSApp),
+            .separator(),
+            item("Quit Fuji Import", #selector(quit(_:)), "q", target: self),
+        ])
+        // Minimize and Zoom go to the window, which turns them off (it can't be minimized or resized), as its
+        // title bar buttons are.
+        NSApp.windowsMenu = submenu("Window", [
+            item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"),
+            item("Zoom", #selector(NSWindow.performZoom(_:))),
+            .separator(),
+            item("Close", #selector(NSWindow.performClose(_:)), "w"),
+        ])
+        return bar
+    }()
+}
+
+/// The settings window: Esc and ⌘W close it, as the close button does.
 final class SettingsWindow: NSWindow {
     override func cancelOperation(_ sender: Any?) { performClose(sender) }
     override func keyDown(with event: NSEvent) {       // Esc, when the view in focus (a menu) leaves it unhandled
@@ -304,7 +354,8 @@ func showSettings(looking: Bool) {
     window.isMovableByWindowBackground = true
     window.isReleasedWhenClosed = false
     window.delegate = closer
-    for b in [NSWindow.ButtonType.miniaturizeButton, .zoomButton] { window.standardWindowButton(b)?.isHidden = true }
+    // All three title bar buttons, minimize and zoom dimmed (the window can't be minimized or resized), as in the
+    // settings windows of the Mac's own apps.
     let probe = NSRect(x: 0, y: 0, width: 100, height: 100)
     let titleBar = NSWindow.frameRect(forContentRect: probe, styleMask: [.titled]).height - probe.height
     content.edgeInsets = NSEdgeInsets(top: titleBar, left: 24, bottom: 20, right: 24)
@@ -314,10 +365,16 @@ func showSettings(looking: Bool) {
     window.defaultButtonCell = done.cell as? NSButtonCell
     snapshotWhenShown(window)
     settingsWindow = window
+    // A window someone opened: Fuji Import shows in the Dock and the menu bar while it is up, as any app does, and
+    // goes back to working out of sight when it closes.
+    NSApp.mainMenu = SettingsMenu.shared.menu
+    NSApp.setActivationPolicy(.regular)
+    NSApp.activate(ignoringOtherApps: true)
     window.makeKeyAndOrderFront(nil)
     NSApp.runModal(for: window)
     window.orderOut(nil)
     settingsWindow = nil
+    NSApp.setActivationPolicy(.accessory)
     guard let current = current else { return }
     let chosenEject = ejects[eject.indexOfSelectedItem].0, chosenAfter = afters[after.indexOfSelectedItem].0
     if chosenEject != current["eject"] { _ = importerOutput(["--set", "eject=" + chosenEject]) }
@@ -369,9 +426,17 @@ final class Launch: NSObject, NSApplicationDelegate, UNUserNotificationCenterDel
         return false
     }
 
-    /// Opening Fuji Import again while its settings are up brings them to the front (it has no Dock icon to click).
+    /// Opening Fuji Import again, or clicking its Dock icon, while its settings are up brings them to the front.
     func applicationDidBecomeActive(_ notification: Notification) {
         settingsWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    /// Quit from the Dock while the settings are up: they close (and keep the choices), as Done does. An import
+    /// still running carries on; the app quits by itself once it's done.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let window = settingsWindow else { return .terminateNow }
+        window.performClose(nil)
+        return .terminateCancel
     }
 
     var settingsOpen = false

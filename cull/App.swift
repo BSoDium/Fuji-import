@@ -25,6 +25,38 @@ final class Previews: @unchecked Sendable {
     /// spinner and no task.
     func cached(_ url: URL, maxPixels: Int) -> CGImage? { cache.object(forKey: Self.key(url, maxPixels)) }
 
+    // MARK: Chip backdrops
+
+    /// What a grid chip shows through it: the tile's photo, small and blurred. Tiny (about 11 KB each), so many more
+    /// are kept than thumbnails and one is still there when its thumbnail comes back from the cache.
+    private let backdrops: NSCache<NSString, CGImage> = { let c = NSCache<NSString, CGImage>(); c.countLimit = 3000; return c }()
+    private let blurContext = CIContext(options: [.cacheIntermediates: false])
+
+    func cachedBackdrop(_ url: URL) -> CGImage? { backdrops.object(forKey: url.path as NSString) }
+
+    /// The blurred photo for the chips of `url`'s tile, made from its thumbnail off the main thread (once per photo).
+    func backdrop(_ url: URL, from thumbnail: CGImage) async -> CGImage? {
+        let key = url.path as NSString
+        if let hit = backdrops.object(forKey: key) { return hit }
+        let ctx = blurContext
+        let made: CGImage? = await Task.detached(priority: .utility) { Self.blurred(thumbnail, ctx) }.value
+        if let made { backdrops.setObject(made, forKey: key) }
+        return made
+    }
+
+    /// The thumbnail at 64 px wide, blurred about as much as Liquid Glass blurs what is under it at the grid's size
+    /// (a 4 px blur here is about 13 pt on a 210 pt tile), a little more saturated, as glass makes colour under it.
+    static func blurred(_ image: CGImage, _ ctx: CIContext) -> CGImage? {
+        let source = CIImage(cgImage: image)
+        let scale = 64 / max(source.extent.width, 1)
+        let small = source.applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: scale, kCIInputAspectRatioKey: 1])
+        let blurred = small.clampedToExtent()
+            .applyingGaussianBlur(sigma: 4)
+            .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 1.25])
+            .cropped(to: small.extent)
+        return ctx.createCGImage(blurred, from: small.extent)
+    }
+
     /// A downsampled image of the JPEG. Reading it downloads it if Nextcloud keeps it online only. With `rawOnly`
     /// (the photo has no JPEG) the file is a RAW: its small embedded preview is used, and only when the RAW is
     /// already on this Mac, so drawing a tile never downloads one. A request whose tile has scrolled away before its
@@ -91,6 +123,8 @@ struct PreviewImage: View {
     let url: URL?
     let maxPixels: Int
     var rawOnly = false
+    /// Given the blurred photo for the tile's chips once there is one (see ChipBackdrop), nil while there is none.
+    var onBackdrop: ((CGImage?) -> Void)? = nil
     @State private var image: CGImage?
     @State private var failed = false
 
@@ -114,12 +148,17 @@ struct PreviewImage: View {
         }
         .task(id: "\(url?.path ?? "")#\(maxPixels)") {
             image = nil; failed = false
+            onBackdrop?(nil)        // until this photo's: the tile falls back on one already made for it
             guard let url else { return }
-            if let hit = Previews.shared.cached(url, maxPixels: maxPixels) { image = hit; return }
-            let img = await Previews.shared.image(url, maxPixels: maxPixels, rawOnly: rawOnly)
-            if Task.isCancelled { return }      // scrolled away: not a failure, it loads when it comes back
+            var img = Previews.shared.cached(url, maxPixels: maxPixels)
+            if img == nil {
+                img = await Previews.shared.image(url, maxPixels: maxPixels, rawOnly: rawOnly)
+                if Task.isCancelled { return }      // scrolled away: not a failure, it loads when it comes back
+                failed = img == nil
+            }
             image = img
-            failed = img == nil
+            guard let onBackdrop else { return }
+            if let img, let b = await Previews.shared.backdrop(url, from: img) { onBackdrop(b) } else { onBackdrop(nil) }
         }
     }
 }
@@ -1804,6 +1843,8 @@ enum Palette {
     static let footer = adaptive(light: 0.93, dark: 0.08)
     static let tile = adaptive(light: 1.0, dark: 0.13)
     static let openTile = adaptive(light: 1.0, dark: 0.17)
+    /// `tile` or `openTile` in one appearance, for a view drawn in another (a chip's backdrop).
+    static func card(open: Bool, dark: Bool) -> Color { Color(white: dark ? (open ? 0.17 : 0.13) : 1.0) }
     static let pileBack = adaptive(light: 0.87, dark: 0.16)
     static let pileMiddle = adaptive(light: 0.92, dark: 0.20)
 
@@ -1842,18 +1883,12 @@ struct HalvesBadges: View {
 
 /// How the chips over photos are drawn. Glass samples and blurs what is under each chip on every frame: over a grid
 /// of hundreds of marked photos that is hundreds of blurs per frame while scrolling, which is what made a heavily
-/// marked folder crawl. The grid's tiles use the flat style unless `gridChips` is set to "glass"; the loupe keeps glass.
+/// marked folder crawl. So the grid's chips are baked: the same stained glass, drawn over a blurred copy of the
+/// tile's photo made once when the thumbnail loads (ChipBackdrop), so they cost an image each and look the same
+/// still or scrolling. The loupe keeps live glass. `gridChips` = "glass" puts live glass in the grid too.
 enum ChipStyle: String {
-    case glass, flat
-    /// The grid's chips: real glass while the grid is at rest, flat while it scrolls (hundreds of live blurs per frame is
-    /// what made a marked folder crawl). `gridChips` = "flat" or "glass" fixes one style.
-    static func grid(scrolling: Bool) -> ChipStyle {
-        switch UserDefaults.standard.string(forKey: "gridChips") {
-        case "flat": return .flat
-        case "glass": return .glass
-        default: return scrolling ? .flat : .glass
-        }
-    }
+    case glass, baked
+    static var grid: ChipStyle { UserDefaults.standard.string(forKey: "gridChips") == "glass" ? .glass : .baked }
 }
 
 private struct ChipStyleKey: EnvironmentKey { static let defaultValue = ChipStyle.glass }
@@ -1864,23 +1899,73 @@ extension EnvironmentValues {
     }
 }
 
-/// A chip's background: glass (stained with its colour) or, in the grid, a flat translucent dark fill with the same
-/// stain and edge, which looks the same at a glance and costs nothing to scroll.
+/// What a baked chip shows through it: the tile's photo area as the tile draws it (its card colour, the dark
+/// letterbox, the photo dimmed as the tile dims it), with the photo blurred. Laid out in the tile's own photo
+/// coordinates (`space`), so each chip shows the part of the photo it sits on.
+struct ChipBackdrop {
+    static let space = "tilePhoto"
+    var image: CGImage?
+    var card: Color
+    var opacity: Double
+
+    /// Drawn under a chip: the whole photo area, moved so the chip's own spot lines up with it.
+    struct Layer: View {
+        let backdrop: ChipBackdrop
+        var body: some View {
+            GeometryReader { g in
+                if let area = g.bounds(of: .named(ChipBackdrop.space)) {
+                    ZStack {
+                        backdrop.card
+                        Color.black.opacity(0.25)
+                        if let image = backdrop.image {
+                            Image(decorative: image, scale: 1).resizable().interpolation(.medium)
+                                .aspectRatio(contentMode: .fit).opacity(backdrop.opacity)
+                        }
+                    }
+                    .frame(width: area.width, height: area.height)
+                    .offset(x: area.minX, y: area.minY)
+                }
+            }
+        }
+    }
+}
+
+private struct ChipBackdropKey: EnvironmentKey { static let defaultValue: ChipBackdrop? = nil }
+extension EnvironmentValues {
+    var chipBackdrop: ChipBackdrop? {
+        get { self[ChipBackdropKey.self] }
+        set { self[ChipBackdropKey.self] = newValue }
+    }
+}
+
+/// A chip's background: live glass (stained with its colour) or, in the grid, the same glass baked: the blurred
+/// photo under it, the glass's dark base and stain, a lit top edge. It reads the same as live glass at a glance,
+/// from the first frame, and costs nothing to scroll.
 struct ChipBackground<S: Shape>: ViewModifier {
     @Environment(\.chipStyle) private var style
+    @Environment(\.chipBackdrop) private var backdrop
     let shape: S
     let tint: Color?
     let stain: GlassChip.Stain
 
     func body(content: Content) -> some View {
-        if style == .flat {
+        if style == .baked {
             content.background {
                 ZStack {
-                    shape.fill(Color.black.opacity(0.55))
-                    if let tint { shape.fill(tint.opacity(stain.fill + 0.1)) }
+                    if let backdrop {
+                        ChipBackdrop.Layer(backdrop: backdrop)
+                        // Glass dims what it shows a little more than the live chip's own base, which sits on top
+                        // of glass that already darkens a bright sky in the dark appearance.
+                        Color.black.opacity(0.32)
+                    } else {
+                        Color.black.opacity(0.55)       // no photo to show through: a calm dark fill
+                    }
+                    // The live chip's stain: the colour laid on the glass, plus some of the glass's own tint.
+                    if let tint { tint.opacity(stain.fill + stain.glass * 0.25) }
                     // The light glass catches along its top edge.
-                    shape.fill(LinearGradient(colors: [.white.opacity(0.16), .clear], startPoint: .top, endPoint: .center))
+                    LinearGradient(colors: [.white.opacity(0.16), .clear], startPoint: .top, endPoint: .center)
                 }
+                .clipShape(shape)
             }
         } else {
             content.glassChip(in: shape, tint: tint, stain: stain)
@@ -2038,6 +2123,9 @@ struct Tile: View, Equatable {
     /// To edit later: nil, false (waiting) or true (an edit file sits next to it).
     var edited: Bool? = nil
     var onStack: () -> Void = {}
+    /// The blurred photo its chips show through, once made (see ChipBackdrop).
+    @State private var backdrop: CGImage?
+    @Environment(\.colorScheme) private var scheme
 
     /// What the tile shows; the stack action is left out (it follows the entry, which `stack` and `photo` cover).
     /// The grid redraws for every change of the model (a mark, the status line, a sharpness score): tiles whose
@@ -2088,7 +2176,8 @@ struct Tile: View, Equatable {
         VStack(spacing: 0) {
             ZStack {
                 Color.black.opacity(0.25)
-                PreviewImage(url: photo.previewURL ?? photo.raw, maxPixels: 720, rawOnly: photo.jpeg == nil)
+                PreviewImage(url: photo.previewURL ?? photo.raw, maxPixels: 720, rawOnly: photo.jpeg == nil,
+                             onBackdrop: { b in if b !== backdrop { backdrop = b } })
                     .opacity(mark == .reject ? 0.35 : 1)
             }
             .frame(maxWidth: .infinity)
@@ -2132,6 +2221,13 @@ struct Tile: View, Equatable {
                         .padding(6)
                 }
             }
+            // The chips' backdrop: what lies under them, in the photo area's own coordinates. The card colour is
+            // resolved here, as the chips draw themselves in the dark appearance whatever the window's.
+            .environment(\.chipBackdrop, ChipBackdrop(
+                image: backdrop ?? (photo.previewURL ?? photo.raw).flatMap { Previews.shared.cachedBackdrop($0) },
+                card: Palette.card(open: isOpenFrame, dark: scheme == .dark),
+                opacity: mark == .reject ? 0.35 : 1))
+            .coordinateSpace(name: ChipBackdrop.space)
             HStack(spacing: 6) {
                 if case .frame(let i, let n)? = stack {
                     Button(action: onStack) {
@@ -2173,21 +2269,10 @@ enum Motion {
     }
 }
 
-/// The grid's chips are flat while it scrolls and glass when it stops. A modifier of its own, so the grid's body stays
-/// small enough for the compiler.
+/// The grid's chip style (see ChipStyle). A modifier of its own, so the grid's body stays small enough for the compiler.
 struct GridChips: ViewModifier {
-    @State private var scrolling = false
     func body(content: Content) -> some View {
-        if #available(macOS 15, *) {
-            content
-                .environment(\.chipStyle, ChipStyle.grid(scrolling: scrolling))
-                .onScrollPhaseChange { _, phase in
-                    let now = phase != .idle
-                    if now != scrolling { scrolling = now }
-                }
-        } else {
-            content.environment(\.chipStyle, ChipStyle.grid(scrolling: true))     // no scroll phase: flat chips, as before
-        }
+        content.environment(\.chipStyle, ChipStyle.grid)
     }
 }
 
@@ -5128,7 +5213,7 @@ enum SelfSnapshot {
             // FUJI_CULL_BENCH_MARKS=0.4 marks that share of the photos first (FUJI_CULL_HOME or the demo only).
             if let f = Double(env["FUJI_CULL_BENCH_MARKS"] ?? ""), let model = CullModel.current {
                 model.demoMarkRandom(f)
-                report += "marked \(model.count(.removing)) to remove, \(model.count(.picks)) picks; grid chips \(ChipStyle.grid(scrolling: false).rawValue)\n"
+                report += "marked \(model.count(.removing)) to remove, \(model.count(.picks)) picks; grid chips \(ChipStyle.grid.rawValue)\n"
             }
             if let n = Int(env["FUJI_CULL_MARK_BENCH"] ?? ""), let model = CullModel.current {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
