@@ -2650,15 +2650,14 @@ struct ToolbarProgress: View {
     }
 }
 
-/// The new photos' banner, first in the grid ("sections" style), as Mail marks unread mail: a soft blue strip with a dot
-/// that says something arrived, how many, and the way to say you're done. Not a title: the day sections below are.
+/// The new photos' banner, first in the grid ("sections" style), as Mail marks unread mail: a soft blue strip that
+/// says something arrived, how many, and the way to say you're done. Not a title: the day sections below are.
 struct NewHeader: View {
     @EnvironmentObject var model: CullModel
     let count: Int
 
     var body: some View {
         HStack(spacing: 12) {
-            Circle().fill(Color.accentColor).frame(width: 9, height: 9).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text("\(count.formatted()) new photo\(count == 1 ? "" : "s")")
                     .font(.system(size: 15, weight: .semibold))
