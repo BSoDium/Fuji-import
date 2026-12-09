@@ -1954,9 +1954,9 @@ struct ChipBackground<S: Shape>: ViewModifier {
                 ZStack {
                     if let backdrop {
                         ChipBackdrop.Layer(backdrop: backdrop)
-                        // Glass dims what it shows a little more than the live chip's own base, which sits on top
-                        // of glass that already darkens a bright sky in the dark appearance.
-                        Color.black.opacity(0.32)
+                        // Live glass in the dark appearance darkens a bright sky under it by itself: here that is
+                        // this dimming, so the pale label keeps its contrast over a light photo.
+                        Color.black.opacity(0.42)
                     } else {
                         Color.black.opacity(0.55)       // no photo to show through: a calm dark fill
                     }
