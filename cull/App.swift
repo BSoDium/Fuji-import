@@ -2650,33 +2650,35 @@ struct ToolbarProgress: View {
     }
 }
 
-/// The new photos' heading, first in the grid ("sections" style), as Mail heads unread mail: what they are, how far
-/// you are, and the way to say you're done.
+/// The new photos' banner, first in the grid ("sections" style), as Mail marks unread mail: a soft blue strip with a dot
+/// that says something arrived, how many, and the way to say you're done. Not a title: the day sections below are.
 struct NewHeader: View {
     @EnvironmentObject var model: CullModel
     let count: Int
 
     var body: some View {
-        HStack(alignment: .center, spacing: 10) {
-            // An icon as tall as the two lines of text beside it (the heading already says what this is).
-            Image(systemName: "photo.stack")
-                .symbolRenderingMode(.monochrome)
-                .symbolVariant(.none)       // the outline, never the filled variant
-                .font(.system(size: 28, weight: .thin))
-                .foregroundStyle(.secondary)
-                .frame(width: 38)
-                .accessibilityHidden(true)
+        HStack(spacing: 12) {
+            Circle().fill(Color.accentColor).frame(width: 9, height: 9).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
-                Text("New").font(.system(size: 20, weight: .bold))
-                Text("\(count.formatted()) photo\(count == 1 ? "" : "s") imported since you last sorted")
-                    .font(.callout).foregroundStyle(.secondary)
+                Text("\(count.formatted()) new photo\(count == 1 ? "" : "s")")
+                    .font(.system(size: 15, weight: .semibold))
+                Text("Imported since you last sorted").font(.callout).foregroundStyle(.secondary)
             }
             Spacer(minLength: 12)
-            Button { model.markAllSorted() } label: { Text("Mark All as Sorted") }
-                .controlSize(.small)
-                .help("You're done with these: they join the sorted photos, and only the next card's photos show as new")
+            // The same soft blue pill as the New line's button: part of the banner, not a grey control on it.
+            Button { model.markAllSorted() } label: {
+                Text("Mark All as Sorted")
+                    .font(.system(size: 12, weight: .medium)).foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 12).frame(height: 24)
+                    .background(Capsule().fill(Color.accentColor.opacity(0.16)))
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .help("You're done with these: they join the sorted photos, and only the next card's photos show as new")
         }
-        .padding(.horizontal, 2).padding(.top, 2)
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color.accentColor.opacity(0.10)))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.accentColor.opacity(0.22), lineWidth: 1))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("New: \(count) photos imported since you last sorted")
     }
