@@ -1499,6 +1499,65 @@ class NoPhotos(Importer):
         self.run_app()
         self.assertEqual((self.home / "no-photos-seen").read_text(), "")
 
+    def ejected(self):
+        return [c[2] for c in self.runs if c[:2] == ["diskutil", "eject"]]
+
+    def press_eject(self, cid):
+        os.environ["FUJI_IMPORT_LOCKED"] = "0"
+        self.addCleanup(os.environ.pop, "FUJI_IMPORT_LOCKED", None)
+        self.run_app("--eject", cid)
+
+    def test_no_photos_has_eject_card_and_it_ejects_that_card(self):
+        vol = self.blank()
+        self.run_app()
+        self.assertIn("No photos on your", self.log())
+        self.assertIn("[eject]", self.log())
+        self.press_eject(f"no-photos-disk-NO NAME {0x1000:#x}")
+        self.assertEqual(self.ejected(), [str(vol)])
+        self.assertIn("It has been ejected: you can take it out. Nothing was imported from it.", self.log())
+        self.assertNotIn("safe to format", self.log())
+
+    def test_eject_leaves_a_card_put_in_again(self):
+        self.blank()
+        self.run_app()
+        self.ins["disk-NO NAME"] = 0x2000               # out and back in: another insertion, another notification
+        self.press_eject(f"no-photos-disk-NO NAME {0x1000:#x}")
+        self.assertEqual(self.ejected(), [])
+
+    def test_eject_leaves_a_card_that_has_photos_now(self):
+        vol = self.blank()
+        self.run_app()
+        self.photo(self.card("NO NAME"), "DSCF0001.RAF")
+        self.press_eject(f"no-photos-disk-NO NAME {0x1000:#x}")
+        self.assertEqual(self.ejected(), [])
+        self.assertTrue(vol.is_dir())
+
+    def test_empty_camera_folder_has_eject_card(self):
+        self.card()
+        self.run_app()
+        self.assertIn("[eject]", self.log())
+        (cid,) = self.f.read_cards()
+        self.press_eject(cid)
+        self.assertEqual(self.ejected(), [str(self.vols / "CARD")])
+        self.assertIn("It has been ejected: you can take it out. Nothing was imported from it.", self.log())
+        self.assertNotIn("safe to format", self.log())
+
+    def test_card_with_photos_since_gets_no_eject_notice(self):
+        # A card that keeps its ID after shooting: the old Eject Card button must not say "eject it in the Finder"
+        self.f.hardware_serial = lambda disk: "SERIAL1"
+        card = self.card()
+        self.run_app()
+        (cid,) = self.f.read_cards()
+        self.assertEqual(cid, "hw:SERIAL1")
+        self.photo(card, "DSCF0001.RAF")
+        before = self.log()
+        self.press_eject(cid)
+        self.assertEqual(self.ejected(), [])
+        after = self.log()[len(before):]
+        self.assertNotIn("No photos", after)
+        self.assertNotIn("Eject it in the Finder", after)
+        self.assertIn("has photos now", after)
+
     def test_camera_card_with_photos_is_not_told(self):
         self.photo(self.card(), "DSCF0001.RAF")
         self.run_app()

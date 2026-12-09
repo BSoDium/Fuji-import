@@ -932,14 +932,15 @@ def rescan_needed(card, cfg):
     return rec is None or rec.get("keys") != info["keys"] or rec.get("skipped") != info["skipped"]
 
 
-def eject(rec, cfg, tries=EJECT_TRIES):
+def eject(rec, cfg, tries=EJECT_TRIES, still=None):
     """Eject a card that is copied or safe to format, if it is still inserted, trying again for a while if something
     holds it. Returns None when the card is no longer there, True when it was ejected, LOCKED when the screen is
-    locked (it is ejected on a later run, after the unlock), or why it couldn't be ("" when diskutil didn't say)."""
+    locked (it is ejected on a later run, after the unlock), or why it couldn't be ("" when diskutil didn't say).
+    still: whether the card is still the one meant (default: mounted(), by what is on it)."""
     mount = Path(rec.get("mount", ""))
 
     def inserted_():
-        return mounted(rec, cfg)
+        return still() if still else mounted(rec, cfg)
 
     there = inserted_()
     if there is not True:
@@ -1185,17 +1186,65 @@ def card_like(vol, info):
     return bool(CARD_HINT.search(f"{info.get('MediaName', '')} {info.get('IORegistryEntryName', '')}"))
 
 
-def tell_no_photos(vol, cfg, rec=None):
-    """A card with nothing to import: say so once, rather than nothing at all. The card is left in, and not called
-    safe to format: that is only said of photos seen uploaded."""
+def tell_no_photos(vol, cfg, rec=None, result=KEPT_IN):
+    """A card with nothing to import: say so once, rather than nothing at all. The card is left in, with an Eject
+    Card button, and not called safe to format: that is only said of photos seen uploaded. result: what the button
+    did (eject()'s answer), to update the notification."""
     rec = rec or {"id": f"no-photos-{vol.name}", "capacity": shutil.disk_usage(vol).total}
+    headline, button = f"No photos on your {card_name(rec)}", ["eject=" + rec["id"]]
+    if result is True:
+        notify(headline, "It has been ejected: you can take it out. Nothing was imported from it.", "start", rec)
+        return
+    if result is None:
+        log(f"{vol}: taken out before it could be ejected")
+        return
+    if result == CHANGED:   # photos on it now (a card that keeps its ID): it is imported, nothing to say here
+        log(f"{vol}: has photos now; not ejected, it will be imported")
+        return
+    if result == LOCKED:
+        notify(headline, "The Mac is locked, and macOS doesn't release a card until you unlock it. Unlock it, then "
+               "click Eject Card again.", "start", rec, button)
+        return
+    if result != KEPT_IN:
+        why = f"It couldn't be ejected: {result}. " if result else "macOS couldn't eject it. "
+        notify(headline, why + "Eject it in the Finder, or click Eject Card again.", "start", rec, button)
+        return
     others = skipped_files(vol, cfg)
     detail = (f"Nothing to import from {vol.name}. If you took photos, check in the camera which card it saved "
               "them to.")
     if others:
         detail += (f" It holds {files(len(others))} that Fuji Import doesn't import ({', '.join(others[:2])}"
                    f"{'…' if len(others) > 2 else ''}).")
-    notify(f"No photos on your {card_name(rec)}", detail, "start", rec)
+    notify(headline, detail, "start", rec, button)
+
+
+def volume_token(vol):
+    """"disk4 0x10005485b": the card's whole disk and its registry ID, new on each insertion. None if unknown."""
+    info = volume_info(vol)
+    disk = info.get("ParentWholeDisk")
+    ins = insertion_id(disk) if disk else None
+    return (f"{disk} {ins:#x}" if ins else None), info
+
+
+def eject_photo_less(cid, cfg):
+    """Eject Card on a "No photos" notification: only the very card it was about (same insertion, or same name if
+    the disk couldn't be told), and only while it still has nothing to import."""
+    def find():
+        camera = set(cards())
+        for vol in sorted(VOLUMES.iterdir()):
+            try:
+                if vol not in camera and not vol.is_symlink() and vol.is_dir() \
+                        and f"no-photos-{volume_token(vol)[0] or vol.name}" == cid:
+                    return vol
+            except OSError:
+                continue
+        return None
+    vol = find()
+    if vol is None:
+        log(f"Eject Card: {cid} is no longer in, or has photos now; not ejected")
+        return
+    rec = {"id": cid, "mount": str(vol), "capacity": shutil.disk_usage(vol).total}
+    tell_no_photos(vol, cfg, rec, eject(rec, cfg, still=lambda: True if find() == vol else None))
 
 
 def photo_less_cards(cfg, manual=False):
@@ -1212,10 +1261,7 @@ def photo_less_cards(cfg, manual=False):
         try:
             if vol in camera or vol.is_symlink() or not vol.is_dir() or filesystem(vol) not in CARD_FILESYSTEMS:
                 continue
-            info = volume_info(vol)
-            disk = info.get("ParentWholeDisk")
-            ins = insertion_id(disk) if disk else None
-            token = f"{disk} {ins:#x}" if ins else None
+            token, info = volume_token(vol)
             if token:
                 current.add(token)
             if not manual and (token is None or token in seen):
@@ -1235,9 +1281,15 @@ def eject_asked(cid, cfg):
     """The Eject Card button (fuji_import.py --eject CARD_ID): eject a card that is copied or safe to format, and
     update its notification as an automatic eject would. A card in any other state stays in. Ejecting never makes
     a card safe to format: the notification still says whether it is."""
+    if cid.startswith("no-photos-"):
+        eject_photo_less(cid, cfg)
+        return
     rec = read_cards().get(cid)
     if not rec or rec.get("importing"):
         log(f"Eject Card: {cid} is unknown or being imported; not ejected")
+        return
+    if rec.get("state") == "safe" and not rec.get("keys") and not rec.get("skipped"):  # an empty camera folder
+        tell_no_photos(Path(rec["mount"]), cfg, rec, eject(rec, cfg))
         return
     if rec.get("state") == "uploading" and can_come_out(rec, cfg):
         rec["eject_asked"] = True

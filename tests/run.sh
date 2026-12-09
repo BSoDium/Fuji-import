@@ -249,7 +249,12 @@ mkdir "$BLANK/DCIM"; hdiutil detach -force -quiet "$BLANK"; hdiutil attach -quie
 run; [ "$(told)" = 2 ] && ok "put back with an empty DCIM: told again" || bad "told $(told) times"
 [ -d "$BLANK/ACTIVITY" ] && ! tail -n +$((L+1)) "$T/home/import.log" | grep -q "safe to format" \
   && ok "left in, not called safe to format" || bad "blank card ejected or called safe"
-hdiutil detach -force -quiet "$BLANK"; unset FUJI_IMPORT_CARD_BUSES
+tail -n +$((L+1)) "$T/home/import.log" | grep "No photos on your" | tail -1 | grep -q "\[eject\]" \
+  && ok "the notice has an Eject Card button" || bad "no Eject Card button on the notice"
+tok=$(/usr/bin/python3 -c 'import sys; sys.path.insert(0, "."); import fuji_import as f, pathlib; print(f.volume_token(pathlib.Path(sys.argv[1]))[0])' "$BLANK")
+run --eject "no-photos-$tok"; [ ! -d "$BLANK/ACTIVITY" ] && grep -q "Nothing was imported from it" "$T/home/import.log" \
+  && ok "Eject Card ejected the card with no photos" || bad "card with no photos not ejected"
+hdiutil detach -force -quiet "$BLANK" 2>/dev/null; unset FUJI_IMPORT_CARD_BUSES
 
 echo "19. Eject left to the person: an Eject Card button on the notification ejects the card"
 run --set eject=never; run --set after_import=button
@@ -263,7 +268,10 @@ run --eject "$id"; [ ! -d "$CARD/DCIM" ] && since | grep -q "It has been ejected
 run --set eject=copied
 
 echo "20. After import: Nextcloud edits, deletions, clock shifts, checksums, other makes (tests/test_importer.py)"
-if /usr/bin/python3 tests/test_importer.py > "$T/unit.log" 2>&1; then
+# Without the FUJI_IMPORT_* settings above: sh keeps (and exports) a variable set for one call of a function, such
+# as FUJI_IMPORT_BACKUP_GRACE=0 run --check, and the unit tests expect the defaults.
+if env $(env | sed -n 's/^\(FUJI_IMPORT_[A-Z_]*\)=.*/-u \1/p') /usr/bin/python3 tests/test_importer.py \
+     > "$T/unit.log" 2>&1; then
   ok "$(grep -o 'Ran [0-9]* tests' "$T/unit.log" | sed 's/Ran //') passed"
 else
   bad "see below"; grep -E "^(FAIL|ERROR):" "$T/unit.log"
