@@ -1893,7 +1893,7 @@ struct HalvesBadges: View {
 enum ChipStyle: String {
     case glass, baked
     static func grid(scrolling: Bool) -> ChipStyle {
-        switch UserDefaults.standard.string(forKey: "gridChips") {
+        switch ProcessInfo.processInfo.environment["FUJI_CULL_GRIDCHIPS"] ?? UserDefaults.standard.string(forKey: "gridChips") {
         case "baked": return .baked
         case "glass": return .glass
         default: return scrolling ? .baked : .glass

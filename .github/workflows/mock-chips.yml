@@ -1,0 +1,26 @@
+# THROWAWAY (mockups of grid chip alternatives; never merged).
+name: Mock chips
+on:
+  push:
+    branches: [claude/project-thread-wnfwxw]
+permissions:
+  contents: read
+jobs:
+  mock:
+    runs-on: xcode-27
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - run: cull/build.sh
+      - run: cull/mock_shots.sh "cull/build/Fuji Cull.app" "$RUNNER_TEMP/shots"
+      - name: Pictures in the log (JPEG base64)
+        run: |
+          cd "$RUNNER_TEMP/shots"
+          find . -name '*.png' | sort | while read -r f; do
+            j="${f%.png}.jpg"
+            sips -s format jpeg -s formatOptions 88 -Z 2000 "$f" --out "$j" >/dev/null 2>&1 || continue
+            base64 -i "$j" | tr -d '\n' | fold -w 60000 | awk -v n="$f" '{ print "IMG " n " " NR " " $0 }'
+          done
+          echo "IMG-END"
+      - uses: actions/upload-artifact@v4
+        with: { name: mock-shots, path: "${{ runner.temp }}/shots", retention-days: 14 }
