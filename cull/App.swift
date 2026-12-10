@@ -2301,7 +2301,7 @@ struct Tile: View, Equatable {
                         let label = (i == 0 && mark != nil) ? mark!.label(for: photo) : (edited == true ? "Edited" : "To Edit")
                         HStack(spacing: 3) {
                             Image(systemName: x.0).foregroundStyle(x.1)
-                            Text(label)
+                            Text(label).lineLimit(1).fixedSize()
                         }.font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
                     }
                 }
