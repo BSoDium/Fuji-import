@@ -39,6 +39,7 @@ echo "demo library: $(find "$WORK/base" -type f | wc -l | tr -d ' ') files"
 for look in light dark; do
     shot empty "$look"
     shot grid "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8
+    shot marked "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_BENCH_MARKS=0.5
     shot details "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_INFO=1
     shot trash "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_TRASH=1
     shot denied "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_TRASH=denied
@@ -48,4 +49,5 @@ for look in light dark; do
         shot settings "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_SETTINGS=1
     fi
 done
+
 ls "$OUT"

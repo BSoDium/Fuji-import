@@ -25,6 +25,38 @@ final class Previews: @unchecked Sendable {
     /// spinner and no task.
     func cached(_ url: URL, maxPixels: Int) -> CGImage? { cache.object(forKey: Self.key(url, maxPixels)) }
 
+    // MARK: Chip backdrops
+
+    /// What a grid chip shows through it: the tile's photo, small and blurred. Tiny (about 11 KB each), so many more
+    /// are kept than thumbnails and one is still there when its thumbnail comes back from the cache.
+    private let backdrops: NSCache<NSString, CGImage> = { let c = NSCache<NSString, CGImage>(); c.countLimit = 3000; return c }()
+    private let blurContext = CIContext(options: [.cacheIntermediates: false])
+
+    func cachedBackdrop(_ url: URL) -> CGImage? { backdrops.object(forKey: url.path as NSString) }
+
+    /// The blurred photo for the chips of `url`'s tile, made from its thumbnail off the main thread (once per photo).
+    func backdrop(_ url: URL, from thumbnail: CGImage) async -> CGImage? {
+        let key = url.path as NSString
+        if let hit = backdrops.object(forKey: key) { return hit }
+        let ctx = blurContext
+        let made: CGImage? = await Task.detached(priority: .utility) { Self.blurred(thumbnail, ctx) }.value
+        if let made { backdrops.setObject(made, forKey: key) }
+        return made
+    }
+
+    /// The thumbnail at 64 px wide, blurred about as much as Liquid Glass blurs what is under it at the grid's size
+    /// (a 4 px blur here is about 13 pt on a 210 pt tile), a little more saturated, as glass makes colour under it.
+    static func blurred(_ image: CGImage, _ ctx: CIContext) -> CGImage? {
+        let source = CIImage(cgImage: image)
+        let scale = 64 / max(source.extent.width, 1)
+        let small = source.applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: scale, kCIInputAspectRatioKey: 1])
+        let blurred = small.clampedToExtent()
+            .applyingGaussianBlur(sigma: 4)
+            .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 1.25])
+            .cropped(to: small.extent)
+        return ctx.createCGImage(blurred, from: small.extent)
+    }
+
     /// A downsampled image of the JPEG. Reading it downloads it if Nextcloud keeps it online only. With `rawOnly`
     /// (the photo has no JPEG) the file is a RAW: its small embedded preview is used, and only when the RAW is
     /// already on this Mac, so drawing a tile never downloads one. A request whose tile has scrolled away before its
@@ -91,6 +123,8 @@ struct PreviewImage: View {
     let url: URL?
     let maxPixels: Int
     var rawOnly = false
+    /// Given the blurred photo for the tile's chips once there is one (see ChipBackdrop), nil while there is none.
+    var onBackdrop: ((CGImage?) -> Void)? = nil
     @State private var image: CGImage?
     @State private var failed = false
 
@@ -114,12 +148,17 @@ struct PreviewImage: View {
         }
         .task(id: "\(url?.path ?? "")#\(maxPixels)") {
             image = nil; failed = false
+            onBackdrop?(nil)        // until this photo's: the tile falls back on one already made for it
             guard let url else { return }
-            if let hit = Previews.shared.cached(url, maxPixels: maxPixels) { image = hit; return }
-            let img = await Previews.shared.image(url, maxPixels: maxPixels, rawOnly: rawOnly)
-            if Task.isCancelled { return }      // scrolled away: not a failure, it loads when it comes back
+            var img = Previews.shared.cached(url, maxPixels: maxPixels)
+            if img == nil {
+                img = await Previews.shared.image(url, maxPixels: maxPixels, rawOnly: rawOnly)
+                if Task.isCancelled { return }      // scrolled away: not a failure, it loads when it comes back
+                failed = img == nil
+            }
             image = img
-            failed = img == nil
+            guard let onBackdrop else { return }
+            if let img, let b = await Previews.shared.backdrop(url, from: img) { onBackdrop(b) } else { onBackdrop(nil) }
         }
     }
 }
@@ -309,9 +348,12 @@ final class CullModel: ObservableObject {
     @Published var recenter = 0             // bumped to move the 100% view to zoomCenter
     @Published var focusPoint: FocusArea?   // of the photo in the loupe, if the camera recorded it
     @Published var showFocus = true
-    @Published var showInfo = false {
+    /// Open or closed as you left it: the panel comes back at the next launch. Snapshot runs neither read nor write it.
+    private static let remembersInfo = ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT"] == nil
+    @Published var showInfo = remembersInfo && UserDefaults.standard.bool(forKey: "showInfo") {
         didSet {
             guard showInfo != oldValue else { return }
+            if Self.remembersInfo { UserDefaults.standard.set(showInfo, forKey: "showInfo") }
             // Set in the same change as showInfo, so the grid never sees "closed and not sliding" for a frame.
             panelClosingRun &+= 1
             panelClosing = !showInfo
@@ -1804,6 +1846,8 @@ enum Palette {
     static let footer = adaptive(light: 0.93, dark: 0.08)
     static let tile = adaptive(light: 1.0, dark: 0.13)
     static let openTile = adaptive(light: 1.0, dark: 0.17)
+    /// `tile` or `openTile` in one appearance, for a view drawn in another (a chip's backdrop).
+    static func card(open: Bool, dark: Bool) -> Color { Color(white: dark ? (open ? 0.17 : 0.13) : 1.0) }
     static let pileBack = adaptive(light: 0.87, dark: 0.16)
     static let pileMiddle = adaptive(light: 0.92, dark: 0.20)
 
@@ -1842,16 +1886,17 @@ struct HalvesBadges: View {
 
 /// How the chips over photos are drawn. Glass samples and blurs what is under each chip on every frame: over a grid
 /// of hundreds of marked photos that is hundreds of blurs per frame while scrolling, which is what made a heavily
-/// marked folder crawl. The grid's tiles use the flat style unless `gridChips` is set to "glass"; the loupe keeps glass.
+/// marked folder crawl. So the grid's chips are real Liquid Glass while it is at rest, and while it scrolls they are
+/// baked: the same stained glass over a blurred copy of the tile's photo made once when the thumbnail loads
+/// (ChipBackdrop), which is an image per chip and costs next to nothing. The loupe keeps live glass.
+/// `gridChips` = "glass" or "baked" fixes one style.
 enum ChipStyle: String {
-    case glass, flat
-    /// The grid's chips: real glass while the grid is at rest, flat while it scrolls (hundreds of live blurs per frame is
-    /// what made a marked folder crawl). `gridChips` = "flat" or "glass" fixes one style.
+    case glass, baked
     static func grid(scrolling: Bool) -> ChipStyle {
         switch UserDefaults.standard.string(forKey: "gridChips") {
-        case "flat": return .flat
+        case "baked": return .baked
         case "glass": return .glass
-        default: return scrolling ? .flat : .glass
+        default: return scrolling ? .baked : .glass
         }
     }
 }
@@ -1864,23 +1909,73 @@ extension EnvironmentValues {
     }
 }
 
-/// A chip's background: glass (stained with its colour) or, in the grid, a flat translucent dark fill with the same
-/// stain and edge, which looks the same at a glance and costs nothing to scroll.
+/// What a baked chip shows through it: the tile's photo area as the tile draws it (its card colour, the dark
+/// letterbox, the photo dimmed as the tile dims it), with the photo blurred. Laid out in the tile's own photo
+/// coordinates (`space`), so each chip shows the part of the photo it sits on.
+struct ChipBackdrop {
+    static let space = "tilePhoto"
+    var image: CGImage?
+    var card: Color
+    var opacity: Double
+
+    /// Drawn under a chip: the whole photo area, moved so the chip's own spot lines up with it.
+    struct Layer: View {
+        let backdrop: ChipBackdrop
+        var body: some View {
+            GeometryReader { g in
+                if let area = g.bounds(of: .named(ChipBackdrop.space)) {
+                    ZStack {
+                        backdrop.card
+                        Color.black.opacity(0.25)
+                        if let image = backdrop.image {
+                            Image(decorative: image, scale: 1).resizable().interpolation(.medium)
+                                .aspectRatio(contentMode: .fit).opacity(backdrop.opacity)
+                        }
+                    }
+                    .frame(width: area.width, height: area.height)
+                    .offset(x: area.minX, y: area.minY)
+                }
+            }
+        }
+    }
+}
+
+private struct ChipBackdropKey: EnvironmentKey { static let defaultValue: ChipBackdrop? = nil }
+extension EnvironmentValues {
+    var chipBackdrop: ChipBackdrop? {
+        get { self[ChipBackdropKey.self] }
+        set { self[ChipBackdropKey.self] = newValue }
+    }
+}
+
+/// A chip's background: live glass (stained with its colour) or, in the grid, the same glass baked: the blurred
+/// photo under it, the glass's dark base and stain, a lit top edge. It reads the same as live glass at a glance,
+/// from the first frame, and costs nothing to scroll.
 struct ChipBackground<S: Shape>: ViewModifier {
     @Environment(\.chipStyle) private var style
+    @Environment(\.chipBackdrop) private var backdrop
     let shape: S
     let tint: Color?
     let stain: GlassChip.Stain
 
     func body(content: Content) -> some View {
-        if style == .flat {
+        if style == .baked {
             content.background {
                 ZStack {
-                    shape.fill(Color.black.opacity(0.55))
-                    if let tint { shape.fill(tint.opacity(stain.fill + 0.1)) }
+                    if let backdrop {
+                        ChipBackdrop.Layer(backdrop: backdrop)
+                        // Live glass in the dark appearance darkens a bright sky under it by itself: here that is
+                        // this dimming, so the pale label keeps its contrast over a light photo.
+                        Color.black.opacity(0.42)
+                    } else {
+                        Color.black.opacity(0.55)       // no photo to show through: a calm dark fill
+                    }
+                    // The live chip's stain: the colour laid on the glass, plus some of the glass's own tint.
+                    if let tint { tint.opacity(stain.fill + stain.glass * 0.25) }
                     // The light glass catches along its top edge.
-                    shape.fill(LinearGradient(colors: [.white.opacity(0.16), .clear], startPoint: .top, endPoint: .center))
+                    LinearGradient(colors: [.white.opacity(0.16), .clear], startPoint: .top, endPoint: .center)
                 }
+                .clipShape(shape)
             }
         } else {
             content.glassChip(in: shape, tint: tint, stain: stain)
@@ -2038,6 +2133,9 @@ struct Tile: View, Equatable {
     /// To edit later: nil, false (waiting) or true (an edit file sits next to it).
     var edited: Bool? = nil
     var onStack: () -> Void = {}
+    /// The blurred photo its chips show through, once made (see ChipBackdrop).
+    @State private var backdrop: CGImage?
+    @Environment(\.colorScheme) private var scheme
 
     /// What the tile shows; the stack action is left out (it follows the entry, which `stack` and `photo` cover).
     /// The grid redraws for every change of the model (a mark, the status line, a sharpness score): tiles whose
@@ -2088,7 +2186,8 @@ struct Tile: View, Equatable {
         VStack(spacing: 0) {
             ZStack {
                 Color.black.opacity(0.25)
-                PreviewImage(url: photo.previewURL ?? photo.raw, maxPixels: 720, rawOnly: photo.jpeg == nil)
+                PreviewImage(url: photo.previewURL ?? photo.raw, maxPixels: 720, rawOnly: photo.jpeg == nil,
+                             onBackdrop: { b in if b !== backdrop { backdrop = b } })
                     .opacity(mark == .reject ? 0.35 : 1)
             }
             .frame(maxWidth: .infinity)
@@ -2132,6 +2231,13 @@ struct Tile: View, Equatable {
                         .padding(6)
                 }
             }
+            // The chips' backdrop: what lies under them, in the photo area's own coordinates. The card colour is
+            // resolved here, as the chips draw themselves in the dark appearance whatever the window's.
+            .environment(\.chipBackdrop, ChipBackdrop(
+                image: backdrop ?? (photo.previewURL ?? photo.raw).flatMap { Previews.shared.cachedBackdrop($0) },
+                card: Palette.card(open: isOpenFrame, dark: scheme == .dark),
+                opacity: mark == .reject ? 0.35 : 1))
+            .coordinateSpace(name: ChipBackdrop.space)
             HStack(spacing: 6) {
                 if case .frame(let i, let n)? = stack {
                     Button(action: onStack) {
@@ -2173,8 +2279,7 @@ enum Motion {
     }
 }
 
-/// The grid's chips are flat while it scrolls and glass when it stops. A modifier of its own, so the grid's body stays
-/// small enough for the compiler.
+/// The grid's chips are baked while it scrolls and real glass when it stops. A modifier of its own, so the grid's body stays small enough for the compiler.
 struct GridChips: ViewModifier {
     @State private var scrolling = false
     func body(content: Content) -> some View {
@@ -2186,7 +2291,7 @@ struct GridChips: ViewModifier {
                     if now != scrolling { scrolling = now }
                 }
         } else {
-            content.environment(\.chipStyle, ChipStyle.grid(scrolling: true))     // no scroll phase: flat chips, as before
+            content.environment(\.chipStyle, ChipStyle.grid(scrolling: true))     // no scroll phase: baked chips
         }
     }
 }
@@ -2565,34 +2670,26 @@ struct ToolbarProgress: View {
     }
 }
 
-/// The new photos' heading, first in the grid ("sections" style), as Mail heads unread mail: what they are, how far
-/// you are, and the way to say you're done.
+/// The new photos' heading, first in the grid ("sections" style): a section header as Photos and Mail have them, a title
+/// with its count and a plain text button at the trailing edge (Mail's "Mark All as Read"). The accent colour is the
+/// one thing that sets it apart from the day headings below.
 struct NewHeader: View {
     @EnvironmentObject var model: CullModel
     let count: Int
 
     var body: some View {
-        HStack(alignment: .center, spacing: 10) {
-            // An icon as tall as the two lines of text beside it (the heading already says what this is).
-            Image(systemName: "photo.stack")
-                .symbolRenderingMode(.monochrome)
-                .symbolVariant(.none)       // the outline, never the filled variant
-                .font(.system(size: 28, weight: .thin))
-                .foregroundStyle(.secondary)
-                .frame(width: 38)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 1) {
-                Text("New").font(.system(size: 20, weight: .bold))
-                Text("\(count.formatted()) photo\(count == 1 ? "" : "s") imported since you last sorted")
-                    .font(.callout).foregroundStyle(.secondary)
-            }
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text("New").font(.title2.weight(.bold)).foregroundStyle(Color.accentColor)
+            Text("\(count.formatted()) photo\(count == 1 ? "" : "s") imported since you last sorted")
+                .font(.callout).foregroundStyle(.secondary)
             Spacer(minLength: 12)
-            Button { model.markAllSorted() } label: { Text("Mark All as Sorted") }
-                .controlSize(.small)
+            Button("Mark All as Sorted") { model.markAllSorted() }
+                .buttonStyle(.plain).foregroundStyle(Color.accentColor).font(.callout)
                 .help("You're done with these: they join the sorted photos, and only the next card's photos show as new")
         }
         .padding(.horizontal, 2).padding(.top, 2)
         .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isHeader)
         .accessibilityLabel("New: \(count) photos imported since you last sorted")
     }
 }
@@ -4195,7 +4292,8 @@ struct KeyHelp: View {
     var compact = false
     private var keys: [(String, String)] {
         if compact { return [] }
-        return loupe ? [("P", "pick"), ("X", "delete both"), ("Z", "100%"), ("Esc", "grid")]
+        // Z toggles, so its label says what it does next, not what is showing (the status line says that).
+        return loupe ? [("P", "pick"), ("X", "delete both"), ("Z", model.actualSize ? "zoom out" : "zoom in"), ("Esc", "grid")]
                      : [("P", "pick"), ("X", "delete both"), ("E", "to edit"), ("Space", "look closer")]
     }
     var body: some View {
