@@ -2124,7 +2124,7 @@ struct StackChip: View {
 
 /// MOCKUP ONLY (never merged): FUJI_CULL_MOCK=A|B|C swaps the grid's glass chips for one of three alternatives.
 enum ChipMock {
-    static let style: String? = ProcessInfo.processInfo.environment["FUJI_CULL_MOCK"]
+    static let style: String? = ProcessInfo.processInfo.environment["FUJI_CULL_MOCK"].flatMap { $0 == "none" ? nil : $0 }
     static func glyph(_ mark: Mark?, edited: Bool?) -> [(String, Color)] {
         var g: [(String, Color)] = []
         switch mark {
@@ -2298,7 +2298,8 @@ struct Tile: View, Equatable {
                 Spacer(minLength: 2)
                 if ChipMock.style == "B" {
                     ForEach(Array(ChipMock.glyph(mark, edited: edited).enumerated()), id: \.offset) { i, x in
-                        let label = (i == 0 && mark != nil) ? mark!.label(for: photo) : (edited == true ? "Edited" : "To Edit")
+                        let short: [Mark: String] = [.pick: "Pick", .reject: "Delete", .jpegOnly: "JPEG only", .rawOnly: "RAW only"]
+                        let label = (i == 0 && mark != nil) ? (short[mark!] ?? mark!.label(for: photo)) : (edited == true ? "Edited" : "To Edit")
                         HStack(spacing: 3) {
                             Image(systemName: x.0).foregroundStyle(x.1)
                             Text(label).lineLimit(1).fixedSize()
