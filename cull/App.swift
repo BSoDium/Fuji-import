@@ -1893,7 +1893,7 @@ struct HalvesBadges: View {
 enum ChipStyle: String {
     case glass, baked
     static func grid(scrolling: Bool) -> ChipStyle {
-        switch UserDefaults.standard.string(forKey: "gridChips") {
+        switch ProcessInfo.processInfo.environment["FUJI_CULL_GRIDCHIPS"] ?? UserDefaults.standard.string(forKey: "gridChips") {
         case "baked": return .baked
         case "glass": return .glass
         default: return scrolling ? .baked : .glass
@@ -2122,23 +2122,6 @@ struct StackChip: View {
     }
 }
 
-/// MOCKUP ONLY (never merged): FUJI_CULL_MOCK=A|B|C swaps the grid's glass chips for one of three alternatives.
-enum ChipMock {
-    static let style: String? = ProcessInfo.processInfo.environment["FUJI_CULL_MOCK"].flatMap { $0 == "none" ? nil : $0 }
-    static func glyph(_ mark: Mark?, edited: Bool?) -> [(String, Color)] {
-        var g: [(String, Color)] = []
-        switch mark {
-        case .pick?: g.append(("star.fill", .yellow))
-        case .reject?: g.append(("trash.fill", .red))
-        case .jpegOnly?: g.append(("photo.fill", .orange))
-        case .rawOnly?: g.append(("camera.aperture", .orange))
-        case nil: break
-        }
-        if let edited { g.append((edited ? "checkmark.circle.fill" : "pencil.circle.fill", edited ? .green : .blue)) }
-        return g
-    }
-}
-
 struct Tile: View, Equatable {
     let photo: Photo
     let mark: Mark?
@@ -2210,36 +2193,10 @@ struct Tile: View, Equatable {
             .frame(maxWidth: .infinity)
             .aspectRatio(3 / 2, contentMode: .fit)    // the X-T4's shape: landscape photos fill the tile exactly
             .clipped()
-            .overlay {
-                let g = ChipMock.glyph(mark, edited: edited)
-                switch ChipMock.style {
-                case "A":
-                    if !g.isEmpty {
-                        VStack(spacing: 0) {
-                            Spacer()
-                            LinearGradient(colors: [.clear, .black.opacity(0.5)], startPoint: .top, endPoint: .bottom).frame(height: 44)
-                        }.allowsHitTesting(false)
-                        HStack(spacing: 6) {
-                            ForEach(Array(g.enumerated()), id: \.offset) { _, x in
-                                Image(systemName: x.0).font(.system(size: 14, weight: .semibold)).foregroundStyle(x.1)
-                            }
-                        }
-                        .shadow(color: .black.opacity(0.5), radius: 1.5, y: 0.5)
-                        .padding(8).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-                    }
-                case "B":
-                    if let first = g.first, mark != nil {
-                        Image(systemName: first.0).font(.system(size: 14, weight: .semibold)).foregroundStyle(first.1)
-                            .shadow(color: .black.opacity(0.55), radius: 2, y: 0.5)
-                            .padding(8).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    }
-                default: EmptyView()
-                }
-            }
             .overlay(alignment: .topLeading) {
                 HStack(spacing: 4) {
-                    if ChipMock.style == nil, let mark { MarkLabel(mark: mark, photo: photo) }
-                    if ChipMock.style == nil, let edited {
+                    if let mark { MarkLabel(mark: mark, photo: photo) }
+                    if let edited {
                         GlassChip(text: edited ? "Edited" : "To Edit", symbol: edited ? "checkmark" : "pencil",
                                   tint: edited ? .green : .blue, stain: .faint)
                     }
@@ -2248,7 +2205,7 @@ struct Tile: View, Equatable {
             }
             .overlay(alignment: .bottomLeading) {
                 // Not on a closed stack: its cover is already the sharpest frame, and the stack's own chips fill that corner.
-                if ChipMock.style == nil, let hint, !isClosedStack { SharpnessBadge(hint: hint).padding(6) }
+                if let hint, !isClosedStack { SharpnessBadge(hint: hint).padding(6) }
             }
             .overlay(alignment: .bottomTrailing) {
                 if case .closed(let n, let summary)? = stack {
@@ -2296,16 +2253,6 @@ struct Tile: View, Equatable {
                 }
                 Text(photo.stem).font(.system(size: 11, design: .monospaced)).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 2)
-                if ChipMock.style == "B" {
-                    ForEach(Array(ChipMock.glyph(mark, edited: edited).enumerated()), id: \.offset) { i, x in
-                        let short: [Mark: String] = [.pick: "Pick", .reject: "Delete", .jpegOnly: "JPEG only", .rawOnly: "RAW only"]
-                        let label = (i == 0 && mark != nil) ? (short[mark!] ?? mark!.label(for: photo)) : (edited == true ? "Edited" : "To Edit")
-                        HStack(spacing: 3) {
-                            Image(systemName: x.0).foregroundStyle(x.1)
-                            Text(label).lineLimit(1).fixedSize()
-                        }.font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
-                    }
-                }
                 if !photo.others.isEmpty {
                     Image(systemName: "paperclip").font(.system(size: 10))
                         .help("Also here (never moved): " + photo.others.map(\.lastPathComponent).joined(separator: ", "))
@@ -2317,11 +2264,6 @@ struct Tile: View, Equatable {
         }
         // The frames of an open burst sit on a slightly lighter card, so the burst reads as one run in the grid.
         .background(isOpenFrame ? Palette.openTile : Palette.tile)
-        .overlay(alignment: .leading) {
-            if ChipMock.style == "C", let c = ChipMock.glyph(mark, edited: edited).first?.1 {
-                Rectangle().fill(c).frame(width: 4)
-            }
-        }
         .clipShape(RoundedRectangle(cornerRadius: 6))
         .overlay(RoundedRectangle(cornerRadius: 6)
             .strokeBorder(selected ? Color.accentColor : Color.primary.opacity(0.07), lineWidth: selected ? 2.5 : 1))

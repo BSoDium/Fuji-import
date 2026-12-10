@@ -37,8 +37,13 @@ kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
 echo "demo library: $(find "$WORK/base" -type f | wc -l | tr -d ' ') files"
 
 for look in light dark; do
-    for m in none A B C; do
-        shot "mock-$m" "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_BENCH_MARKS=0.3 FUJI_CULL_MOCK="$m"
+    for m in glass baked; do
+        shot "chips-$m" "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_BENCH_MARKS=0.3 FUJI_CULL_GRIDCHIPS="$m"
     done
+done
+# Scroll cost on this runner (software-rendered, material standing in for glass): late frames while flinging a heavily marked grid.
+for m in glass baked; do
+    shot "scroll-$m" light FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_BENCH_MARKS=0.5 FUJI_CULL_GRIDCHIPS="$m" FUJI_CULL_SCROLL_BENCH=8
+    echo "== scroll $m"; cat "$OUT/scroll-$m-light.txt"
 done
 ls "$OUT"
