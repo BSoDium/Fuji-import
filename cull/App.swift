@@ -1958,6 +1958,8 @@ struct ChipBackground<S: Shape>: ViewModifier {
     let tint: Color?
     let stain: GlassChip.Stain
 
+    private var hasBackdrop: Bool { if case .some = backdrop { return true } else { return false } }
+
     static var rim: LinearGradient {
         LinearGradient(stops: [
             .init(color: .white.opacity(0.55), location: 0),
@@ -1978,7 +1980,7 @@ struct ChipBackground<S: Shape>: ViewModifier {
                     // Live glass is flat inside: a calm dark base and the stain, no gradient, no inner shading.
                     // Measured against captures of real glass at rest, the old extra dimming made the baked chip
                     // far darker and duller than the glass it hands over to, so the base is as light as the glass's own.
-                    Color.black.opacity(backdrop == nil ? 0.4 : 0.12)
+                    Color.black.opacity(hasBackdrop ? 0.12 : 0.4)
                     if let tint { tint.opacity(stain.fill + stain.glass * 0.7) }
                 }
                 .clipShape(shape)
