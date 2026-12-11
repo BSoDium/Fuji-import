@@ -1980,7 +1980,7 @@ struct ChipBackground<S: InsettableShape>: ViewModifier {
                     // Live glass is flat inside: a calm dark base and the stain, no gradient, no inner shading.
                     // Measured against captures of real glass at rest, the old extra dimming made the baked chip
                     // far darker and duller than the glass it hands over to, so the base is as light as the glass's own.
-                    Color.black.opacity(hasBackdrop ? 0.12 : 0.4)
+                    Color.black.opacity(hasBackdrop ? 0.2 : 0.4)
                     if let tint { tint.opacity(stain.fill + stain.glass * 0.7) }
                 }
                 .clipShape(shape)
