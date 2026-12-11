@@ -1951,7 +1951,7 @@ extension EnvironmentValues {
 /// A chip's background: live glass (stained with its colour) or, in the grid, the same glass baked: the blurred
 /// photo under it, the glass's dark base and stain, a lit top edge. It reads the same as live glass at a glance,
 /// from the first frame, and costs nothing to scroll.
-struct ChipBackground<S: Shape>: ViewModifier {
+struct ChipBackground<S: InsettableShape>: ViewModifier {
     @Environment(\.chipStyle) private var style
     @Environment(\.chipBackdrop) private var backdrop
     let shape: S
@@ -1995,7 +1995,7 @@ struct ChipBackground<S: Shape>: ViewModifier {
 }
 
 extension View {
-    func chipBackground<S: Shape>(in shape: S, tint: Color? = nil, stain: GlassChip.Stain = .standard) -> some View {
+    func chipBackground<S: InsettableShape>(in shape: S, tint: Color? = nil, stain: GlassChip.Stain = .standard) -> some View {
         modifier(ChipBackground(shape: shape, tint: tint, stain: stain))
     }
 
