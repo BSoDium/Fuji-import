@@ -1962,11 +1962,11 @@ struct ChipBackground<S: InsettableShape>: ViewModifier {
 
     static var rim: LinearGradient {
         LinearGradient(stops: [
-            .init(color: .white.opacity(0.55), location: 0),
-            .init(color: .white.opacity(0.16), location: 0.28),
-            .init(color: .white.opacity(0.10), location: 0.5),
-            .init(color: .white.opacity(0.16), location: 0.72),
-            .init(color: .white.opacity(0.42), location: 1),
+            .init(color: .white.opacity(0.30), location: 0),
+            .init(color: .white.opacity(0.07), location: 0.3),
+            .init(color: .white.opacity(0.05), location: 0.5),
+            .init(color: .white.opacity(0.07), location: 0.7),
+            .init(color: .white.opacity(0.24), location: 1),
         ], startPoint: .top, endPoint: .bottom)
     }
 
@@ -1987,7 +1987,7 @@ struct ChipBackground<S: InsettableShape>: ViewModifier {
             }
             // The rim is what makes it glass: a thin specular edge, brightest along the top and the bottom,
             // faint down the sides, as real glass catches the light.
-            .overlay(shape.strokeBorder(Self.rim, lineWidth: 0.75))
+            .overlay(shape.strokeBorder(Self.rim, lineWidth: 0.5))
         } else {
             content.glassChip(in: shape, tint: tint, stain: stain)
         }
