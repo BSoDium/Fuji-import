@@ -949,6 +949,22 @@ enum Stacks {
         return out
     }
 
+    /// `entries` (in time order) turned round for a grid with the newest photos on top. Each entry stays where its
+    /// first frame was; the frames of an open stack keep their own order, so a burst still reads frame 1 to n.
+    static func newestFirst(_ entries: [Entry]) -> [Entry] {
+        let rev = Array(entries.reversed())
+        var out: [Entry] = []
+        var i = 0
+        while i < rev.count {
+            guard case .frame(_, _, _, let key) = rev[i] else { out.append(rev[i]); i += 1; continue }
+            var j = i
+            while j < rev.count, case .frame(_, _, _, let k) = rev[j], k == key { j += 1 }
+            out += rev[i..<j].reversed()
+            i = j
+        }
+        return out
+    }
+
     static func cover(_ frames: [String], scores: [String: Double]) -> String {
         let s = frames.compactMap { scores[$0] }
         guard s.count == frames.count, let best = s.max() else { return frames.first ?? "" }

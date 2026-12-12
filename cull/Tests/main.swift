@@ -633,6 +633,16 @@ test("stacks: one entry per burst, cover is the sharpest, every shown photo in e
     check(o.flatMap(\.photos) == shown, "open: nothing lost")
 }
 
+test("newest first: entries turned round, an open stack's frames keep their order") {
+    let bursts = [["a"], ["b", "c", "d"], ["e", "f"], ["g"]]
+    let shown = ["a", "b", "c", "d", "e", "f", "g"]
+    let c = Stacks.newestFirst(Stacks.entries(shown: shown, bursts: bursts, open: [], scores: [:]))
+    check(c.map(\.id) == ["g", "e", "b", "a"], "closed: \(c.map(\.id))")
+    check(Set(c.flatMap(\.photos)) == Set(shown), "nothing lost")
+    let o = Stacks.newestFirst(Stacks.entries(shown: shown, bursts: bursts, open: ["b"], scores: [:]))
+    check(o.map(\.id) == ["g", "e", "b", "c", "d", "a"], "open: \(o.map(\.id))")
+}
+
 test("stacks under a filter: only shown frames, a lone survivor is a plain photo, the key stays the burst's") {
     let bursts = [["b", "c", "d"], ["e", "f"]]
     let e = Stacks.entries(shown: ["c", "d", "f"], bursts: bursts, open: [], scores: [:])
