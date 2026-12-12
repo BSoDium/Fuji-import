@@ -487,6 +487,7 @@ final class CullModel: ObservableObject {
 
     init() {
         Self.current = self
+        WidgetCounts.shared.follow(self)     // the desktop widget: see widget/README.md
         // `open -a "Fuji Cull" --args --demo` opens the demo library (generated photos, nothing real is touched).
         if CommandLine.arguments.contains("--demo") || ProcessInfo.processInfo.environment["FUJI_CULL_DEMO"] == "1" {
             DispatchQueue.main.async { self.openDemo() }
