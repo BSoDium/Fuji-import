@@ -1951,12 +1951,24 @@ extension EnvironmentValues {
 /// A chip's background: live glass (stained with its colour) or, in the grid, the same glass baked: the blurred
 /// photo under it, the glass's dark base and stain, a lit top edge. It reads the same as live glass at a glance,
 /// from the first frame, and costs nothing to scroll.
-struct ChipBackground<S: Shape>: ViewModifier {
+struct ChipBackground<S: InsettableShape>: ViewModifier {
     @Environment(\.chipStyle) private var style
     @Environment(\.chipBackdrop) private var backdrop
     let shape: S
     let tint: Color?
     let stain: GlassChip.Stain
+
+    private var hasBackdrop: Bool { if case .some = backdrop { return true } else { return false } }
+
+    static var rim: LinearGradient {
+        LinearGradient(stops: [
+            .init(color: .white.opacity(0.30), location: 0),
+            .init(color: .white.opacity(0.07), location: 0.3),
+            .init(color: .white.opacity(0.05), location: 0.5),
+            .init(color: .white.opacity(0.07), location: 0.7),
+            .init(color: .white.opacity(0.24), location: 1),
+        ], startPoint: .top, endPoint: .bottom)
+    }
 
     func body(content: Content) -> some View {
         if style == .baked {
@@ -1964,19 +1976,18 @@ struct ChipBackground<S: Shape>: ViewModifier {
                 ZStack {
                     if let backdrop {
                         ChipBackdrop.Layer(backdrop: backdrop)
-                        // Live glass in the dark appearance darkens a bright sky under it by itself: here that is
-                        // this dimming, so the pale label keeps its contrast over a light photo.
-                        Color.black.opacity(0.42)
-                    } else {
-                        Color.black.opacity(0.55)       // no photo to show through: a calm dark fill
                     }
-                    // The live chip's stain: the colour laid on the glass, plus some of the glass's own tint.
-                    if let tint { tint.opacity(stain.fill + stain.glass * 0.25) }
-                    // The light glass catches along its top edge.
-                    LinearGradient(colors: [.white.opacity(0.16), .clear], startPoint: .top, endPoint: .center)
+                    // Live glass is flat inside: a calm dark base and the stain, no gradient, no inner shading.
+                    // Measured against captures of real glass at rest, the old extra dimming made the baked chip
+                    // far darker and duller than the glass it hands over to, so the base is as light as the glass's own.
+                    Color.black.opacity(hasBackdrop ? 0.2 : 0.4)
+                    if let tint { tint.opacity(stain.fill + stain.glass * 0.7) }
                 }
                 .clipShape(shape)
             }
+            // The rim is what makes it glass: a thin specular edge, brightest along the top and the bottom,
+            // faint down the sides, as real glass catches the light.
+            .overlay(shape.strokeBorder(Self.rim, lineWidth: 0.5))
         } else {
             content.glassChip(in: shape, tint: tint, stain: stain)
         }
@@ -1984,7 +1995,7 @@ struct ChipBackground<S: Shape>: ViewModifier {
 }
 
 extension View {
-    func chipBackground<S: Shape>(in shape: S, tint: Color? = nil, stain: GlassChip.Stain = .standard) -> some View {
+    func chipBackground<S: InsettableShape>(in shape: S, tint: Color? = nil, stain: GlassChip.Stain = .standard) -> some View {
         modifier(ChipBackground(shape: shape, tint: tint, stain: stain))
     }
 
@@ -2043,6 +2054,7 @@ struct GlassChip: View {
     let symbol: String
     let tint: Color
     var stain: Stain = .standard
+    @Environment(\.chipStyle) private var style
 
     /// The label colour: the system colour lifted toward white, so it stays legible on its own stained glass and
     /// reads softer than the raw system colour. Dark appearance is forced on the chip so the glass stays dark
@@ -2060,7 +2072,7 @@ struct GlassChip: View {
         .padding(.horizontal, 8).padding(.vertical, 4)
         .chipBackground(in: Capsule(), tint: tint, stain: stain)
         // The lit edge glass has on screen, which the stain alone flattens.
-        .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
+        .overlay { if style != .baked { Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5) } }
         .environment(\.colorScheme, .dark)
     }
 }
@@ -2282,13 +2294,24 @@ enum Motion {
 /// The grid's chips are baked while it scrolls and real glass when it stops. A modifier of its own, so the grid's body stays small enough for the compiler.
 struct GridChips: ViewModifier {
     @State private var scrolling = false
+    @State private var settle: Task<Void, Never>?
     func body(content: Content) -> some View {
         if #available(macOS 15, *) {
             content
                 .environment(\.chipStyle, ChipStyle.grid(scrolling: scrolling))
                 .onScrollPhaseChange { _, phase in
-                    let now = phase != .idle
-                    if now != scrolling { scrolling = now }
+                    // Baked the moment scrolling starts; real glass only once it has been still for a moment. A mouse
+                    // wheel goes idle between every notch, which would otherwise swap the two looks back and forth.
+                    if phase != .idle {
+                        settle?.cancel(); settle = nil
+                        if !scrolling { scrolling = true }
+                    } else if scrolling, settle == nil {
+                        settle = Task { @MainActor in
+                            try? await Task.sleep(nanoseconds: 350_000_000)
+                            guard !Task.isCancelled else { return }
+                            scrolling = false; settle = nil
+                        }
+                    }
                 }
         } else {
             content.environment(\.chipStyle, ChipStyle.grid(scrolling: true))     // no scroll phase: baked chips
