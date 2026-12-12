@@ -2294,13 +2294,24 @@ enum Motion {
 /// The grid's chips are baked while it scrolls and real glass when it stops. A modifier of its own, so the grid's body stays small enough for the compiler.
 struct GridChips: ViewModifier {
     @State private var scrolling = false
+    @State private var settle: Task<Void, Never>?
     func body(content: Content) -> some View {
         if #available(macOS 15, *) {
             content
                 .environment(\.chipStyle, ChipStyle.grid(scrolling: scrolling))
                 .onScrollPhaseChange { _, phase in
-                    let now = phase != .idle
-                    if now != scrolling { scrolling = now }
+                    // Baked the moment scrolling starts; real glass only once it has been still for a moment. A mouse
+                    // wheel goes idle between every notch, which would otherwise swap the two looks back and forth.
+                    if phase != .idle {
+                        settle?.cancel(); settle = nil
+                        if !scrolling { scrolling = true }
+                    } else if scrolling, settle == nil {
+                        settle = Task { @MainActor in
+                            try? await Task.sleep(nanoseconds: 350_000_000)
+                            guard !Task.isCancelled else { return }
+                            scrolling = false; settle = nil
+                        }
+                    }
                 }
         } else {
             content.environment(\.chipStyle, ChipStyle.grid(scrolling: true))     // no scroll phase: baked chips
