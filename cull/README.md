@@ -70,6 +70,10 @@ Fuji Cull never writes to the photo folder except by moving files to and from th
 
 **Sharpness hint.** Photos taken within 2 seconds of each other form a burst. Each JPEG is measured (fine detail, at 1600 pixels) and, within a burst, the sharpest frame gets a green "Sharpest" and frames with under 55% of its detail an orange "Soft?". The large view shows the percentage. Scores only compare frames of one burst; a single photo gets no hint.
 
+## Icon
+
+The drawing is `icon/fuji-cull-icon.af` (Affinity). After editing it, export it as `icon/fuji-cull-icon.svg` with "SVG (for export)", keeping the layer names, then run `swift make_icon.swift --layers AppIcon.icon/Assets`. Dark colours are set in `AppIcon.icon/icon.json`.
+
 ## Not tested, or guesses
 
 - **Trash inside Nextcloud's folder.** How Nextcloud's File Provider handles `trashItem` (Mac Trash, then server delete and server trash bin) and Put Back (upload again) is assumed, not tried. If the provider deletes for good, Undo says the files couldn't be restored; it doesn't pretend.
