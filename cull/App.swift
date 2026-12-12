@@ -289,6 +289,13 @@ enum NewStyle: String, CaseIterable, Identifiable {
     }
 }
 
+/// Which way the grid runs in time: the newest photos on top (the default, as Photos and Mail), or the oldest.
+enum SortOrder: String, CaseIterable, Identifiable {
+    case newestFirst, oldestFirst
+    var id: String { rawValue }
+    var title: String { self == .newestFirst ? "Newest First" : "Oldest First" }
+}
+
 /// One part of the grid: the new photos, the sorted ones, or everything when the grid isn't split.
 struct GridPart {
     let part: GridLayout.Part?
@@ -427,6 +434,11 @@ final class CullModel: ObservableObject {
     @Published var openStacks: Set<String> = [] { didSet { layoutRevision &+= 1 } }
     private(set) var bursts: [[String]] = [] { didSet { layoutRevision &+= 1 } }
     private var burstOf: [String: [String]] = [:]
+    /// Which way the grid runs in time; day sections, stacks and the loupe's order follow it.
+    @Published var sortOrder = SortOrder(rawValue: UserDefaults.standard.string(forKey: "sortOrder") ?? "") ?? .newestFirst {
+        didSet { layoutRevision &+= 1; UserDefaults.standard.set(sortOrder.rawValue, forKey: "sortOrder") }
+    }
+
     /// Photos sorted in an earlier pass (see ReviewState); the rest are new.
     @Published private(set) var sortedIDs: Set<String> = [] { didSet { layoutRevision &+= 1 } }
     /// New photos looked at in this pass. Not part of the layout: looking at a photo never moves it.
@@ -565,16 +577,23 @@ final class CullModel: ObservableObject {
         if let c = partsCache, c.rev == layoutRevision { return c.value }
         let shown = visible.map(\.id)
         func entries(_ ids: [String]) -> [Stacks.Entry] {
-            guard stackBursts, filter == .all || filter == .unmarked else { return ids.map { .photo($0) } }
-            return Stacks.entries(shown: ids, bursts: bursts, open: openStacks, scores: sharpness)
+            let e: [Stacks.Entry]
+            if stackBursts, filter == .all || filter == .unmarked {
+                e = Stacks.entries(shown: ids, bursts: bursts, open: openStacks, scores: sharpness)
+            } else {
+                e = ids.map { .photo($0) }
+            }
+            return sortOrder == .newestFirst ? Stacks.newestFirst(e) : e
         }
         let value: [GridPart]
         let new = shown.filter { !sortedIDs.contains($0) }, old = shown.filter { sortedIDs.contains($0) }
         if !splits || new.isEmpty || old.isEmpty {
             value = [GridPart(part: nil, entries: entries(shown), count: shown.count, folded: false)]
         } else if newStyle == .divider {
-            value = [GridPart(part: .sorted, entries: entries(old), count: old.count, folded: false),
-                     GridPart(part: .new, entries: entries(new), count: new.count, folded: false)]
+            // The line sits between the two, so the new photos are on the side time runs to: last when oldest first.
+            let o = GridPart(part: .sorted, entries: entries(old), count: old.count, folded: false)
+            let n = GridPart(part: .new, entries: entries(new), count: new.count, folded: false)
+            value = sortOrder == .newestFirst ? [n, o] : [o, n]
         } else {
             value = [GridPart(part: .new, entries: entries(new), count: new.count, folded: false),
                      GridPart(part: .sorted, entries: showSorted ? entries(old) : [], count: old.count, folded: !showSorted)]
@@ -585,7 +604,7 @@ final class CullModel: ObservableObject {
     private var partsCache: (rev: Int, value: [GridPart])?
 
     /// What the parts are, for the grid to see when they change (the first listing's baseline, a style, a fold).
-    var partsKey: String { parts.map { "\($0.part.map { "\($0)" } ?? "-"):\($0.count):\($0.folded)" }.joined(separator: ",") }
+    var partsKey: String { parts.map { "\($0.part.map { "\($0)" } ?? "-"):\($0.count):\($0.folded)" }.joined(separator: ",") + ":" + sortOrder.rawValue }
 
     /// Every photo shown, in grid order, frame by frame: what the loupe steps through.
     var shownIDs: [String] {
@@ -2417,7 +2436,10 @@ struct GridPane: View {
 
     @ViewBuilder private func partHeader(_ part: GridPart) -> some View {
         switch (part.part, model.newStyle) {
-        case (.new?, .divider): NewLine(count: part.count)
+        case (.new?, .divider) where model.sortOrder == .oldestFirst: NewLine(count: part.count)
+        case (.new?, .divider): EmptyView()      // newest first: the line comes after the new photos
+        case (.sorted?, .divider):      // newest first: the new photos are above, the line closes them off
+            NewLine(count: model.parts.first { $0.part == .new }?.count ?? 0, above: true)
         case (.new?, _): NewHeader(count: part.count)
         case (.sorted?, .sections): SortedHeader(count: part.count, folded: part.folded)
         default: EmptyView()     // in the divider style the sorted photos come first, under no heading
@@ -2729,12 +2751,14 @@ struct SortedHeader: View {
 struct NewLine: View {
     @EnvironmentObject var model: CullModel
     let count: Int
+    /// The new photos are above the line (newest first) and not below it.
+    var above = false
 
     var body: some View {
         HStack(spacing: 10) {
             Wave().stroke(Color.accentColor.opacity(0.65), style: StrokeStyle(lineWidth: 1, lineCap: .round)).frame(width: 28, height: 3)
             // The arrow says what the line means: everything from here down is new.
-            Label("New · \(count.formatted()) photo\(count == 1 ? "" : "s")", systemImage: "arrow.down")
+            Label("New · \(count.formatted()) photo\(count == 1 ? "" : "s")", systemImage: above ? "arrow.up" : "arrow.down")
                 .font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
                 .padding(.horizontal, 9).padding(.vertical, 3)
                 .background(Capsule().fill(Color.accentColor))
@@ -4356,6 +4380,11 @@ struct FilterBar: View {
 
     private var viewMenu: some View {
         Menu {
+            Picker("Sort", selection: Binding(get: { model.sortOrder }, set: { v in withAnimation(Motion.stack) { model.sortOrder = v } })) {
+                ForEach(SortOrder.allCases) { o in Text(o.title).tag(o) }
+            }
+            .pickerStyle(.inline)
+            Divider()
             Toggle("Group by Day", isOn: Binding(get: { model.groupByDay }, set: { v in withAnimation(Motion.stack) { model.groupByDay = v } }))
             Toggle("Stack Bursts", isOn: Binding(get: { model.stackBursts }, set: { v in withAnimation(Motion.stack) { model.stackBursts = v } }))
             Divider()
@@ -4838,6 +4867,9 @@ struct FujiCullApp: App {
                 Divider()
                 Button("Fit Photos to Window") { model.refit += 1 }.keyboardShortcut("k", modifiers: [.command, .option])
                 Divider()
+                Picker("Sort", selection: Binding(get: { model.sortOrder }, set: { model.sortOrder = $0 })) {
+                    ForEach(SortOrder.allCases) { o in Text(o.title).tag(o) }
+                }
                 Toggle("Group by Day", isOn: Binding(get: { model.groupByDay }, set: { model.groupByDay = $0 }))
                 Toggle("Stack Bursts", isOn: Binding(get: { model.stackBursts }, set: { model.stackBursts = $0 }))
                 Picker("New Photos", selection: Binding(get: { model.newStyle }, set: { model.newStyle = $0 })) {
@@ -4936,6 +4968,9 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Section("Grid") {
+                Picker("Sort", selection: $model.sortOrder) {
+                    ForEach(SortOrder.allCases) { o in Text(o.title).tag(o) }
+                }
                 Toggle("Group by day", isOn: $model.groupByDay)
                 Picker("New photos", selection: $model.newStyle) {
                     ForEach(NewStyle.allCases) { s in Text(s.title).tag(s) }
