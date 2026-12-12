@@ -167,6 +167,8 @@ It never deletes a photo that hasn't finished uploading, so it can't undo a "saf
 
 Fuji Cull is still a preview: it needs macOS 14 or later and a Mac with Apple silicon (M1 or later). To try it, download **Fuji-Cull-….zip** from the [latest release](https://github.com/BSoDium/Fuji-import/releases/latest), drag **Fuji Cull** into Applications, and open it as described in [Opening a downloaded app](#opening-a-downloaded-app-or-installer) (System Settings, or the Fuji Cull line for Terminal). If a release has no Fuji Cull download, it isn't ready yet.
 
+**Desktop widget.** Fuji Cull comes with a widget showing how many photos are left to sort. Open the app once, then right-click the desktop, choose **Edit Widgets** and search "Fuji". The numbers update while Fuji Cull is open.
+
 Fuji Cull isn't set up by the Fuji Import installer. More about it, and its keyboard keys, in [cull/README.md](cull/README.md).
 
 **Try it on a copy first.** *Help ▸ Open Demo Library* opens a library of made-up photos to practise on, without touching yours.

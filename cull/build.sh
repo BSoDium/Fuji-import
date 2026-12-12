@@ -18,7 +18,7 @@ fixtures)
 esac
 
 APP="$OUT/Fuji Cull.app"
-swiftc -O -target "$TARGET" -parse-as-library Core.swift App.swift Demo.swift -o "$OUT/Fuji Cull"
+swiftc -O -target "$TARGET" -parse-as-library Core.swift App.swift Demo.swift widget/WidgetCounts.swift -o "$OUT/Fuji Cull"
 rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 mv "$OUT/Fuji Cull" "$APP/Contents/MacOS/"
 rm -rf "$OUT/AppIcon.iconset"
@@ -58,6 +58,7 @@ fi
 # keychain (Xcode > Settings > Accounts > Manage Certificates > + > Apple Development); otherwise ad-hoc, which macOS
 # treats as a new app after every build.
 IDENTITY="${FUJI_CULL_SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Apple Development: [^"]*\)".*/\1/p' | head -n 1)}"
+SIGN_IDENTITY="${IDENTITY:--}" widget/build.sh "$APP"     # the desktop widget, inside the app
 if [ -n "$IDENTITY" ] && codesign --force --timestamp=none -s "$IDENTITY" "$APP" 2>"$OUT/codesign.log"; then
     echo "signed as $IDENTITY"
 else
