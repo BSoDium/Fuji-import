@@ -1928,8 +1928,6 @@ enum ChipStyle: String {
     /// What the grid uses when `gridChips` is unset.
     static let standard = ChipStyle.solid
     static func grid(scrolling: Bool) -> ChipStyle { override ?? standard }
-    /// The glass looks sample the photo behind a chip; the flat one doesn't need its blurred copy.
-    var needsBackdrop: Bool { self != .solid }
 }
 
 private struct ChipStyleKey: EnvironmentKey { static let defaultValue = ChipStyle.glass }
@@ -2003,13 +2001,16 @@ struct ChipBackground<S: InsettableShape>: ViewModifier {
 
     func body(content: Content) -> some View {
         if style == .solid {
-            // Flat and dark enough to read on any photo. One fill, no blur. Monochrome: colour only where it means
-            // something (red for what is deleted or failed), as in Apple's own apps.
+            // The blurred copy of the photo (ChipBackdrop: made once per thumbnail, an image per chip, so it costs
+            // nothing to scroll) under a dark base, so the chip is frosted, not see-through. Monochrome: colour only
+            // where it means something (red for what is deleted or failed), as in Apple's own apps.
             content.background {
                 ZStack {
-                    shape.fill(Color.black.opacity(0.72))
-                    if let tint, GlassChip.keepsColour(tint) { shape.fill(tint.opacity(0.32)) }
+                    if let backdrop { ChipBackdrop.Layer(backdrop: backdrop) }
+                    Color.black.opacity(hasBackdrop ? 0.5 : 0.72)
+                    if let tint, GlassChip.keepsColour(tint) { tint.opacity(0.32) }
                 }
+                .clipShape(shape)
             }
             .overlay(shape.strokeBorder(Color.white.opacity(0.16), lineWidth: 0.5))
         } else if style == .baked {
@@ -2105,6 +2106,8 @@ struct GlassChip: View {
     }
     /// The grid's chips are monochrome; red keeps its colour because it means the photo goes to the Trash or failed.
     static func keepsColour(_ tint: Color) -> Bool { tint == .red }
+    /// Only a chip that acts on click answers the pointer (the stack's count opens the stack); the others are labels.
+    var interactive = false
     @State private var hovering = false
 
     var body: some View {
@@ -2120,8 +2123,8 @@ struct GlassChip: View {
         // The lit edge glass has on screen, which the stain alone flattens.
         .overlay { if style == .glass { Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5) } }
         // Under the pointer a flat chip answers: a brighter rim and a hair larger (the tooltip follows).
-        .overlay { if style == .solid, hovering { Capsule().strokeBorder(.white.opacity(0.7), lineWidth: 1) } }
-        .scaleEffect(style == .solid && hovering ? 1.05 : 1)
+        .overlay { if style == .solid, interactive, hovering { Capsule().strokeBorder(.white.opacity(0.7), lineWidth: 1) } }
+        .scaleEffect(style == .solid && interactive && hovering ? 1.05 : 1)
         .animation(.easeOut(duration: 0.12), value: hovering)
         .onHover { hovering = $0 }
         .environment(\.colorScheme, .dark)
@@ -2181,7 +2184,7 @@ struct StackChip: View {
                     .help("\(summary.picks) other frame\(summary.picks == 1 ? " is" : "s are") picked")
             }
             Button(action: action) {
-                GlassChip(text: "\(count)", symbol: "square.stack.3d.down.right.fill", tint: .white, stain: .faint)
+                GlassChip(text: "\(count)", symbol: "square.stack.3d.down.right.fill", tint: .white, stain: .faint, interactive: true)
             }
             .buttonStyle(.plain)
             .help("A burst of \(count) frames, shown as one. Click or press S to see every frame.")
@@ -2255,7 +2258,7 @@ struct Tile: View, Equatable {
             ZStack {
                 Color.black.opacity(0.25)
                 PreviewImage(url: photo.previewURL ?? photo.raw, maxPixels: 720, rawOnly: photo.jpeg == nil,
-                             onBackdrop: !chipStyle.needsBackdrop ? nil : { b in if b !== backdrop { backdrop = b } })
+                             onBackdrop: { b in if b !== backdrop { backdrop = b } })
                     .opacity(mark == .reject ? 0.35 : 1)
             }
             .frame(maxWidth: .infinity)
@@ -4740,6 +4743,11 @@ struct ContentView: View {
         .focusEffectDisabled()
         .focused($focused)
         .onAppear { focused = true }
+        // Keys (Space, the arrows, the marks) all go through this view, so it takes the focus back if a click on a
+        // control inside the grid (a stack's count) moved it away, as the loupe once stopped opening after one.
+        .onChange(of: focused) { _, now in
+            if !now, model.trashStep == nil { DispatchQueue.main.async { focused = true } }
+        }
         .onKeyPress(phases: .down) { press in handle(press) }
         .onReceive(NotificationCenter.default.publisher(for: SelfSnapshot.trashDialog)) { _ in
             model.snapshotTrashDialog()
