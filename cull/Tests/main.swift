@@ -973,6 +973,24 @@ test("cloud drives: CloudStorage providers and iCloud Drive count, other folders
     check(CloudDrive.name("\(h)/Pictures") == nil, "no name outside")
 }
 
+test("Bulk.dragFiles") {
+    func ph(_ s: String, jpeg: Bool, raw: Bool) -> Photo {
+        Photo(id: s, stem: s, jpeg: jpeg ? URL(fileURLWithPath: "/x/\(s).JPG") : nil, raw: raw ? URL(fileURLWithPath: "/x/\(s).RAF") : nil, date: Date())
+    }
+    let photos = ["a": ph("a", jpeg: true, raw: true), "b": ph("b", jpeg: false, raw: true), "c1": ph("c1", jpeg: true, raw: true),
+                  "c2": ph("c2", jpeg: true, raw: false), "d": ph("d", jpeg: true, raw: false)]
+    let entries: [Stacks.Entry] = [.photo("a"), .photo("b"), .stack(cover: "c1", frames: ["c1", "c2"], key: "c1"), .photo("d")]
+    func names(_ sel: Set<String>, raw: Bool = false) -> [String] {
+        Bulk.dragFiles(selected: sel, entries: entries, preferRaw: raw) { photos[$0] }.map(\.lastPathComponent)
+    }
+    check(names(["a"]) == ["a.JPG"], "a pair drags its JPEG")
+    check(names(["a"], raw: true) == ["a.RAF"], "with the option key, its RAW")
+    check(names(["b"]) == ["b.RAF"], "a lone RAW drags the RAW")
+    check(names(["c2"]) == ["c1.JPG"], "a closed stack drags its cover only, even when a hidden frame is the one selected")
+    check(names(["d", "a", "b", "c1"]) == ["a.JPG", "b.RAF", "c1.JPG", "d.JPG"], "several: grid order, one file each")
+    check(names([]).isEmpty, "nothing selected, nothing dragged")
+}
+
 try? fm.removeItem(at: runRoot)
 print("\n\(passed) checks passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)
