@@ -1909,34 +1909,27 @@ struct HalvesBadges: View {
 /// marked folder crawl. So the grid's chips are real Liquid Glass while it is at rest, and while it scrolls they are
 /// baked: the same stained glass over a blurred copy of the tile's photo made once when the thumbnail loads
 /// (ChipBackdrop), which is an image per chip and costs next to nothing. The loupe keeps live glass.
-/// `gridChips` = "glass" or "baked" fixes one of those; unset, the grid uses `scrim`.
+/// `gridChips` = "glass" or "baked" brings back the old looks (to compare); unset, the grid uses `solid`.
 ///
-/// `scrim` is how Photos marks its thumbnails, and what Apple's guidance asks for: Liquid Glass is the layer of
-/// controls and navigation floating above the content, not something to put on every tile of the content itself
-/// ("Don't use Liquid Glass in the content layer", HIG ▸ Materials). So the grid's status marks are bare symbols
-/// over a soft dark gradient at the tile's edge, with a shadow for the odd bright photo: no chip, nothing to blur,
-/// nothing to swap while scrolling. What a mark means in words is in the caption row (the JPEG and RAW badges
-/// show which halves stay), in the tooltip, in VoiceOver and in the details panel. The loupe keeps live glass.
+/// Apple's guidance keeps Liquid Glass for the controls and navigation floating above content ("Don't use Liquid
+/// Glass in the content layer", HIG ▸ Materials), and a grid tile is content. So the grid's chips are flat: a dark
+/// base with the status colour on it, icon and word, one fill and nothing to blur or swap while scrolling. The
+/// loupe, a floating control over one photo, keeps live glass.
 enum ChipStyle: String {
-    case glass, baked, scrim, solid, caption
+    case glass, baked, solid
     /// The look chosen by `defaults write local.fuji-cull gridChips glass|baked` (to compare), nil when unset.
     static var override: ChipStyle? {
         switch UserDefaults.standard.string(forKey: "gridChips") {
         case "baked": return .baked
         case "glass": return .glass
-        case "scrim": return .scrim
-        case "solid": return .solid
-        case "caption": return .caption
         default: return nil
         }
     }
     /// What the grid uses when `gridChips` is unset.
     static let standard = ChipStyle.solid
-    static func grid(scrolling: Bool) -> ChipStyle {
-        override ?? standard
-    }
-    /// The glass looks sample the photo behind a chip; the others don't need its blurred copy.
-    var needsBackdrop: Bool { self == .glass || self == .baked }
+    static func grid(scrolling: Bool) -> ChipStyle { override ?? standard }
+    /// The glass looks sample the photo behind a chip; the flat one doesn't need its blurred copy.
+    var needsBackdrop: Bool { self != .solid }
 }
 
 private struct ChipStyleKey: EnvironmentKey { static let defaultValue = ChipStyle.glass }
@@ -2009,22 +2002,12 @@ struct ChipBackground<S: InsettableShape>: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        if style == .scrim {
-            // Nothing behind it: the tile's edge gradient carries the contrast.
-            content.shadow(color: .black.opacity(0.55), radius: 1.5, y: 0.5)
-        } else if style == .solid {
-            // Flat and opaque enough to read on any photo: a dark base with the status colour on it. One fill, no blur.
+        if style == .solid {
+            // Flat and dark enough to read on any photo, the status colour on it. One fill, no blur.
             content.background {
                 ZStack {
                     shape.fill(Color.black.opacity(0.62))
                     if let tint { shape.fill(tint.opacity(stain.fill + 0.14)) }
-                }
-            }
-        } else if style == .caption {
-            // Off the photo, on the tile's own card: a light wash of the status colour.
-            content.background {
-                ZStack {
-                    if let tint { shape.fill(tint.opacity(0.18)) } else { shape.fill(Color.primary.opacity(0.08)) }
                 }
             }
         } else if style == .baked {
@@ -2110,12 +2093,7 @@ struct GlassChip: View {
     let symbol: String
     let tint: Color
     var stain: Stain = .standard
-    /// In the grid's scrim style a chip is just its symbol: the words come with the tooltip and VoiceOver. A count
-    /// is the exception, as the number is the point.
-    var showsTextOnScrim = false
     @Environment(\.chipStyle) private var style
-    @Environment(\.colorScheme) private var scheme
-    private var symbolOnly: Bool { style == .scrim && !showsTextOnScrim }
 
     /// The label colour: the system colour lifted toward white, so it stays legible on its own stained glass and
     /// reads softer than the raw system colour. Dark appearance is forced on the chip so the glass stays dark
@@ -2124,18 +2102,17 @@ struct GlassChip: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            Image(systemName: symbol).foregroundStyle(style == .caption ? tint : labelColor)
-            if !symbolOnly { Text(text).foregroundStyle(style == .caption ? Color.primary.opacity(0.85) : labelColor) }
+            Image(systemName: symbol)
+            Text(text)
         }
         .foregroundStyle(labelColor)
-        .font(.system(size: style == .scrim ? 12 : 11, weight: .semibold))
+        .font(.system(size: 11, weight: .semibold))
         .imageScale(.small)
-        .padding(.horizontal, style == .scrim ? 3 : 8).padding(.vertical, 4)
+        .padding(.horizontal, 8).padding(.vertical, 4)
         .chipBackground(in: Capsule(), tint: tint, stain: stain)
         // The lit edge glass has on screen, which the stain alone flattens.
         .overlay { if style == .glass { Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5) } }
-        .help(symbolOnly ? text : "")
-        .environment(\.colorScheme, style == .caption ? scheme : .dark)
+        .environment(\.colorScheme, .dark)
     }
 }
 
@@ -2180,15 +2157,15 @@ struct StackChip: View {
         HStack(spacing: 4) {
             // A stack never hides that frames in it are marked: their marks are counted on the cover.
             if summary.removing > 0 {
-                GlassChip(text: "\(summary.removing)", symbol: "trash.fill", tint: .red, showsTextOnScrim: true)
+                GlassChip(text: "\(summary.removing)", symbol: "trash.fill", tint: .red)
                     .help("\(summary.removing) other frame\(summary.removing == 1 ? " is" : "s are") marked for removal")
             }
             if summary.picks > 0 {
-                GlassChip(text: "\(summary.picks)", symbol: "star.fill", tint: .yellow, stain: .faint, showsTextOnScrim: true)
+                GlassChip(text: "\(summary.picks)", symbol: "star.fill", tint: .yellow, stain: .faint)
                     .help("\(summary.picks) other frame\(summary.picks == 1 ? " is" : "s are") picked")
             }
             Button(action: action) {
-                GlassChip(text: "\(count)", symbol: "square.stack.3d.down.right.fill", tint: .white, stain: .faint, showsTextOnScrim: true)
+                GlassChip(text: "\(count)", symbol: "square.stack.3d.down.right.fill", tint: .white, stain: .faint)
             }
             .buttonStyle(.plain)
             .help("A burst of \(count) frames, shown as one. Click or press S to see every frame.")
@@ -2211,14 +2188,6 @@ struct Tile: View, Equatable {
     @State private var backdrop: CGImage?
     @Environment(\.colorScheme) private var scheme
     @Environment(\.chipStyle) private var chipStyle
-
-    /// Whether anything sits in the tile's top or bottom corners, so the scrim style knows where to darken.
-    private var hasTopChips: Bool {
-        if mark != nil || edited != nil || uploading { return true }
-        if let cloud, case .error = cloud { return true } else if cloud?.isPending == true { return true }
-        return false
-    }
-    private var hasBottomChips: Bool { isClosedStack || hint != nil }
 
     /// What the tile shows; the stack action is left out (it follows the entry, which `stack` and `photo` cover).
     /// The grid redraws for every change of the model (a mark, the status line, a sharpness score): tiles whose
@@ -2276,22 +2245,9 @@ struct Tile: View, Equatable {
             .frame(maxWidth: .infinity)
             .aspectRatio(3 / 2, contentMode: .fit)    // the X-T4's shape: landscape photos fill the tile exactly
             .clipped()
-            // Scrim style: a soft shade at the edge the symbols sit on, as Photos does, so they read on any photo.
-            .overlay(alignment: .top) {
-                if chipStyle == .scrim, hasTopChips {
-                    LinearGradient(colors: [.black.opacity(0.42), .clear], startPoint: .top, endPoint: .bottom)
-                        .frame(height: 38).allowsHitTesting(false)
-                }
-            }
-            .overlay(alignment: .bottom) {
-                if chipStyle == .scrim, hasBottomChips {
-                    LinearGradient(colors: [.clear, .black.opacity(0.42)], startPoint: .top, endPoint: .bottom)
-                        .frame(height: 38).allowsHitTesting(false)
-                }
-            }
             .overlay(alignment: .topLeading) {
                 HStack(spacing: 4) {
-                    if let mark, chipStyle != .caption { MarkLabel(mark: mark, photo: photo) }
+                    if let mark { MarkLabel(mark: mark, photo: photo) }
                     if let edited {
                         GlassChip(text: edited ? "Edited" : "To Edit", symbol: edited ? "checkmark" : "pencil",
                                   tint: edited ? .green : .blue, stain: .faint)
@@ -2349,7 +2305,6 @@ struct Tile: View, Equatable {
                 }
                 Text(photo.stem).font(.system(size: 11, design: .monospaced)).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 2)
-                if chipStyle == .caption, let mark { MarkLabel(mark: mark, photo: photo).fixedSize().layoutPriority(1) }
                 if !photo.others.isEmpty {
                     Image(systemName: "paperclip").font(.system(size: 10))
                         .help("Also here (never moved): " + photo.others.map(\.lastPathComponent).joined(separator: ", "))
