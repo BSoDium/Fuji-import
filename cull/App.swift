@@ -3630,10 +3630,14 @@ private extension String {
 }
 
 /// One thing to do with the selected photo: its icon, what it does and the key that does it. The details panel lists
-/// them, so each key is explained next to the photo it acts on. A row that is `checked` shows the state it sets (the
-/// photo's mark, being on To Edit) with the accent tint, as a selected row of a sidebar does.
+/// them, so each key is explained next to the photo it acts on. The row sits in an inset pill, as a menu item or a
+/// sidebar row does: the pill reaches past the panel's text column by its own padding, so the icon lines up with the
+/// section title above it. A row that is `checked` (the photo's mark, being on To Edit) is filled with the accent
+/// colour and drawn in white, as the selected row of a sidebar is. Symbols are monochrome; only an app's own icon has
+/// colour, with a hairline rim so it stands out from the panel.
 struct ActionRow: View {
-    enum Icon { case symbol(String, Color), app(NSImage) }
+    enum Icon { case symbol(String), app(NSImage) }
+    static let inset: CGFloat = 8
     let icon: Icon
     let title: String
     var detail: String?
@@ -3647,19 +3651,23 @@ struct ActionRow: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 8) {
-                iconView.frame(width: 20, height: 20)
+                iconView.frame(width: 20, height: 20, alignment: .leading)
                 VStack(alignment: .leading, spacing: 0) {
                     Text(title).lineLimit(1)
-                    if let detail { Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                    if let detail {
+                        Text(detail).font(.caption).lineLimit(1)
+                            .foregroundStyle(checked ? Color.white.opacity(0.8) : Color.secondary)
+                    }
                 }
                 Spacer(minLength: 8)
-                KeyCap(key: key, title: nil)
+                KeyCap(key: key, title: nil, onAccent: checked)
             }
             .font(.subheadline)
-            .padding(.horizontal, 6).padding(.vertical, 3)
-            .frame(minHeight: 26)
-            .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(checked ? Color.accentColor.opacity(0.14) : (hover && enabled ? Color.primary.opacity(0.06) : .clear)))
+            .foregroundStyle(checked ? Color.white : Color.primary)
+            .padding(.horizontal, Self.inset).padding(.vertical, 3)
+            .frame(minHeight: 28)
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(checked ? Color.accentColor : (hover && enabled ? Color.primary.opacity(0.08) : .clear)))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -3673,11 +3681,19 @@ struct ActionRow: View {
 
     @ViewBuilder private var iconView: some View {
         switch icon {
-        case .symbol(let name, let color):
-            Image(systemName: name).symbolRenderingMode(.monochrome).foregroundStyle(color)
-                .font(.system(size: 14))
+        case .symbol(let name):
+            Image(systemName: name).symbolRenderingMode(.monochrome).font(.system(size: 14))
         case .app(let image):
-            Image(nsImage: image).resizable().interpolation(.high)
+            // An app icon's picture has a margin of about a tenth around the artwork: drawn a little larger, so the
+            // artwork itself is 20 pt wide and starts at the frame's edge, with a rim hugging the artwork.
+            ZStack {
+                Image(nsImage: image).resizable().interpolation(.high).frame(width: 24.4, height: 24.4)
+                RoundedRectangle(cornerRadius: 4.6, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.22), lineWidth: 0.5)
+                    .frame(width: 20, height: 20)
+            }
+            .shadow(color: .black.opacity(0.18), radius: 1, y: 0.5)
+            .frame(width: 20, height: 20)
         }
     }
 }
@@ -3704,56 +3720,63 @@ struct InfoPanel: View {
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private static func style(_ m: Mark) -> (symbol: String, color: Color, tip: String) {
+    private static func style(_ m: Mark) -> (symbol: String, tip: String) {
         switch m {
-        case .pick: return ("star.fill", .yellow, "Keeps both files and counts the photo as sorted. Kept (⌘3) lists them. Pressing it again clears the mark.")
-        case .reject: return ("trash.fill", .red, "Marks both files for the Trash. Nothing moves until ⌘⌫.")
-        case .jpegOnly: return ("photo.fill", .orange, "Keeps the JPEG and marks the RAW for the Trash. Nothing moves until ⌘⌫.")
-        case .rawOnly: return ("camera.aperture", .orange, "Keeps the RAW (and adds it to To Edit) and marks the JPEG for the Trash. Nothing moves until ⌘⌫.")
+        case .pick: return ("star", "Keeps both files and counts the photo as sorted. Kept (⌘3) lists them. Pressing it again clears the mark.")
+        case .reject: return ("trash", "Marks both files for the Trash. Nothing moves until ⌘⌫.")
+        case .jpegOnly: return ("photo", "Keeps the JPEG and marks the RAW for the Trash. Nothing moves until ⌘⌫.")
+        case .rawOnly: return ("camera.aperture", "Keeps the RAW (and adds it to To Edit) and marks the JPEG for the Trash. Nothing moves until ⌘⌫.")
         }
     }
 
-    /// The marks and what each key does to this photo, the current one tinted.
+    /// The marks and what each key does to this photo, the current one filled with the accent colour.
     @ViewBuilder private func markRows(_ p: Photo) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             heading("Mark").padding(.bottom, 3)
             if let sel = model.selectionLine {
                 // The keys mark every selected photo, but a row shows one photo's mark: say so rather than mislead.
                 Text("\(sel). Use the keys to mark them together.").font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 6).padding(.bottom, 3)
+                    .fixedSize(horizontal: false, vertical: true).padding(.bottom, 3)
             }
+            // The rows reach past the text column by their own padding, so their icons line up with the heading.
+            VStack(alignment: .leading, spacing: 2) {
             ForEach(Mark.allCases, id: \.self) { m in
                 let st = Self.style(m)
-                ActionRow(icon: .symbol(st.symbol, st.color), title: m.label(for: p).replacingOccurrences(of: "Delete both", with: "Delete JPEG and RAW"),
+                ActionRow(icon: .symbol(st.symbol), title: m.label(for: p).replacingOccurrences(of: "Delete both", with: "Delete JPEG and RAW"),
                           key: m == .pick ? "K" : m == .reject ? "X" : m == .jpegOnly ? "J" : "R",
                           checked: !model.bulk && model.marks[p.id] == m, tip: st.tip) { model.mark(m) }
                     .disabled(model.bulk || !Session.valid(m, for: p))
             }
             if let frames = model.burstFrames(of: p.id) {
-                ActionRow(icon: .symbol("rectangle.stack.fill", .secondary), title: "Keep Only This Frame",
+                ActionRow(icon: .symbol("rectangle.stack"), title: "Keep Only This Frame",
                           detail: "Marks the other \(frames.count - 1) Delete both", key: "⇧K",
                           tip: "Keeps this frame and marks every other frame of the burst Delete both. One ⌘Z undoes it.") {
                     model.keepOnlyThisFrame()
                 }
                 .disabled(model.bulk)
             }
+            }
+            .padding(.horizontal, -ActionRow.inset)
         }
     }
 
     @ViewBuilder private func actionRows(_ p: Photo) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             heading("Actions").padding(.bottom, 3)
+            VStack(alignment: .leading, spacing: 2) {
             let file = p.raw ?? p.jpeg
-            let editorIcon: ActionRow.Icon = editor.map { ActionRow.Icon.app($0.icon) } ?? ActionRow.Icon.symbol("arrow.up.forward.app", .secondary)
+            let editorIcon: ActionRow.Icon = editor.map { ActionRow.Icon.app($0.icon) } ?? ActionRow.Icon.symbol("arrow.up.forward.app")
             ActionRow(icon: editorIcon,
                       title: "Open in \(editor?.name ?? "Affinity")", detail: file?.lastPathComponent, key: "A",
                       tip: "Opens the RAW, or the JPEG when there is no RAW.") { model.openInAffinity() }
                 .disabled(model.bulk)
             ActionRow(icon: .app(Self.finderIcon), title: "Show in Finder", key: "⇧⌘R") { model.showInFinder() }
-            ActionRow(icon: .symbol(model.toEdit.contains(p.id) ? "pencil.circle.fill" : "pencil.circle", .accentColor),
+            ActionRow(icon: .symbol("pencil.circle"),
                       title: "To Edit", key: "E", checked: !model.bulk && model.toEdit.contains(p.id),
                       tip: "Sets the photo aside to edit later (⌘5 lists them).") { model.toggleEdit() }
                 .disabled(model.bulk || model.marks[p.id] == .reject)
+            }
+            .padding(.horizontal, -ActionRow.inset)
         }
     }
 
@@ -3765,10 +3788,6 @@ struct InfoPanel: View {
                         .textSelection(.enabled)
                         .accessibilityAddTraits(.isHeader)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    markRows(p)
-                    Divider().opacity(0.5)
-                    actionRows(p)
-                    if !sections.isEmpty { Divider().opacity(0.5) }
                     ForEach(sections) { s in
                         VStack(alignment: .leading, spacing: 7) {
                             // Headings in sentence case and the label colour, as the inspectors of macOS 26 and 27
@@ -3800,6 +3819,11 @@ struct InfoPanel: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         if s.id != sections.last?.id { Divider().opacity(0.5) }
                     }
+                    // What can be done with the photo comes after what is known about it.
+                    if !sections.isEmpty { Divider().opacity(0.5) }
+                    markRows(p)
+                    Divider().opacity(0.5)
+                    actionRows(p)
                 } else {
                     ContentUnavailableView("No Photo Selected", systemImage: "photo",
                                            description: Text("Select a photo to see how it was taken and where its files are."))
@@ -4486,13 +4510,17 @@ struct KeyCap: View {
     let key: String
     let title: String?
     var small = true
+    /// On an accent-filled row: white text on a see-through white cap.
+    var onAccent = false
     var body: some View {
         HStack(spacing: 4) {
             Text(key).font((small ? Font.caption : Font.subheadline).weight(.semibold)).fontDesign(.rounded)
+                .foregroundStyle(onAccent ? Color.white : Color.primary)
                 .padding(.horizontal, small ? 4 : 5).padding(.vertical, small ? 1 : 1.5)
-                .background(Color(nsColor: .quaternarySystemFill), in: RoundedRectangle(cornerRadius: small ? 3 : 4, style: .continuous))
+                .background(onAccent ? Color.white.opacity(0.22) : Color(nsColor: .quaternarySystemFill),
+                            in: RoundedRectangle(cornerRadius: small ? 3 : 4, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: small ? 3 : 4, style: .continuous)
-                    .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.5))
+                    .strokeBorder(onAccent ? Color.white.opacity(0.4) : Color(nsColor: .separatorColor), lineWidth: 0.5))
             if let title { Text(title).font(small ? .caption : .callout) }
         }
         .accessibilityElement(children: .ignore)
