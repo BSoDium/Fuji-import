@@ -72,7 +72,7 @@ Fuji Cull never writes to the photo folder except by moving files to and from th
 
 ## Icon
 
-The drawing is `icon/fuji-cull-icon.af` (Affinity). After editing it, export it as `icon/fuji-cull-icon.svg` with "SVG (for export)", keeping the layer names, then run `swift make_icon.swift --layers AppIcon.icon/Assets`. Dark colours are set in `AppIcon.icon/icon.json`.
+The drawing is `icon/fuji-cull-icon.af` (Affinity). After editing it, export it as `icon/fuji-cull-icon.svg` with "SVG (for export)", keeping the layer names, then run `swift make_icon.swift --layers AppIcon.icon/Assets`. Dark colours are set in `AppIcon.icon/icon.json`. The drawing stays full bleed: the script trims the mountain to stop short of the tile's edge with rounded corners (`margin`, `corner`, `fillet` in `make_icon.swift`).
 
 ## Not tested, or guesses
 
