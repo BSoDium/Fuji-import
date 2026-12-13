@@ -1,6 +1,7 @@
 // What the widgets show. Apart from the widgets themselves so they can be drawn on their own.
 import AppKit
 import SwiftUI
+import WidgetKit
 
 /// What the app wrote (WidgetCounts.swift). Everything after `left` is missing in files from older versions.
 struct Counts: Codable {
