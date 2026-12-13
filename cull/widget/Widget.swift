@@ -15,9 +15,20 @@ struct CountsProvider: TimelineProvider {
             .appendingPathComponent("Library/Application Support/FujiCull/Widget")
     }
 
+    /// Fake data for checking every state (preview.sh): while this folder exists the widgets show it and nothing else.
+    /// An empty folder is the first-run state.
+    static var preview: URL? {
+        guard let preview = folder?.appendingPathComponent("preview"),
+              FileManager.default.fileExists(atPath: preview.path) else { return nil }
+        return preview
+    }
+
     static func read() -> Counts? {
-        guard let folder, var counts = (try? Data(contentsOf: folder.appendingPathComponent("counts.json")))
-            .flatMap({ try? JSONDecoder().decode(Counts.self, from: $0) }) else { return nil }
+        func decode(_ file: URL) -> Counts? {
+            (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(Counts.self, from: $0) }
+        }
+        if let preview { return decode(preview.appendingPathComponent("counts.json")) }
+        guard let folder, var counts = decode(folder.appendingPathComponent("counts.json")) else { return nil }
         // Fuji Import's note of what it copied since the app last counted.
         struct Hint: Decodable { let files: Int; let at: Double }
         if let hint = (try? Data(contentsOf: folder.appendingPathComponent("imported.json")))
@@ -28,7 +39,7 @@ struct CountsProvider: TimelineProvider {
     }
 
     static func thumbnail(_ file: String) -> NSImage? {
-        folder.flatMap { NSImage(contentsOf: $0.appendingPathComponent("thumbs/" + file)) }
+        (preview ?? folder).flatMap { NSImage(contentsOf: $0.appendingPathComponent("thumbs/" + file)) }
     }
 
     func placeholder(in context: Context) -> CountsEntry { CountsEntry(date: .now, counts: Self.sample) }

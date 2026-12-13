@@ -3,8 +3,8 @@ import AppKit
 import SwiftUI
 
 /// What the app wrote (WidgetCounts.swift). Everything after `left` is missing in files from older versions.
-struct Counts: Decodable {
-    struct Next: Decodable, Hashable { let id: String; let file: String }
+struct Counts: Codable {
+    struct Next: Codable, Hashable { let id: String; let file: String }
     var sorted: Int
     var left: Int
     var toEdit: Int? = nil

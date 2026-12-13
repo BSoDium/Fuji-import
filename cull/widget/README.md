@@ -23,6 +23,10 @@ How the data gets there:
 - No developer account: in a release, both are signed ad-hoc. An app group, Apple's usual way to share data with a
   widget, needs a paid team, so the extension uses a read-only sandbox exception instead.
 
+**Checking every state:** `widget/preview.sh normal|few|no-thumbs|imported|stale|all-sorted|no-photos|first-run`
+shows a made-up state in the real widgets on the desktop; `widget/preview.sh off` goes back. Your real data is not
+touched (the fake one lives in `Widget/preview/`). CI draws all of them as pictures on a pull request.
+
 **After reinstalling the app** a widget process from the old build can keep running and draw empty tiles ("Bundle
 version did not match" in the log). `widget/build.sh` stops it; after copying an app by hand, run
 `pkill -x FujiCullWidget`.
