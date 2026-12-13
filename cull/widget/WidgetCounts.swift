@@ -40,11 +40,13 @@ final class WidgetCounts {
         let new = Review.progress(photos: model.photos.map(\.id),
                                   state: ReviewState(sorted: model.sortedIDs, seen: model.seen), marks: model.marks)
         let left = new.total - new.done
-        // The next photos to look at, in the order they are in: new, not looked at and not marked.
-        let next = model.photos.lazy
-            .filter { !model.sortedIDs.contains($0.id) && !model.seen.contains($0.id) && model.marks[$0.id] == nil }
-            .compactMap { p in p.jpeg.flatMap { FullImages.isLocal($0) ? (p.id, $0) : nil } }
-            .prefix(Self.galleryCount).map { $0 }
+        
+        var next: [(String, URL)] = []
+        for p in model.photos where next.count < Self.galleryCount {
+            guard !model.sortedIDs.contains(p.id), !model.seen.contains(p.id), model.marks[p.id] == nil,
+                  let url = p.jpeg, FullImages.isLocal(url) else { continue }
+            next.append((p.id, url))
+        }
         let body = Body(sorted: model.photos.count - left, left: left, toEdit: model.toEdit.count,
                         toRemove: model.marks.values.filter(\.removes).count, next: next.map(\.0))
         let ids = next.map(\.0)
