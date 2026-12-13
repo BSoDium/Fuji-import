@@ -949,16 +949,18 @@ test("To Edit follows a mark the same way for one photo and a batch") {
     check(EditFollow.after(target: .pick, previous: nil, editing: false, auto: false) == (false, false), "pick: no change")
 }
 
-test("keep one of a burst: the frame becomes a pick, the others Delete both, picks and earlier choices stay") {
+test("keep one of a burst: the frame becomes a pick, the others Delete both, earlier choices stay") {
     let burst = ["a", "b", "c", "d", "e"]
     var r = Bulk.keepOne("c", in: burst, marks: [:])
     check(r.changes == [.init(id: "c", mark: .pick), .init(id: "a", mark: .reject), .init(id: "b", mark: .reject),
                         .init(id: "d", mark: .reject), .init(id: "e", mark: .reject)], "\(r)")
-    check(r.removing == ["a", "b", "d", "e"] && r.alsoPicked.isEmpty, "\(r)")
-    r = Bulk.keepOne("c", in: burst, marks: ["a": .pick, "b": .reject, "d": .jpegOnly, "c": .rawOnly])
-    check(r.alsoPicked == ["a"], "an earlier pick stays: \(r)")
-    check(r.changes == [.init(id: "c", mark: .pick), .init(id: "d", mark: .reject), .init(id: "e", mark: .reject)], "\(r)")
-    check(r.removing == ["b", "d", "e"], "\(r)")
+    check(r.removing == ["a", "b", "d", "e"] && r.left.isEmpty, "\(r)")
+    r = Bulk.keepOne("c", in: burst, marks: ["a": .pick, "b": .reject, "d": .jpegOnly, "e": .rawOnly, "c": .rawOnly])
+    check(r.left == ["a", "d", "e"], "picks and Keep JPEG / RAW stay: \(r)")
+    check(r.changes == [.init(id: "c", mark: .pick)] && r.removing == ["b"], "\(r)")
+    r = Bulk.keepOne("c", in: burst, marks: [:], toEdit: ["b", "d"])
+    check(r.left == ["b", "d"] && r.removing == ["a", "e"], "photos on To Edit stay: \(r)")
+    check(r.changes == [.init(id: "c", mark: .pick), .init(id: "a", mark: .reject), .init(id: "e", mark: .reject)], "\(r)")
     r = Bulk.keepOne("c", in: burst, marks: ["c": .pick, "a": .reject, "b": .reject, "d": .reject, "e": .reject])
     check(r.changes.isEmpty && r.removing.count == 4, "nothing left to do: \(r)")
     check(Bulk.keepOne("c", in: ["c"], marks: [:]).changes == [.init(id: "c", mark: .pick)], "a lone frame")

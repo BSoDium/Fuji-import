@@ -1324,7 +1324,7 @@ final class CullModel: ObservableObject {
             NSSound.beep()
             return
         }
-        let plan = Bulk.keepOne(p.id, in: frames, marks: marks)
+        let plan = Bulk.keepOne(p.id, in: frames, marks: marks, toEdit: toEdit)
         guard !plan.changes.isEmpty else {
             status = "\(p.stem) is already the one kept from its burst."
             return
@@ -1343,9 +1343,8 @@ final class CullModel: ObservableObject {
         if editing != toEdit { toEdit = editing; saveReview() }
         let n = plan.removing.count
         var line = "Kept \(p.stem). \(n) other frame\(n == 1 ? "" : "s") of the burst marked Delete both"
-        if !plan.alsoPicked.isEmpty {
-            let k = plan.alsoPicked.count
-            line += ", \(k) picked frame\(k == 1 ? "" : "s") left alone"
+        if !plan.left.isEmpty {
+            line += ". Left as they were (picked, kept as one file or on To Edit): " + Bulk.names(plan.left.compactMap { photo($0)?.stem })
         }
         status = line + ". ⌘Z undoes it."
         let wasShown = navigationIDs
@@ -3737,19 +3736,25 @@ struct InfoPanel: View {
     @ViewBuilder private func markRows(_ p: Photo) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             heading("Mark").padding(.bottom, 3)
+            if let sel = model.selectionLine {
+                // The keys mark every selected photo, but a row shows one photo's mark: say so rather than mislead.
+                Text("\(sel). Use the keys to mark them together.").font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 6).padding(.bottom, 3)
+            }
             ForEach(Mark.allCases, id: \.self) { m in
                 let st = Self.style(m)
                 ActionRow(icon: .symbol(st.symbol, st.color), title: m.label(for: p).replacingOccurrences(of: "Delete both", with: "Delete JPEG and RAW"),
                           key: m == .pick ? "P" : m == .reject ? "X" : m == .jpegOnly ? "J" : "R",
-                          checked: model.marks[p.id] == m, tip: st.tip) { model.mark(m) }
-                    .disabled(!Session.valid(m, for: p))
+                          checked: !model.bulk && model.marks[p.id] == m, tip: st.tip) { model.mark(m) }
+                    .disabled(model.bulk || !Session.valid(m, for: p))
             }
             if let frames = model.burstFrames(of: p.id) {
                 ActionRow(icon: .symbol("rectangle.stack.fill", .secondary), title: "Keep Only This Frame",
-                          detail: "Deletes the other \(frames.count - 1) of the burst", key: "⇧P",
+                          detail: "Marks the other \(frames.count - 1) Delete both", key: "⇧P",
                           tip: "Picks this frame and marks every other frame of the burst Delete both. One ⌘Z undoes it.") {
                     model.keepOnlyThisFrame()
                 }
+                .disabled(model.bulk)
             }
         }
     }
@@ -3762,11 +3767,12 @@ struct InfoPanel: View {
             ActionRow(icon: editorIcon,
                       title: "Open in \(editor?.name ?? "Affinity")", detail: file?.lastPathComponent, key: "A",
                       tip: "Opens the RAW, or the JPEG when there is no RAW.") { model.openInAffinity() }
+                .disabled(model.bulk)
             ActionRow(icon: .app(Self.finderIcon), title: "Show in Finder", key: "⇧⌘R") { model.showInFinder() }
             ActionRow(icon: .symbol(model.toEdit.contains(p.id) ? "pencil.circle.fill" : "pencil.circle", .accentColor),
-                      title: "To Edit", key: "E", checked: model.toEdit.contains(p.id),
+                      title: "To Edit", key: "E", checked: !model.bulk && model.toEdit.contains(p.id),
                       tip: "Sets the photo aside to edit later (⌘5 lists them).") { model.toggleEdit() }
-                .disabled(model.marks[p.id] == .reject)
+                .disabled(model.bulk || model.marks[p.id] == .reject)
         }
     }
 

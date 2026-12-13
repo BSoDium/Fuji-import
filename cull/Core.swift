@@ -571,25 +571,27 @@ enum Bulk {
         struct Change: Equatable { let id: String; let mark: Mark? }
     }
 
-    /// ⇧P on a frame of a burst: keep this frame, delete both files of every other frame. Frames already picked are
-    /// left as they are (a pick is a decision made on purpose), and so are frames already marked Delete both.
+    /// ⇧P on a frame of a burst: keep this frame, delete both files of every other frame. A frame the person decided
+    /// on by hand is left as it is: a pick, Keep JPEG only, Keep RAW only, or a photo on To Edit (the Trash sheet warns
+    /// about a RAW going from To Edit, and that has to keep meaning something). Frames already Delete both stay so.
     struct KeepOne: Equatable {
         /// What changes: the kept frame becomes a pick, each other frame Delete both.
         var changes: [Plan.Change] = []
         /// The other frames that end up marked Delete both (already or now).
         var removing: [String] = []
-        /// The other frames that were picked and so stay.
-        var alsoPicked: [String] = []
+        /// The other frames left alone because of an earlier choice.
+        var left: [String] = []
     }
 
-    static func keepOne(_ keep: String, in frames: [String], marks: [String: Mark]) -> KeepOne {
+    static func keepOne(_ keep: String, in frames: [String], marks: [String: Mark], toEdit: Set<String> = []) -> KeepOne {
         var r = KeepOne()
         if marks[keep] != .pick { r.changes.append(Plan.Change(id: keep, mark: .pick)) }
         for id in frames where id != keep {
             switch marks[id] {
-            case .pick?: r.alsoPicked.append(id)
+            case .pick?, .jpegOnly?, .rawOnly?: r.left.append(id)
             case .reject?: r.removing.append(id)
-            default:
+            case nil:
+                if toEdit.contains(id) { r.left.append(id); continue }
                 r.changes.append(Plan.Change(id: id, mark: .reject))
                 r.removing.append(id)
             }
