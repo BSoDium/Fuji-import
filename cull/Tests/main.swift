@@ -701,7 +701,7 @@ test("focus point: normalised, rotated with the photo, ignored when missing or o
     let d: [String: Any] = ["FocusPixel": [NSNumber(value: 1560), NSNumber(value: 1040)]]
     check(FocusPoint.normalised(makerFuji: d, width: 6240, height: 4160, orientation: 1) == CGPoint(x: 0.25, y: 0.25), "upright")
     check(FocusPoint.normalised(makerFuji: d, width: 6240, height: 4160, orientation: 6) == CGPoint(x: 0.75, y: 0.25), "rotated cw")
-    check(FocusPoint.normalised(makerFuji: ["4145": "3120 2080"], width: 6240, height: 4160, orientation: 1) == CGPoint(x: 0.5, y: 0.5), "by number, as text")
+    check(FocusPoint.normalised(makerFuji: ["4131": "3120 2080"], width: 6240, height: 4160, orientation: 1) == CGPoint(x: 0.5, y: 0.5), "by number, as text")
     check(FocusPoint.normalised(makerFuji: ["FocusPixel": [9000, 10]], width: 6240, height: 4160, orientation: 1) == nil, "outside")
     check(FocusPoint.normalised(makerFuji: [:], width: 6240, height: 4160, orientation: 1) == nil, "missing")
     check(FocusPoint.normalised(makerFuji: nil, width: 6240, height: 4160, orientation: 1) == nil, "no maker note")
@@ -732,6 +732,43 @@ test("focus area from ImageIO's {ExifAux} AFInfo, as read from a real X-T4 RAF")
     check(centre.map { near($0.center, 0.5001603, 0.4997596) } == true, "camera JPEG, centre point: \(String(describing: centre))")
     let portrait = FocusPoint.area(exifAux: ["AFInfo": ["0.6847757", "0.3699519", "0.05", "0.05", "f"]], orientation: 8)
     check(portrait.map { near($0.center, 0.3949519, 1 - 0.7097757) } == true, "camera JPEG, portrait: \(String(describing: portrait))")
+}
+
+/// A JPEG that holds only an Exif block with a Fujifilm maker note carrying the given tags (type 3 or 4, inline values).
+func fujiJPEG(_ tags: [(tag: Int, type: Int, value: Int)]) -> Data {
+    func le16(_ v: Int) -> [UInt8] { [UInt8(v & 0xFF), UInt8((v >> 8) & 0xFF)] }
+    func le32(_ v: Int) -> [UInt8] { le16(v & 0xFFFF) + le16(v >> 16) }
+    func be16(_ v: Int) -> [UInt8] { [UInt8((v >> 8) & 0xFF), UInt8(v & 0xFF)] }
+    // Maker note: "FUJIFILM", IFD offset 12, then the entries (little endian, offsets from the note's start).
+    var note = Array("FUJIFILM".utf8) + le32(12) + le16(tags.count)
+    for t in tags { note += le16(t.tag) + le16(t.type) + le32(1) + le32(t.value) }
+    note += le32(0)
+    // TIFF (big endian "MM"): IFD0 at 8 with the Exif pointer, the Exif IFD at 26 with the maker note.
+    func be32(_ v: Int) -> [UInt8] { be16(v >> 16) + be16(v & 0xFFFF) }
+    var tiff: [UInt8] = [0x4D, 0x4D, 0, 0x2A] + be32(8)
+    tiff += be16(1) + be16(0x8769) + be16(4) + be32(1) + be32(26) + be32(0)
+    tiff += be16(1) + be16(0x927C) + be16(7) + be32(note.count) + be32(44) + be32(0)
+    tiff += note
+    let body: [UInt8] = Array("Exif".utf8) + [0, 0] + tiff
+    return Data([0xFF, 0xD8, 0xFF, 0xE1] + be16(body.count + 2) + body + [0xFF, 0xD9])
+}
+
+test("focus trust: read from the Fujifilm maker note, never claiming more than the camera recorded") {
+    func trust(_ tags: [(tag: Int, type: Int, value: Int)]) -> FocusTrust? { FujiMakerNote.context(from: fujiJPEG(tags))?.trust }
+    check(trust([(0x1021, 3, 0), (0x102D, 4, 0x001)]) == .exact, "AF-S single point")
+    check(trust([(0x1021, 3, 0), (0x102D, 4, 0x002)]) == .approximate, "AF-C")
+    check(trust([(0x1021, 3, 0), (0x102D, 4, 0x101)]) == .approximate, "zone")
+    check(trust([(0x1021, 3, 0), (0x102D, 4, 0x201)]) == .approximate, "wide/tracking")
+    check(trust([(0x1021, 3, 0), (0x102D, 4, 0x001), (0x4100, 3, 1)]) == .approximate, "a face detected")
+    check(trust([(0x1021, 3, 1), (0x102D, 4, 0x000)]) == .manual, "manual focus")
+    check(trust([(0x102D, 4, 0x000)]) == .manual, "manual by the settings alone")
+    check(trust([(0x1000, 3, 5)]) == .unknown, "no focus tags")
+    check(FujiMakerNote.context(from: Data([0xFF, 0xD8, 0xFF, 0xD9])) == nil, "no Exif")
+    check(FujiMakerNote.context(from: Data()) == nil, "empty")
+    check(FujiMakerNote.context(from: Data(fujiJPEG([(0x1021, 3, 0)]).prefix(60))) == nil, "cut short")
+    let c = FujiMakerNote.context(from: fujiJPEG([(0x1021, 3, 0), (0x102D, 4, 0x201)]))
+    check(c?.summary == "AF-S, wide/tracking", "summary: \(String(describing: c?.summary))")
+    check(FocusArea(center: .zero, size: nil, context: nil).trust == .unknown, "no context")
 }
 
 // MARK: - Sync summary and formatting
