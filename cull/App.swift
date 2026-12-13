@@ -1918,18 +1918,25 @@ struct HalvesBadges: View {
 /// nothing to swap while scrolling. What a mark means in words is in the caption row (the JPEG and RAW badges
 /// show which halves stay), in the tooltip, in VoiceOver and in the details panel. The loupe keeps live glass.
 enum ChipStyle: String {
-    case glass, baked, scrim
+    case glass, baked, scrim, solid, caption
     /// The look chosen by `defaults write local.fuji-cull gridChips glass|baked` (to compare), nil when unset.
     static var override: ChipStyle? {
         switch UserDefaults.standard.string(forKey: "gridChips") {
         case "baked": return .baked
         case "glass": return .glass
+        case "scrim": return .scrim
+        case "solid": return .solid
+        case "caption": return .caption
         default: return nil
         }
     }
+    /// What the grid uses when `gridChips` is unset.
+    static let standard = ChipStyle.solid
     static func grid(scrolling: Bool) -> ChipStyle {
-        override ?? .scrim
+        override ?? standard
     }
+    /// The glass looks sample the photo behind a chip; the others don't need its blurred copy.
+    var needsBackdrop: Bool { self == .glass || self == .baked }
 }
 
 private struct ChipStyleKey: EnvironmentKey { static let defaultValue = ChipStyle.glass }
@@ -2005,6 +2012,21 @@ struct ChipBackground<S: InsettableShape>: ViewModifier {
         if style == .scrim {
             // Nothing behind it: the tile's edge gradient carries the contrast.
             content.shadow(color: .black.opacity(0.55), radius: 1.5, y: 0.5)
+        } else if style == .solid {
+            // Flat and opaque enough to read on any photo: a dark base with the status colour on it. One fill, no blur.
+            content.background {
+                ZStack {
+                    shape.fill(Color.black.opacity(0.62))
+                    if let tint { shape.fill(tint.opacity(stain.fill + 0.14)) }
+                }
+            }
+        } else if style == .caption {
+            // Off the photo, on the tile's own card: a light wash of the status colour.
+            content.background {
+                ZStack {
+                    if let tint { shape.fill(tint.opacity(0.18)) } else { shape.fill(Color.primary.opacity(0.08)) }
+                }
+            }
         } else if style == .baked {
             content.background {
                 ZStack {
@@ -2092,6 +2114,7 @@ struct GlassChip: View {
     /// is the exception, as the number is the point.
     var showsTextOnScrim = false
     @Environment(\.chipStyle) private var style
+    @Environment(\.colorScheme) private var scheme
     private var symbolOnly: Bool { style == .scrim && !showsTextOnScrim }
 
     /// The label colour: the system colour lifted toward white, so it stays legible on its own stained glass and
@@ -2101,8 +2124,8 @@ struct GlassChip: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            Image(systemName: symbol)
-            if !symbolOnly { Text(text) }
+            Image(systemName: symbol).foregroundStyle(style == .caption ? tint : labelColor)
+            if !symbolOnly { Text(text).foregroundStyle(style == .caption ? Color.primary.opacity(0.85) : labelColor) }
         }
         .foregroundStyle(labelColor)
         .font(.system(size: style == .scrim ? 12 : 11, weight: .semibold))
@@ -2112,7 +2135,7 @@ struct GlassChip: View {
         // The lit edge glass has on screen, which the stain alone flattens.
         .overlay { if style == .glass { Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5) } }
         .help(symbolOnly ? text : "")
-        .environment(\.colorScheme, .dark)
+        .environment(\.colorScheme, style == .caption ? scheme : .dark)
     }
 }
 
@@ -2247,7 +2270,7 @@ struct Tile: View, Equatable {
             ZStack {
                 Color.black.opacity(0.25)
                 PreviewImage(url: photo.previewURL ?? photo.raw, maxPixels: 720, rawOnly: photo.jpeg == nil,
-                             onBackdrop: chipStyle == .scrim ? nil : { b in if b !== backdrop { backdrop = b } })
+                             onBackdrop: !chipStyle.needsBackdrop ? nil : { b in if b !== backdrop { backdrop = b } })
                     .opacity(mark == .reject ? 0.35 : 1)
             }
             .frame(maxWidth: .infinity)
@@ -2268,7 +2291,7 @@ struct Tile: View, Equatable {
             }
             .overlay(alignment: .topLeading) {
                 HStack(spacing: 4) {
-                    if let mark { MarkLabel(mark: mark, photo: photo) }
+                    if let mark, chipStyle != .caption { MarkLabel(mark: mark, photo: photo) }
                     if let edited {
                         GlassChip(text: edited ? "Edited" : "To Edit", symbol: edited ? "checkmark" : "pencil",
                                   tint: edited ? .green : .blue, stain: .faint)
@@ -2326,6 +2349,7 @@ struct Tile: View, Equatable {
                 }
                 Text(photo.stem).font(.system(size: 11, design: .monospaced)).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 2)
+                if chipStyle == .caption, let mark { MarkLabel(mark: mark, photo: photo).fixedSize().layoutPriority(1) }
                 if !photo.others.isEmpty {
                     Image(systemName: "paperclip").font(.system(size: 10))
                         .help("Also here (never moved): " + photo.others.map(\.lastPathComponent).joined(separator: ", "))
@@ -2358,7 +2382,7 @@ struct GridChips: ViewModifier {
     @State private var settle: Task<Void, Never>?
     func body(content: Content) -> some View {
         if ChipStyle.override == nil {
-            content.environment(\.chipStyle, .scrim)     // the same chips scrolling or still: nothing to swap
+            content.environment(\.chipStyle, ChipStyle.standard)     // the same chips scrolling or still: nothing to swap
         } else if #available(macOS 15, *) {
             content
                 .environment(\.chipStyle, ChipStyle.grid(scrolling: scrolling))
