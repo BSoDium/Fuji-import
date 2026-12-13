@@ -3317,7 +3317,8 @@ struct LoupePane: View {
                 model.requestSharpness(p)
                 let (jpeg, raw) = (p.jpeg, p.raw)
                 model.focusPoint = nil
-                model.focusPoint = model.snapshotFocus ?? await Task.detached { FullImages.focusArea(jpeg: jpeg, raw: raw) }.value
+                if let fake = model.snapshotFocus { model.focusPoint = fake; return }
+                model.focusPoint = await Task.detached { FullImages.focusArea(jpeg: jpeg, raw: raw) }.value
             }
         } else {
             Color.black
