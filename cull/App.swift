@@ -5442,26 +5442,44 @@ enum RoundTrip {
             let d = sv.documentView?.frame.size ?? .zero
             return String(format: "scroll view %.0fx%.0f, content %.0fx%.0f, %d columns", sv.frame.width, sv.frame.height, d.width, d.height, model.columns)
         }
-        final class Seen: @unchecked Sendable { var list: [String] = [] }     // touched only on the main thread
+        final class Seen: @unchecked Sendable { var list: [String] = []; var stable = 0; var waited = 0.0; var last = "" }
         let seen = Seen()
-        seen.list = [probe()]
         let panel = model.showInfo ? "panel open in the grid" : "panel closed in the grid"
-        model.loupe = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-            model.loupe = false
-            let start = CACurrentMediaTime()
-            let timer = Timer(timeInterval: 0.03, repeats: true) { t in
+        // First let the grid settle (photos measured, stacks formed, a panel opened by the run slid out): the baseline
+        // is the first state that stays the same for a second.
+        func settle(_ next: @escaping @MainActor () -> Void) {
+            let timer = Timer(timeInterval: 0.2, repeats: true) { t in
                 MainActor.assumeIsolated {
                     let p = probe()
-                    if p != seen.list.last { seen.list.append(p) }
-                    guard CACurrentMediaTime() - start >= 1.2 else { return }
+                    seen.stable = p == seen.last ? seen.stable + 1 : 0
+                    seen.last = p
+                    seen.waited += 0.2
+                    guard seen.stable >= 5 || seen.waited >= 12 else { return }
                     t.invalidate()
-                    let same = Set(seen.list).count == 1
-                    done("roundtrip (\(panel)): \(same ? "PASS, grid identical before, during and after: " : "FAIL, the grid changed: ")"
-                         + seen.list.joined(separator: " -> ") + "\n")
+                    next()
                 }
             }
             RunLoop.main.add(timer, forMode: .common)
+        }
+        settle {
+            seen.list = [probe()]
+            model.loupe = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                model.loupe = false
+                let start = CACurrentMediaTime()
+                let timer = Timer(timeInterval: 0.03, repeats: true) { t in
+                    MainActor.assumeIsolated {
+                        let p = probe()
+                        if p != seen.list.last { seen.list.append(p) }
+                        guard CACurrentMediaTime() - start >= 1.5 else { return }
+                        t.invalidate()
+                        let same = Set(seen.list).count == 1
+                        done("roundtrip (\(panel)): \(same ? "PASS, grid identical before, during and after: " : "FAIL, the grid changed: ")"
+                             + seen.list.joined(separator: " -> ") + "\n")
+                    }
+                }
+                RunLoop.main.add(timer, forMode: .common)
+            }
         }
     }
 }
