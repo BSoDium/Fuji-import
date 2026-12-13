@@ -2067,9 +2067,12 @@ struct ChipBackground<S: InsettableShape>: ViewModifier {
                     Color.black.opacity(hasBackdrop ? 0.5 : 0.72)
                     if let tint, GlassChip.keepsColour(tint) { tint.opacity(0.32) }
                 }
+                // A point wider than the chip on every side, so the frosting runs under the whole rim and the
+                // anti-aliased edge never shows the sharp photo beneath; the rim is drawn on top of that edge.
+                .padding(-1)
                 .clipShape(shape)
             }
-            .overlay(shape.strokeBorder(Color.white.opacity(0.16), lineWidth: 0.5))
+            .overlay { shape.strokeBorder(Color.white.opacity(0.2), lineWidth: 0.75).padding(-1) }
         } else if style == .baked {
             content.background {
                 ZStack {
