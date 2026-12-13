@@ -51,6 +51,9 @@ for look in light dark; do
     if [ "$HOOKS" = new ]; then
         shot welcome "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_WELCOME=1
         shot settings "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_SETTINGS=1
+        for f in exact area manual; do   # the focus frame for single-point AF-S, AF-C wide/tracking, and manual focus
+            shot "focus-$f" "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=10 FUJI_CULL_SNAPSHOT_LOUPE="focus-$f"
+        done
     fi
 done
 
