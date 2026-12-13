@@ -540,7 +540,7 @@ final class CullModel: ObservableObject {
         switch filter {
         case .all: value = photos
         case .unmarked: value = photos.filter { marks[$0.id] == nil }
-        case .picks: value = photos.filter { marks[$0.id] == .pick }
+        case .picks: value = photos.filter { marks[$0.id]?.keeps == true }
         case .removing: value = photos.filter { marks[$0.id]?.removes == true }
         case .toEdit: value = photos.filter { toEdit.contains($0.id) }
         }
@@ -687,7 +687,7 @@ final class CullModel: ObservableObject {
     func count(_ f: Filter) -> Int {
         if let c = countsCache, c.rev == layoutRevision { return c.value[f] ?? 0 }
         var picks = 0, removing = 0
-        for m in marks.values { if m == .pick { picks += 1 } else if m.removes { removing += 1 } }
+        for m in marks.values { if m.keeps { picks += 1 }; if m.removes { removing += 1 } }    // Keep JPEG only is in both
         let editing = photos.reduce(0) { $0 + (toEdit.contains($1.id) ? 1 : 0) }
         let value: [Filter: Int] = [.all: photos.count, .unmarked: photos.count - marks.count, .picks: picks, .removing: removing,
                                     .toEdit: editing]
@@ -744,6 +744,19 @@ final class CullModel: ObservableObject {
             sortedIDs = Review.baseline(photos: photos, marks: marks, lastMove: Review.lastMove(in: trashLog, folder: f))
             saveReview()
         }
+        if let s = session, adoptOrphanEdits(s) > 0 { syncMarks() }
+    }
+
+    /// To Edit is a flag on a kept photo. A photo on it with no mark (from before that rule, or a mark cleared because
+    /// its files changed) gets Keep Both, which moves nothing; one marked Delete both comes off it. Returns how many
+    /// photos were kept. Never sets a mark that removes a file, never clears a mark.
+    @discardableResult
+    private func adoptOrphanEdits(_ s: Session) -> Int {
+        guard !toEdit.isEmpty else { return 0 }
+        let kept = s.adoptKeeps(toEdit.filter { s.marks[$0] == nil }.sorted())
+        let deleted = toEdit.filter { s.marks[$0] == .reject }
+        if !deleted.isEmpty { toEdit.subtract(deleted); autoEdit.subtract(deleted); saveReview() }
+        return kept.count
     }
 
     private func saveReview() {
@@ -751,11 +764,11 @@ final class CullModel: ObservableObject {
         ReviewSaver.shared.save(ReviewState(sorted: sortedIDs, toEdit: toEdit), for: f, in: reviewStore)
     }
 
-    /// E: adds the selected photo to the photos to edit later, or takes it off. Separate from the marks, so a pick can
-    /// also be one to edit.
+    /// E: sets the selected photo aside to edit, or takes it off. To Edit is a flag on a kept photo: on a photo with
+    /// no mark, E keeps it (Keep Both) as well, and ⌘Z takes both back; Delete both can't be edited.
     func toggleEdit() {
         if bulk { editSelection(); return }
-        guard let sel = selection, let p = photo(sel), !trashBusy else { return }
+        guard let sel = selection, let p = photo(sel), !trashBusy, let s = session else { return }
         if marks[sel] == .reject {
             status = "\(p.stem) is marked \(Mark.reject.label(for: p)), so it can't be edited. Press U to clear the mark first."
             NSSound.beep()
@@ -764,13 +777,19 @@ final class CullModel: ObservableObject {
         autoEdit.remove(sel)      // yours now: a later R / U leaves it alone
         if toEdit.contains(sel) {
             toEdit.remove(sel)
-            status = "\(p.stem) taken off the photos to edit."
+            status = "\(p.stem) taken off To Edit."
         } else {
+            var kept = ""
+            if marks[sel] == nil, s.setMark(.pick, for: sel) {
+                editBeforeMark[sel, default: []].append((false, false))     // one per undo step
+                syncMarks()
+                kept = " and kept"
+            }
             toEdit.insert(sel)
-            status = "\(p.stem) added to the photos to edit (\(count(.toEdit)) in To Edit, ⌘5)."
+            status = "\(p.stem) added to To Edit\(kept) (\(count(.toEdit)) in To Edit, ⌘5)."
         }
         saveReview()
-        if filter == .toEdit { keepSelectionVisible() }
+        if filter == .toEdit || filter == .unmarked { keepSelectionVisible() }
     }
 
     /// The photos to edit, and how many of them have an edit file next to them already.
@@ -868,6 +887,7 @@ final class CullModel: ObservableObject {
     /// Takes the session's photos and marks after a listing, a move or an undo, and saves the marks.
     private func sync() {
         guard let s = session else { return }
+        _ = adoptOrphanEdits(s)
         keepingCover {
             photos = s.photos
             marks = s.marks
@@ -912,6 +932,12 @@ final class CullModel: ObservableObject {
         if loupe { move(by); return }
         multi = []; anchor = nil      // a plain arrow selects one photo again, as in the Finder
         if let next = step(by, rows: true) { selection = next }
+    }
+
+    /// Home and End: the first or the last photo shown.
+    func jump(toStart: Bool) {
+        multi = []; anchor = nil
+        if let id = toStart ? navigationIDs.first : navigationIDs.last { selection = id }
     }
 
     func move(_ delta: Int) {
@@ -1449,13 +1475,22 @@ final class CullModel: ObservableObject {
         let ids = bulk ? selectedPhotoIDs : (selectedEntry?.photos ?? [])
         guard !ids.isEmpty else { return }
         let r = Bulk.edit(photos: ids, marks: marks, toEdit: toEdit)
+        // To Edit is a flag on a kept photo: those with no mark are kept (Keep Both) as one undo step.
+        var keptNow = 0
+        if let s = session {
+            let changed = s.setMarks(r.add.filter { marks[$0] == nil }.map { (id: $0, mark: Mark.pick) })
+            for id in changed { editBeforeMark[id, default: []].append((false, false)) }
+            keptNow = changed.count
+            if !changed.isEmpty { syncMarks() }
+        }
         var editing = toEdit
         editing.formUnion(r.add); editing.subtract(r.remove)
         autoEdit.subtract(r.add); autoEdit.subtract(r.remove)      // yours now: a later R / U leaves them alone
         if editing != toEdit { toEdit = editing }
         var line: String
         if !r.add.isEmpty {
-            line = "\(r.add.count.formatted()) photo\(r.add.count == 1 ? "" : "s") added to To Edit (\(count(.toEdit)) in To Edit, ⌘5)"
+            line = "\(r.add.count.formatted()) photo\(r.add.count == 1 ? "" : "s") added to To Edit"
+                + (keptNow > 0 ? ", \(keptNow.formatted()) of them kept too" : "") + " (\(count(.toEdit)) in To Edit, ⌘5)"
         } else if !r.remove.isEmpty {
             line = "\(r.remove.count.formatted()) photo\(r.remove.count == 1 ? "" : "s") taken off To Edit"
         } else {
@@ -3813,7 +3848,7 @@ struct InfoPanel: View {
             ActionRow(icon: .app(Self.finderIcon), title: "Show in Finder", key: "⇧⌘R") { model.showInFinder() }
             ActionRow(icon: .symbol("slider.horizontal.3"),
                       title: "To Edit", key: "E", checked: !model.bulk && model.toEdit.contains(p.id),
-                      tip: "Sets the photo aside to edit later (⌘5 lists them).") { model.toggleEdit() }
+                      tip: "Keeps the photo and sets it aside to edit later (⌘5 lists them).") { model.toggleEdit() }
                 .disabled(model.bulk || model.marks[p.id] == .reject)
             }
             .padding(.horizontal, -ActionRow.inset)
@@ -4444,13 +4479,14 @@ struct TrashPermissionSheet: View {
 /// Shortcuts (⌘/), so the footer itself only needs the few keys used all the time.
 enum KeyList {
     static let groups: [(title: String, keys: [(String, String)])] = [
-        ("Mark", [("K", "Keep both files"), ("X", "Delete JPEG and RAW"), ("J", "Keep the JPEG only"), ("R", "Keep the RAW only"), ("U", "Clear the mark"),
+        ("Mark", [("K  .", "Keep both files"), ("X  ⌫", "Delete JPEG and RAW"), ("J", "Keep the JPEG only"), ("R", "Keep the RAW only"), ("U", "Clear the mark"),
                   ("⇧K", "Keep this frame, delete the rest of its burst"),
-                  ("E", "Add to or remove from To Edit")]),
+                  ("E", "Keep it and add to To Edit, or take it off")]),
         ("Select", [("⌘A", "Select all"), ("⇧ ←  →  ↑  ↓", "Select more"), ("⌘-click, ⇧-click", "Add a photo, or a run"),
                     ("Drag", "Select what the rectangle covers"), ("Esc", "Select one photo again")]),
-        ("Look", [("Space", "Look closer"), ("S", "Open or close a stack"), ("I", "Details"), ("←  →  ↑  ↓", "Move"),
-                  ("Z", "Actual size (in full screen)"), ("F", "Focus point (in full screen)"), ("Tab", "Developed RAW (in full screen)"),
+        ("Look", [("Space", "Look closer"), ("S", "Open or close a stack"), ("I  ⌘I", "Details"), ("←  →  ↑  ↓", "Move"),
+                  ("Home  End", "First, last photo"),
+                  ("Z", "Actual size (in full screen)"), ("⌘+  ⌘−  ⌘0", "Zoom in, out, to fit (full screen)"), ("F", "Focus point (in full screen)"), ("Tab", "Developed RAW (in full screen)"),
                   ("Esc", "Back to the grid")]),
         ("Files", [("A", "Open in Affinity"), ("⇧⌘R", "Show in Finder"), ("⌘⌫", "Move marked photos to the Trash"), ("⌘Z", "Undo")]),
         ("Filters", [("⌘1 – ⌘5", "All, Unmarked, Kept, To Remove, To Edit")]),
@@ -4475,7 +4511,7 @@ struct WelcomeSheet: View {
               text: "A photo counts as sorted once you decide on it. K keeps both files, X deletes both, J keeps only the JPEG and R only the RAW. U clears the mark. Moving on without a mark leaves it undecided. Select several (⌘-click, Shift-click, drag or ⌘A) to mark them at once.",
               keys: ["K", "X", "J", "R", "U"]),
         .init(symbol: "pencil", title: "Set aside the ones to edit",
-              text: "E adds a photo to To Edit, so you can find it again later. A opens it in Affinity. Keeping only the RAW puts it in To Edit for you.",
+              text: "E keeps a photo and sets it aside in To Edit, so you can find it again later. A opens it in Affinity. Keeping only the RAW puts it in To Edit for you.",
               keys: ["E", "A"]),
         .init(symbol: "trash", title: "Clean up when you're done",
               text: "Nothing is deleted while you mark. When you are finished, Move to Trash (top right, or ⌘⌫) shows you exactly what will go, and ⌘Z brings it back.",
@@ -4900,6 +4936,9 @@ struct ContentView: View {
         }
         .background(Palette.grid)
         .frame(minWidth: 360)   // the grid column's own minimum; with the details panel open it scrolls rather than reflows
+        // Going to or from full screen swaps which panel state applies: the panel must appear or go at once, not slide in
+        // under the photo (or out under the grid, which would reflow it while it slides).
+        .transaction(value: model.loupe) { $0.animation = nil; $0.disablesAnimations = true }
         .inspector(isPresented: Binding(get: { model.infoOpen }, set: { model.infoOpen = $0 })) {
             InfoPanel().inspectorColumnWidth(min: 240, ideal: 290, max: 380)
         }
@@ -5060,13 +5099,14 @@ struct ContentView: View {
         case .unmarked: return "Every photo has a mark."
         case .picks: return "Press K on a photo you want to keep."
         case .removing: return "Press X, J or R on a photo to mark what to remove."
-        case .toEdit: return "Press E on a photo you want to edit later. It counts as edited once an Affinity file with its name sits next to it."
+        case .toEdit: return "Press E on a photo you want to edit. It keeps the photo, and counts as edited once an Affinity file with its name sits next to it."
         }
     }
 
     private func handle(_ press: KeyPress) -> KeyPress.Result {
         // Holding an arrow key keeps moving, at the system's key repeat rate, as in the Finder. Every other key acts
         // once per press: a held P would mark and clear the same photo again and again, a held ⌘⌫ would ask twice.
+        if model.trashStep != nil { return .handled }       // the Trash sheet is up: no key marks or moves under it
         let isRepeat = press.phase.contains(.repeat)
         model.arrowRepeating = isRepeat
         if isRepeat, ![KeyEquivalent.leftArrow, .rightArrow, .upArrow, .downArrow].contains(press.key) { return .handled }
@@ -5077,6 +5117,11 @@ struct ContentView: View {
         // Shift-arrows grow the selection from where it started, as in the Finder.
         let extend = press.modifiers.contains(.shift)
         switch press.key {
+        // As in Photos: Delete marks the photo for deletion (here only a mark, undone by ⌘Z; ⌘⌫ moves it), and Home and
+        // End go to the first and last photo, as in any scrolling list.
+        case .delete, .deleteForward: model.mark(.reject)
+        case .home: model.jump(toStart: true)
+        case .end: model.jump(toStart: false)
         case .leftArrow: if extend { model.extend(-1, rows: false) } else { model.move(-1) }
         case .rightArrow: if extend { model.extend(1, rows: false) } else { model.move(1) }
         case .upArrow: if extend { model.extend(-1, rows: true) } else { model.moveRow(-1) }
@@ -5088,7 +5133,7 @@ struct ContentView: View {
         case .tab where model.loupe: model.toggleRAW()
         default:
             switch press.characters.lowercased() {
-            case "k", "p":      // P, the key's old name (Pick), still works
+            case "k", "p", ".":      // P, the key's old name (Pick), still works; "." is Photos' Favorite
                 if press.modifiers.contains(.shift) { model.keepOnlyThisFrame() } else { model.mark(.pick) }
             case "x": model.mark(.reject)
             case "j": model.mark(.jpegOnly)
@@ -5147,6 +5192,9 @@ struct FujiCullApp: App {
                 }
                 Divider()
                 Button("Fit Photos to Window") { model.refit += 1 }.keyboardShortcut("k", modifiers: [.command, .option])
+                Button("Zoom In") { if !model.actualSize { model.toggleZoom() } }.keyboardShortcut("=").disabled(!model.loupe)
+                Button("Zoom Out") { if model.actualSize { model.toggleZoom() } }.keyboardShortcut("-").disabled(!model.loupe)
+                Button("Zoom to Fit") { if model.actualSize { model.toggleZoom() } }.keyboardShortcut("0").disabled(!model.loupe)
                 Divider()
                 Picker("Sort", selection: Binding(get: { model.sortOrder }, set: { model.sortOrder = $0 })) {
                     ForEach(SortOrder.allCases) { o in Text(o.title).tag(o) }
