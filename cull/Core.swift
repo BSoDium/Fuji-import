@@ -571,6 +571,32 @@ enum Bulk {
         struct Change: Equatable { let id: String; let mark: Mark? }
     }
 
+    /// ⇧P on a frame of a burst: keep this frame, delete both files of every other frame. Frames already picked are
+    /// left as they are (a pick is a decision made on purpose), and so are frames already marked Delete both.
+    struct KeepOne: Equatable {
+        /// What changes: the kept frame becomes a pick, each other frame Delete both.
+        var changes: [Plan.Change] = []
+        /// The other frames that end up marked Delete both (already or now).
+        var removing: [String] = []
+        /// The other frames that were picked and so stay.
+        var alsoPicked: [String] = []
+    }
+
+    static func keepOne(_ keep: String, in frames: [String], marks: [String: Mark]) -> KeepOne {
+        var r = KeepOne()
+        if marks[keep] != .pick { r.changes.append(Plan.Change(id: keep, mark: .pick)) }
+        for id in frames where id != keep {
+            switch marks[id] {
+            case .pick?: r.alsoPicked.append(id)
+            case .reject?: r.removing.append(id)
+            default:
+                r.changes.append(Plan.Change(id: id, mark: .reject))
+                r.removing.append(id)
+            }
+        }
+        return r
+    }
+
     /// What a mark key does to the selection's photos. As for one photo, the same key again clears it: when every
     /// photo that can take the mark already has it, the mark comes off them all. Otherwise every photo that can take
     /// it gets it, and those that can't (keeping one half of a lone file) are left as they are and listed.

@@ -949,6 +949,32 @@ test("To Edit follows a mark the same way for one photo and a batch") {
     check(EditFollow.after(target: .pick, previous: nil, editing: false, auto: false) == (false, false), "pick: no change")
 }
 
+test("keep one of a burst: the frame becomes a pick, the others Delete both, picks and earlier choices stay") {
+    let burst = ["a", "b", "c", "d", "e"]
+    var r = Bulk.keepOne("c", in: burst, marks: [:])
+    check(r.changes == [.init(id: "c", mark: .pick), .init(id: "a", mark: .reject), .init(id: "b", mark: .reject),
+                        .init(id: "d", mark: .reject), .init(id: "e", mark: .reject)], "\(r)")
+    check(r.removing == ["a", "b", "d", "e"] && r.alsoPicked.isEmpty, "\(r)")
+    r = Bulk.keepOne("c", in: burst, marks: ["a": .pick, "b": .reject, "d": .jpegOnly, "c": .rawOnly])
+    check(r.alsoPicked == ["a"], "an earlier pick stays: \(r)")
+    check(r.changes == [.init(id: "c", mark: .pick), .init(id: "d", mark: .reject), .init(id: "e", mark: .reject)], "\(r)")
+    check(r.removing == ["b", "d", "e"], "\(r)")
+    r = Bulk.keepOne("c", in: burst, marks: ["c": .pick, "a": .reject, "b": .reject, "d": .reject, "e": .reject])
+    check(r.changes.isEmpty && r.removing.count == 4, "nothing left to do: \(r)")
+    check(Bulk.keepOne("c", in: ["c"], marks: [:]).changes == [.init(id: "c", mark: .pick)], "a lone frame")
+}
+
+test("keep one of a burst is one undo step in a session") {
+    let d = tempDir()
+    for n in ["A", "B", "C"] { touch(d, "\(n).JPG"); touch(d, "\(n).RAF") }
+    let s = try session(d)
+    let plan = Bulk.keepOne("b", in: ["a", "b", "c"], marks: s.marks)
+    let changed = s.setMarks(plan.changes.map { (id: $0.id, mark: $0.mark) })
+    check(changed.count == 3 && s.marks["b"] == .pick && s.marks["a"] == .reject && s.marks["c"] == .reject, "\(s.marks)")
+    _ = s.undo(trasher: FakeTrash())
+    check(s.marks.isEmpty, "one undo takes all three back: \(s.marks)")
+}
+
 test("status names: a few, then how many more") {
     check(Bulk.names(["A"]) == "A" && Bulk.names(["A", "B"]) == "A and B", "\(Bulk.names(["A", "B"]))")
     check(Bulk.names(["A", "B", "C"]) == "A, B and C", Bulk.names(["A", "B", "C"]))

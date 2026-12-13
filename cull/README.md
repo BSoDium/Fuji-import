@@ -35,16 +35,20 @@ Photos that came in since you last sorted are **new**. By default they come firs
 | Z or click | Large view: fit ↔ 100% (one photo pixel per screen pixel). Drag or scroll to pan, pinch to zoom. The spot is kept when you move to the next photo, to compare a burst |
 | F / G | Large view: 100% at the camera's focus point, or at the sharpest area if the photo has none recorded (other makes, converted JPEGs), saying so / hide or show the focus point frame |
 | Tab | Large view: the RAW, developed by macOS (downloads the RAF; neutral colours, no film simulation) ↔ the JPEG |
-| P | Pick (moves nothing; a filter for later) |
+| P | Pick: a keeper. Moves nothing; it only tells "decided, keep" apart from "not looked at" (Unmarked) and lists them under Picks |
+| ⇧P | On a frame of a burst: keep it and mark every other frame of the burst Delete both (picked frames stay). One ⌘Z takes it back |
 | X | Delete both JPEG and RAW |
 | J | Keep the JPEG only (removes the RAF) |
 | R | Keep the RAW only (removes the JPEG) |
 | U or 0 | Clear the mark (pressing the same key again also clears it) |
-| A or E | Open in Affinity (the RAF, or the JPEG if there's no RAF) |
+| A | Open in Affinity (the RAF, or the JPEG if there's no RAF) |
+| E | Add to or take off To Edit (to find the photo again later) |
 | ⌘⌫ | Move everything marked to the Trash, after a summary that lists the files |
 | ⌘Z | Undo the last mark, or put back the files of the last ⌘⌫ (until you quit: undo isn't kept between launches) |
 | I or ⌘I | Details panel: exposure, lens, focal length, ISO, date, focus point, and each file's size and Nextcloud state |
 | ⌘R / ⇧⌘R | Reload the folder / Show in Finder |
+
+The details panel (I) also lists the marks, A, ⇧⌘R and E as buttons with their keys, so each key is explained next to the photo it acts on. Holding an arrow key keeps moving.
 
 Marking moves to the next photo. The segmented control in the toolbar filters All Photos, Unmarked, Picks and To Remove (⌘1 to ⌘4); the counts are in the footer, and the line under the title gives the Nextcloud state. Opening the details panel doesn't move the photos (they scroll sideways, as in the Finder); ⌥⌘K lays them out again for the window as it is. Nothing leaves the folder until ⌘⌫, and marks are kept between launches (`~/Library/Application Support/FujiCull/marks.json`), so a cull can be spread over several sittings.
 
