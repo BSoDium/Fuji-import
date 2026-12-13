@@ -154,7 +154,7 @@ test("loupe develops the RAW of a RAW-only photo, and labels a lone file's delet
     check(Mark.reject.label(for: s.photo("a")!) == "Delete both", "pair")
     check(Mark.reject.label(for: s.photo("b")!) == "Delete JPEG", "lone JPEG")
     check(Mark.reject.label(for: s.photo("c")!) == "Delete RAW", "lone RAW")
-    check(Mark.pick.label(for: s.photo("b")!) == "Pick", "pick unchanged")
+    check(Mark.pick.label(for: s.photo("b")!) == "Keep", "a lone file is just kept")
 }
 
 test("undo says which photo's mark it took back, and nothing for a Trash move") {
@@ -788,21 +788,21 @@ test("new and sorted photos: first-time baseline, progress, end of a pass, saved
     // Up to the newest marked photo, or the last move, whichever is later.
     check(Review.baseline(photos: photos, marks: ["b": .reject], lastMove: nil) == ["a", "b"], "up to the last mark")
     check(Review.baseline(photos: photos, marks: ["b": .reject], lastMove: t0.addingTimeInterval(25)) == ["a", "b", "c"], "up to the last move")
-    // Progress counts new photos looked at or marked.
-    var st = ReviewState(sorted: ["a", "b"], seen: ["c"])
+    // Progress counts new photos decided on: marked, or on To Edit. Looking at one is not a decision.
+    var st = ReviewState(sorted: ["a", "b"], toEdit: ["d"])
     let pr = Review.progress(photos: photos.map(\.id), state: st, marks: ["e": .pick, "a": .reject])
-    check(pr.done == 2 && pr.total == 3, "c seen, e marked, d not: \(pr)")
-    // End of a pass: seen and marked join the sorted; gone photos are forgotten; unseen stay new.
+    check(pr.done == 2 && pr.total == 3, "e marked, d on To Edit, c only looked at: \(pr)")
+    // End of a pass: marked and To Edit photos join the sorted; gone photos are forgotten; undecided stay new.
     st = Review.finish(st, photos: ["a", "c", "d", "e"], marked: ["e", "b"])
-    check(st.sorted == ["a", "c", "e"] && st.seen.isEmpty, "finished: \(st.sorted.sorted())")
+    check(st.sorted == ["a", "d", "e"], "finished: \(st.sorted.sorted())")
     // Saved per folder, nil when never saved.
     let dir = tempDir("review")
     let store = ReviewStore(url: dir.appendingPathComponent("sorted.json"))
     let f1 = URL(fileURLWithPath: "/photos/one"), f2 = URL(fileURLWithPath: "/photos/two")
     check(store.load(for: f1) == nil, "never saved")
     try store.save(st, for: f1)
-    try store.save(ReviewState(sorted: ["z"], seen: ["y"]), for: f2)
-    check(store.load(for: f1) == st && store.load(for: f2)?.seen == ["y"], "both folders kept")
+    try store.save(ReviewState(sorted: ["z"], toEdit: ["y"]), for: f2)
+    check(store.load(for: f1) == st && store.load(for: f2)?.toEdit == ["y"], "both folders kept")
 }
 
 test("the last move to the Trash from a folder, from the trash log") {
@@ -826,8 +826,8 @@ test("photos to edit: kept with the sorted state, edited once an edit file sits 
     check(Review.isEdited(p), "Affinity document")
     // A file saved before the edit list existed still reads.
     let old = try JSONDecoder().decode(ReviewState.self, from: Data(#"{"sorted":["a"],"seen":["b"]}"#.utf8))
-    check(old.sorted == ["a"] && old.seen == ["b"] && old.toEdit.isEmpty, "older file")
-    let st = Review.finish(ReviewState(sorted: [], seen: ["a"], toEdit: ["a", "b"]), photos: ["a", "b"], marked: [])
+    check(old.sorted == ["a"] && old.toEdit.isEmpty, "older file, its list of looked-at photos ignored")
+    let st = Review.finish(ReviewState(sorted: [], toEdit: ["a", "b"]), photos: ["a", "b"], marked: [])
     check(st.toEdit == ["a", "b"], "the end of a pass keeps the photos to edit")
 }
 
@@ -843,7 +843,7 @@ test("a damaged sorted.json keeps what still reads, is copied aside, and the end
     check(aside.count == 1, "copied aside before anything is written: \(aside)")
     try Data("not json".utf8).write(to: url)
     check(store.load(for: URL(fileURLWithPath: "/photos/one")) == nil, "unreadable: nothing, not a crash")
-    let st = Review.finish(ReviewState(sorted: [], seen: [], toEdit: ["a", "gone"]), photos: ["a"], marked: [])
+    let st = Review.finish(ReviewState(sorted: [], toEdit: ["a", "gone"]), photos: ["a"], marked: [])
     check(st.toEdit == ["a"], "a To Edit photo no longer in the folder is dropped: \(st.toEdit)")
 }
 
@@ -947,6 +947,34 @@ test("To Edit follows a mark the same way for one photo and a batch") {
     check(EditFollow.after(target: nil, previous: .rawOnly, editing: true, auto: true) == (false, false), "R going takes off what R added")
     check(EditFollow.after(target: nil, previous: .rawOnly, editing: true, auto: false) == (true, false), "but not what you added")
     check(EditFollow.after(target: .pick, previous: nil, editing: false, auto: false) == (false, false), "pick: no change")
+}
+
+test("keep one of a burst: the frame becomes a pick, the others Delete both, earlier choices stay") {
+    let burst = ["a", "b", "c", "d", "e"]
+    var r = Bulk.keepOne("c", in: burst, marks: [:])
+    check(r.changes == [.init(id: "c", mark: .pick), .init(id: "a", mark: .reject), .init(id: "b", mark: .reject),
+                        .init(id: "d", mark: .reject), .init(id: "e", mark: .reject)], "\(r)")
+    check(r.removing == ["a", "b", "d", "e"] && r.left.isEmpty, "\(r)")
+    r = Bulk.keepOne("c", in: burst, marks: ["a": .pick, "b": .reject, "d": .jpegOnly, "e": .rawOnly, "c": .rawOnly])
+    check(r.left == ["a", "d", "e"], "picks and Keep JPEG / RAW stay: \(r)")
+    check(r.changes == [.init(id: "c", mark: .pick)] && r.removing == ["b"], "\(r)")
+    r = Bulk.keepOne("c", in: burst, marks: [:], toEdit: ["b", "d"])
+    check(r.left == ["b", "d"] && r.removing == ["a", "e"], "photos on To Edit stay: \(r)")
+    check(r.changes == [.init(id: "c", mark: .pick), .init(id: "a", mark: .reject), .init(id: "e", mark: .reject)], "\(r)")
+    r = Bulk.keepOne("c", in: burst, marks: ["c": .pick, "a": .reject, "b": .reject, "d": .reject, "e": .reject])
+    check(r.changes.isEmpty && r.removing.count == 4, "nothing left to do: \(r)")
+    check(Bulk.keepOne("c", in: ["c"], marks: [:]).changes == [.init(id: "c", mark: .pick)], "a lone frame")
+}
+
+test("keep one of a burst is one undo step in a session") {
+    let d = tempDir()
+    for n in ["A", "B", "C"] { touch(d, "\(n).JPG"); touch(d, "\(n).RAF") }
+    let s = try session(d)
+    let plan = Bulk.keepOne("b", in: ["a", "b", "c"], marks: s.marks)
+    let changed = s.setMarks(plan.changes.map { (id: $0.id, mark: $0.mark) })
+    check(changed.count == 3 && s.marks["b"] == .pick && s.marks["a"] == .reject && s.marks["c"] == .reject, "\(s.marks)")
+    _ = s.undo(trasher: FakeTrash())
+    check(s.marks.isEmpty, "one undo takes all three back: \(s.marks)")
 }
 
 test("status names: a few, then how many more") {

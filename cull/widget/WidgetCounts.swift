@@ -38,7 +38,7 @@ final class WidgetCounts {
         // Not for the demo library or snapshot runs: the widget is about the real photos.
         guard let model, CullModel.keepsSettings, !model.isDemo, model.folder != nil else { return }
         let new = Review.progress(photos: model.photos.map(\.id),
-                                  state: ReviewState(sorted: model.sortedIDs, seen: model.seen), marks: model.marks)
+                                  state: ReviewState(sorted: model.sortedIDs, toEdit: model.toEdit), marks: model.marks)
         let left = new.total - new.done
         
         var next: [(String, URL)] = []

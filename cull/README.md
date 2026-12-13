@@ -24,7 +24,7 @@ Benches (with `FUJI_CULL_SNAPSHOT`, and `FUJI_CULL_HOME` or the demo): `FUJI_CUL
 
 ## New and sorted photos
 
-Photos that came in since you last sorted are **new**. By default they come first under a New heading, and the photos sorted earlier are folded under them (View ▸ New Photos ▸ New Photos Line keeps time order and draws a wavy New line where they start instead). A new photo counts as sorted once you've looked at it (selected it, or passed over its closed stack) or marked it; the bar over the grid and the loupe show how far you are. When the marked photos are moved to the Trash, everything looked at or marked joins the sorted photos; photos nobody looked at stay new. Photo ▸ Mark All as Sorted ends a pass by hand, Mark All as New starts over. The first time a folder is opened, photos taken up to its last move to the Trash, or up to its newest marked photo, count as sorted. Kept in `sorted.json` next to the marks.
+Photos that came in since you last sorted are **new**. By default they come first under a New heading, and the photos sorted earlier are folded under them (View ▸ New Photos ▸ New Photos Line keeps time order and draws a wavy New line where they start instead). A new photo counts as sorted once you **decide** on it: a mark (Keep Both, Delete both, Keep JPEG only, Keep RAW only) or To Edit. Moving past it with the arrows is not a decision, so it stays new (and in Unmarked) however often you looked at it; the bar over the grid and the loupe count decisions. When the marked photos are moved to the Trash, everything decided on joins the sorted photos; photos you only looked at stay new. Photo ▸ Mark All as Sorted ends a pass by hand, Mark All as New starts over. The first time a folder is opened, photos taken up to its last move to the Trash, or up to its newest marked photo, count as sorted. Kept in `sorted.json` next to the marks.
 
 ## Keys
 
@@ -35,18 +35,22 @@ Photos that came in since you last sorted are **new**. By default they come firs
 | Z or click | Large view: fit ↔ 100% (one photo pixel per screen pixel). Drag or scroll to pan, pinch to zoom. The spot is kept when you move to the next photo, to compare a burst |
 | F / G | Large view: 100% at the camera's focus point, or at the sharpest area if the photo has none recorded (other makes, converted JPEGs), saying so / hide or show the focus point frame |
 | Tab | Large view: the RAW, developed by macOS (downloads the RAF; neutral colours, no film simulation) ↔ the JPEG |
-| P | Pick (moves nothing; a filter for later) |
+| K | Keep Both: decided, keep it. Moves nothing; it tells "I want this" apart from "not decided yet" (Unmarked) and lists the photo under Kept. (P, its old name, still works) |
+| ⇧K | On a frame of a burst: keep it and mark every other frame of the burst Delete both (frames you kept, kept as one file, or put on To Edit stay). One ⌘Z takes it back |
 | X | Delete both JPEG and RAW |
 | J | Keep the JPEG only (removes the RAF) |
 | R | Keep the RAW only (removes the JPEG) |
 | U or 0 | Clear the mark (pressing the same key again also clears it) |
-| A or E | Open in Affinity (the RAF, or the JPEG if there's no RAF) |
+| A | Open in Affinity (the RAF, or the JPEG if there's no RAF) |
+| E | Add to or take off To Edit (to find the photo again later) |
 | ⌘⌫ | Move everything marked to the Trash, after a summary that lists the files |
 | ⌘Z | Undo the last mark, or put back the files of the last ⌘⌫ (until you quit: undo isn't kept between launches) |
 | I or ⌘I | Details panel: exposure, lens, focal length, ISO, date, focus point, and each file's size and Nextcloud state |
 | ⌘R / ⇧⌘R | Reload the folder / Show in Finder |
 
-Marking moves to the next photo. The segmented control in the toolbar filters All Photos, Unmarked, Picks and To Remove (⌘1 to ⌘4); the counts are in the footer, and the line under the title gives the Nextcloud state. Opening the details panel doesn't move the photos (they scroll sideways, as in the Finder); ⌥⌘K lays them out again for the window as it is. Nothing leaves the folder until ⌘⌫, and marks are kept between launches (`~/Library/Application Support/FujiCull/marks.json`), so a cull can be spread over several sittings.
+The details panel (I) also lists the marks, A, ⇧⌘R and E as buttons with their keys, so each key is explained next to the photo it acts on. Holding an arrow key keeps moving.
+
+Marking moves to the next photo. The segmented control in the toolbar filters All Photos, Unmarked, Kept and To Remove (⌘1 to ⌘4); the counts are in the footer, and the line under the title gives the Nextcloud state. Opening the details panel doesn't move the photos (they scroll sideways, as in the Finder); ⌥⌘K lays them out again for the window as it is. Nothing leaves the folder until ⌘⌫, and marks are kept between launches (`~/Library/Application Support/FujiCull/marks.json`), so a cull can be spread over several sittings.
 
 **A mark belongs to the exact files it was set on.** Each saved mark records its photo's file names, sizes and modification times (to the second). If any of that changes before the mark is used (a RAF that arrives after the JPEG was marked, a half replaced by another file, or a new shot that takes the name of one deleted elsewhere), the mark is cleared and the status line says which photos lost it. A marks file the app can't read, including one from before this change, is set aside as `marks-unreadable-<time>.json` rather than written over.
 
@@ -82,4 +86,4 @@ The drawing is `icon/fuji-cull-icon.af` (Affinity). After editing it, export it 
 - **Large folders.** Previews are loaded lazily and cached, at most 600 thumbnails and 512 MB of decoded pixels; the large view keeps at most 6 full-size images and 600 MB. Not measured on thousands of photos.
 - **Focus point.** Read from the AF area macOS exposes ({ExifAux} AFInfo): the JPEG's first, then its Fujifilm maker note, then the RAF's, but only if the RAF is already on this Mac (an online-only RAF is never read for it). Verified on free X-T4 sample RAFs, where the frame lands on the subject; the layout of AFInfo (corner + size) is worked out from that, not documented. Checked on three of Elliot's own X-T4 JPEGs (read only): they keep it.
 - **Sharpness thresholds** (burst gap 2 s, "soft" under 55%) are first guesses, to tune on real bursts.
-- **Picks** stay in the app. They're not written as Finder tags or XMP, which would change the files on Nextcloud.
+- **Kept** marks stay in the app. They're not written as Finder tags or XMP, which would change the files on Nextcloud.
