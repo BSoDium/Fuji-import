@@ -5446,7 +5446,9 @@ enum RoundTrip {
                   let sv = scrollViews(content).max(by: { ($0.documentView?.frame.height ?? 0) < ($1.documentView?.frame.height ?? 0) })
             else { return "no grid" }
             let d = sv.documentView?.frame.size ?? .zero
-            return String(format: "scroll view %.0fx%.0f, content %.0fx%.0f, %d columns", sv.frame.width, sv.frame.height, d.width, d.height, model.columns)
+            // The content's height is left out: a lazy grid's is an estimate that moves as rows are realised, whether or
+            // not anything was resized. Width and columns fix the size of every tile.
+            return String(format: "scroll view %.0fx%.0f, content %.0f wide, %d columns", sv.frame.width, sv.frame.height, d.width, model.columns)
         }
         final class Seen: @unchecked Sendable { var list: [String] = []; var pre: [String] = []; var stable = 0; var waited = 0.0; var last = "" }
         let seen = Seen()
