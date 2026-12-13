@@ -43,7 +43,7 @@ final class WidgetCounts {
         
         var next: [(String, URL)] = []
         for p in model.photos where next.count < Self.galleryCount {
-            guard !model.sortedIDs.contains(p.id), !model.seen.contains(p.id), model.marks[p.id] == nil,
+            guard !model.sortedIDs.contains(p.id), !model.toEdit.contains(p.id), model.marks[p.id] == nil,
                   let url = p.jpeg, FullImages.isLocal(url) else { continue }
             next.append((p.id, url))
         }
