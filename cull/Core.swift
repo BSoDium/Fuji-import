@@ -547,6 +547,19 @@ enum EditFollow {
 }
 
 /// A selection of several grid entries, and what a mark or E does to all of it. Pure: the app's model applies it.
+/// What a key of the mark group means, apart from its modifiers: "." (Photos' Favorite) is Keep whatever Shift says,
+/// since on some layouts (AZERTY) a full stop needs Shift; only K and P (its old name) with Shift keep one frame of a burst.
+enum KeepKey {
+    enum Action: Equatable { case keep, keepOnlyThisFrame }
+    static func action(characters: String, shift: Bool) -> Action? {
+        switch characters.lowercased() {
+        case "k", "p": return shift ? .keepOnlyThisFrame : .keep
+        case ".": return .keep
+        default: return nil
+        }
+    }
+}
+
 enum Bulk {
     /// The photos a selection stands for, in grid order: each selected entry's photos, a closed stack's being all its
     /// shown frames (as selecting a stack in Photos or Finder takes everything in it). `selected` holds entry ids;

@@ -47,7 +47,7 @@ Photos that came in since you last sorted are **new**. By default they come firs
 | ⌘Z | Undo the last mark, or put back the files of the last ⌘⌫ (until you quit: undo isn't kept between launches) |
 | I or ⌘I | Details panel: exposure, lens, focal length, ISO, date, focus point, and each file's size and Nextcloud state |
 | Home / End | First / last photo |
-| ⌘+ ⌘− ⌘0 | Large view: zoom in (100%) / out / to fit |
+| ⌘= ⌘− ⌘0 | Large view: zoom in (100%) / out / to fit |
 | ⌘R / ⇧⌘R | Reload the folder / Show in Finder |
 
 The details panel (I) also lists the marks, A, ⇧⌘R and E as buttons with their keys, so each key is explained next to the photo it acts on. Holding an arrow key keeps moving.

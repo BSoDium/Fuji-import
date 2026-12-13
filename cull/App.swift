@@ -1287,7 +1287,7 @@ final class CullModel: ObservableObject {
         guard s.setMark(target, for: p.id) else {
             // J or R on a photo that is already only one file: there is no other half to delete, so nothing to mark.
             let only = p.jpeg == nil ? "RAW" : "JPEG"
-            status = "\(p.stem) is only a \(only), so there is no other file to remove. P keeps it, X deletes it."
+            status = "\(p.stem) is only a \(only), so there is no other file to remove. K keeps it, X deletes it."
             return
         }
         // A deleted photo can't be edited; a RAW kept alone is there to be developed, so it joins To Edit, and leaves
@@ -1359,7 +1359,7 @@ final class CullModel: ObservableObject {
         }
         if editing != toEdit { toEdit = editing; saveReview() }
         let n = plan.removing.count
-        var line = "Kept \(p.stem). \(n) other frame\(n == 1 ? "" : "s") of the burst marked Delete both"
+        var line = "Kept \(p.stem). \(n) other frame\(n == 1 ? " is" : "s are") of the burst marked Delete both"
         if !plan.left.isEmpty {
             line += ". Left as they were (kept, kept as one file or on To Edit): " + Bulk.names(plan.left.compactMap { photo($0)?.stem })
         }
@@ -4486,7 +4486,7 @@ enum KeyList {
                     ("Drag", "Select what the rectangle covers"), ("Esc", "Select one photo again")]),
         ("Look", [("Space", "Look closer"), ("S", "Open or close a stack"), ("I  ⌘I", "Details"), ("←  →  ↑  ↓", "Move"),
                   ("Home  End", "First, last photo"),
-                  ("Z", "Actual size (in full screen)"), ("⌘+  ⌘−  ⌘0", "Zoom in, out, to fit (full screen)"), ("F", "Focus point (in full screen)"), ("Tab", "Developed RAW (in full screen)"),
+                  ("Z", "Actual size (in full screen)"), ("⌘=  ⌘−  ⌘0", "Zoom in, out, to fit (full screen)"), ("F", "Focus point (in full screen)"), ("Tab", "Developed RAW (in full screen)"),
                   ("Esc", "Back to the grid")]),
         ("Files", [("A", "Open in Affinity"), ("⇧⌘R", "Show in Finder"), ("⌘⌫", "Move marked photos to the Trash"), ("⌘Z", "Undo")]),
         ("Filters", [("⌘1 – ⌘5", "All, Unmarked, Kept, To Remove, To Edit")]),
@@ -5119,7 +5119,9 @@ struct ContentView: View {
         switch press.key {
         // As in Photos: Delete marks the photo for deletion (here only a mark, undone by ⌘Z; ⌘⌫ moves it), and Home and
         // End go to the first and last photo, as in any scrolling list.
-        case .delete, .deleteForward: model.mark(.reject)
+        case .delete, .deleteForward:
+            // Not a toggle, unlike X: a second press on a photo already marked must not clear the mark.
+            if model.selection.flatMap({ model.marks[$0] }) != .reject || model.bulk { model.mark(.reject) }
         case .home: model.jump(toStart: true)
         case .end: model.jump(toStart: false)
         case .leftArrow: if extend { model.extend(-1, rows: false) } else { model.move(-1) }
@@ -5134,7 +5136,10 @@ struct ContentView: View {
         default:
             switch press.characters.lowercased() {
             case "k", "p", ".":      // P, the key's old name (Pick), still works; "." is Photos' Favorite
-                if press.modifiers.contains(.shift) { model.keepOnlyThisFrame() } else { model.mark(.pick) }
+                switch KeepKey.action(characters: press.characters, shift: press.modifiers.contains(.shift)) {
+                case .keepOnlyThisFrame?: model.keepOnlyThisFrame()
+                default: model.mark(.pick)
+                }
             case "x": model.mark(.reject)
             case "j": model.mark(.jpegOnly)
             case "r": model.mark(.rawOnly)

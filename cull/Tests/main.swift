@@ -993,6 +993,13 @@ test("only Delete both keeps nothing; adopting To Edit photos gives Keep Both, n
     check(!s.plan().items.contains { $0.photoID == "a" }, "Keep Both moves nothing")
 }
 
+test("keep keys: a full stop keeps whatever Shift says (AZERTY), only Shift-K and Shift-P keep one frame") {
+    check(KeepKey.action(characters: "k", shift: false) == .keep && KeepKey.action(characters: "p", shift: false) == .keep, "K, P keep")
+    check(KeepKey.action(characters: "K", shift: true) == .keepOnlyThisFrame && KeepKey.action(characters: "P", shift: true) == .keepOnlyThisFrame, "⇧K, ⇧P")
+    check(KeepKey.action(characters: ".", shift: false) == .keep && KeepKey.action(characters: ".", shift: true) == .keep, "a full stop is always a plain keep")
+    check(KeepKey.action(characters: "x", shift: false) == nil, "other keys are not this group's")
+}
+
 test("status names: a few, then how many more") {
     check(Bulk.names(["A"]) == "A" && Bulk.names(["A", "B"]) == "A and B", "\(Bulk.names(["A", "B"]))")
     check(Bulk.names(["A", "B", "C"]) == "A, B and C", Bulk.names(["A", "B", "C"]))
