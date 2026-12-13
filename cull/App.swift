@@ -356,6 +356,16 @@ final class CullModel: ObservableObject {
     @Published var showFocus = true
     /// Open or closed as you left it: the panel comes back at the next launch. Snapshot runs neither read nor write it.
     private static let remembersInfo = ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT"] == nil
+    /// The details panel in the full-screen view: open by default (the loupe has the room, and it holds what the chips
+    /// over the photo used to say), and kept as you leave it, separately from the grid's.
+    @Published var showLoupeInfo = !remembersInfo || (UserDefaults.standard.object(forKey: "showLoupeInfo") as? Bool ?? true) {
+        didSet { if Self.remembersInfo { UserDefaults.standard.set(showLoupeInfo, forKey: "showLoupeInfo") } }
+    }
+    /// Whether the details panel is showing now, in whichever view is up. I and the Details button toggle this one.
+    var infoOpen: Bool {
+        get { loupe ? showLoupeInfo : showInfo }
+        set { if loupe { showLoupeInfo = newValue } else { showInfo = newValue } }
+    }
     @Published var showInfo = remembersInfo && UserDefaults.standard.bool(forKey: "showInfo") {
         didSet {
             guard showInfo != oldValue else { return }
@@ -3272,17 +3282,20 @@ struct LoupePane: View {
                          onClick: { pt in model.toggleZoom(at: pt) },
                          onCenterChange: { pt in model.zoomCenter = pt })
                 .overlay(alignment: .topLeading) {
+                    // With the details panel open, the mark, To Edit and what is shown are in the panel.
                     HStack(spacing: 4) {
+                      if !model.showLoupeInfo {
                         if let m = model.marks[p.id] { MarkLabel(mark: m, photo: p) }
                         if model.toEdit.contains(p.id) {
                             let done = Review.isEdited(p)
                             GlassChip(text: done ? "Edited" : "To Edit", symbol: done ? "checkmark" : "pencil",
                                       tint: done ? .green : .blue, stain: .faint)
                         }
+                      }
                     }
                     .scaleEffect(1.2, anchor: .topLeading).padding(14)
                 }
-                .overlay(alignment: .topTrailing) { modeLabel(p).padding(12) }
+                .overlay(alignment: .topTrailing) { if !model.showLoupeInfo { modeLabel(p).padding(12) } }
                 // A load that takes a moment (a RAW still on Nextcloud) shows it is working, in the middle of the photo.
                 .overlay {
                     if slowLoad && (model.loupeShownID != p.id || model.showRAW || p.jpeg == nil) {
@@ -3653,7 +3666,7 @@ struct ActionRow: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 8) {
-                iconView.frame(width: 20, height: 20, alignment: .leading)
+                iconView.frame(width: 20, height: 20)
                 VStack(alignment: .leading, spacing: 0) {
                     Text(title).lineLimit(1)
                     if let detail {
@@ -3762,6 +3775,31 @@ struct InfoPanel: View {
         }
     }
 
+    /// Full screen only: what the photo is drawn from and how, with the keys that change it. It replaces the chip that
+    /// floated over the photo's corner.
+    @ViewBuilder private func viewRows(_ p: Photo) -> some View {
+        let hasBoth = p.jpeg != nil && p.raw != nil
+        let source = model.showRAW && p.raw != nil ? "RAW" : (p.jpeg != nil ? "JPEG" : "RAW")
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                heading("View")
+                Text("\(source) · \(model.actualSize ? "100%" : "Fit")").font(.subheadline).foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+            .padding(.bottom, 3)
+            VStack(alignment: .leading, spacing: 2) {
+                ActionRow(icon: .symbol("camera.aperture"), title: "Developed RAW", key: "Tab", checked: model.showRAW && p.raw != nil,
+                          tip: "Shows the RAW, developed by macOS (neutral colours, no film simulation), instead of the JPEG.") { model.toggleRAW() }
+                    .disabled(!hasBoth)
+                ActionRow(icon: .symbol("plus.magnifyingglass"), title: "Actual Size", key: "Z", checked: model.actualSize,
+                          tip: "One photo pixel per screen pixel. Click the photo to switch too.") { model.toggleZoom() }
+                ActionRow(icon: .symbol("scope"), title: "Focus Frame", key: "G", checked: model.showFocus,
+                          tip: "Shows or hides the frame where the camera focused.") { model.showFocus.toggle() }
+            }
+            .padding(.horizontal, -ActionRow.inset)
+        }
+    }
+
     @ViewBuilder private func actionRows(_ p: Photo) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             heading("Actions").padding(.bottom, 3)
@@ -3773,7 +3811,7 @@ struct InfoPanel: View {
                       tip: "Opens the RAW, or the JPEG when there is no RAW.") { model.openInAffinity() }
                 .disabled(model.bulk)
             ActionRow(icon: .app(Self.finderIcon), title: "Show in Finder", key: "⇧⌘R") { model.showInFinder() }
-            ActionRow(icon: .symbol("pencil.circle"),
+            ActionRow(icon: .symbol("slider.horizontal.3"),
                       title: "To Edit", key: "E", checked: !model.bulk && model.toEdit.contains(p.id),
                       tip: "Sets the photo aside to edit later (⌘5 lists them).") { model.toggleEdit() }
                 .disabled(model.bulk || model.marks[p.id] == .reject)
@@ -3826,6 +3864,10 @@ struct InfoPanel: View {
                     markRows(p)
                     Divider().opacity(0.5)
                     actionRows(p)
+                    if model.loupe {
+                        Divider().opacity(0.5)
+                        viewRows(p)
+                    }
                 } else {
                     ContentUnavailableView("No Photo Selected", systemImage: "photo",
                                            description: Text("Select a photo to see how it was taken and where its files are."))
@@ -4857,7 +4899,7 @@ struct ContentView: View {
         }
         .background(Palette.grid)
         .frame(minWidth: 360)   // the grid column's own minimum; with the details panel open it scrolls rather than reflows
-        .inspector(isPresented: $model.showInfo) {
+        .inspector(isPresented: Binding(get: { model.infoOpen }, set: { model.infoOpen = $0 })) {
             InfoPanel().inspectorColumnWidth(min: 240, ideal: 290, max: 380)
         }
         .onReceive(Timer.publish(every: 15, on: .main, in: .common).autoconnect()) { _ in model.refreshCloud() }
@@ -4901,7 +4943,7 @@ struct ContentView: View {
                              : "Move the \(n) photo\(n == 1 ? "" : "s") marked for removal to the Trash (⌘⌫)")
             }
             ToolbarItem(id: "details", placement: .automatic) {
-                Button { model.showInfo.toggle() } label: { Label("Details", systemImage: "info.circle") }
+                Button { model.infoOpen.toggle() } label: { Label("Details", systemImage: "info.circle") }
                     .help("Shooting details and file state (I)")
             }
         }
@@ -5055,7 +5097,7 @@ struct ContentView: View {
             case "e": model.toggleEdit()
             case "f": if model.loupe { model.zoomToFocus() } else { model.loupe = true; model.zoomToFocus() }
             case "g": model.showFocus.toggle()
-            case "i": model.showInfo.toggle()
+            case "i": model.infoOpen.toggle()
             case "z": if model.loupe { model.toggleZoom() } else { model.loupe = true; model.actualSize = true }
             case "s": withAnimation(Motion.stack) { model.toggleStack() }
             default: return .ignored
@@ -5132,7 +5174,7 @@ struct FujiCullApp: App {
                 Divider()
                 Button("Add to or Remove from To Edit") { model.toggleEdit() }
                 Button("Open in Affinity") { model.openInAffinity() }
-                Button(model.showInfo ? "Hide Details" : "Show Details") { model.showInfo.toggle() }.keyboardShortcut("i")
+                Button(model.infoOpen ? "Hide Details" : "Show Details") { model.infoOpen.toggle() }.keyboardShortcut("i")
                 Button("Show in Finder") { model.showInFinder() }.keyboardShortcut("r", modifiers: [.command, .shift])
                 Divider()
                 Button("Mark All as Sorted") { model.markAllSorted() }.disabled(model.folder == nil)
