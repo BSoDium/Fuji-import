@@ -164,7 +164,7 @@ struct Preview {
             }
             render(Sheet(kind: .compact, dark: false, tinted: true), to: out.appendingPathComponent("widgets-tinted-approx.png"))
         case "write" where args.count == 2:
-            guard let s = Scenario(rawValue: args[1]) else { fallthrough }
+            guard let s = Scenario(rawValue: args[1]) else { print("unknown state \(args[1])"); exit(2) }
             try writePreview(s)
         case "off":
             let home = FileManager.default.homeDirectoryForCurrentUser
