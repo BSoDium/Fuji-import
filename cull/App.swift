@@ -3706,7 +3706,7 @@ struct ActionRow: View {
 struct EditorApp {
     let name: String
     let icon: NSImage
-    static func find(for url: URL) -> EditorApp? {
+    @MainActor static func find(for url: URL) -> EditorApp? {
         guard let app = CullModel.affinity(for: url) else { return nil }
         let name = FileManager.default.displayName(atPath: app.path).replacingOccurrences(of: ".app", with: "")
         return EditorApp(name: name, icon: NSWorkspace.shared.icon(forFile: app.path))
