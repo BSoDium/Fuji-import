@@ -166,16 +166,16 @@ struct PreviewImage: View {
 // MARK: - Model
 
 enum Filter: String, CaseIterable, Identifiable {
-    case all = "All Photos", unmarked = "Unmarked", picks = "Picks", removing = "To Remove", toEdit = "To Edit"
+    case all = "All Photos", unmarked = "Unmarked", picks = "Kept", removing = "To Remove", toEdit = "To Edit"
     var id: String { rawValue }
     /// The name on the toolbar's segmented control: short, so the four segments stay narrow and equal.
     var short: String { self == .all ? "All" : rawValue }
-    /// How a count of this filter reads in a sentence ("1 pick", "4 unmarked").
+    /// How a count of this filter reads in a sentence ("1 kept", "4 unmarked").
     func phrase(_ n: Int) -> String {
         switch self {
         case .all: return "\(n) photo\(n == 1 ? "" : "s")"
         case .unmarked: return "\(n) unmarked"
-        case .picks: return "\(n) pick\(n == 1 ? "" : "s")"
+        case .picks: return "\(n) kept"
         case .removing: return "\(n) to remove"
         case .toEdit: return "\(n) to edit"
         }
@@ -324,7 +324,6 @@ final class CullModel: ObservableObject {
     @Published var selection: String? {
         didSet {
             guard selection != oldValue else { return }
-            if !autoSelecting { markSeen(oldValue) }     // looked at once left: landing on a photo isn't a look
             showRAW = false
             if !focusStatus.isEmpty, status == focusStatus { status = "" }   // what F said was about the previous photo
             if !stackStatus.isEmpty, status == stackStatus { status = "" }
@@ -407,7 +406,7 @@ final class CullModel: ObservableObject {
         return q
     }()
     @Published var filter: Filter = .all { didSet { layoutRevision &+= 1; keepSelectionVisible() } }
-    /// Bursts drawn as stacks in the grid (All and Unmarked; Picks and To Remove list every frame).
+    /// Bursts drawn as stacks in the grid (All and Unmarked; Kept and To Remove list every frame).
     @Published var stackBursts = UserDefaults.standard.object(forKey: Stacks.enabledKey) as? Bool ?? true {
         didSet {
             layoutRevision &+= 1
@@ -441,8 +440,6 @@ final class CullModel: ObservableObject {
 
     /// Photos sorted in an earlier pass (see ReviewState); the rest are new.
     @Published private(set) var sortedIDs: Set<String> = [] { didSet { layoutRevision &+= 1 } }
-    /// New photos looked at in this pass. Not part of the layout: looking at a photo never moves it.
-    @Published private(set) var seen: Set<String> = []
     /// Photos to edit later (E): the To Edit view.
     @Published private(set) var toEdit: Set<String> = [] { didSet { layoutRevision &+= 1 } }
     private var reviewStore = ReviewStore.standard
@@ -572,7 +569,7 @@ final class CullModel: ObservableObject {
         return value
     }
 
-    /// Whether the grid is split into new and sorted photos: only in All and Unmarked (Picks and To Remove are lists
+    /// Whether the grid is split into new and sorted photos: only in All and Unmarked (Kept and To Remove are lists
     /// of what was decided), and only when there are both.
     private var splits: Bool { newStyle != .off && (filter == .all || filter == .unmarked) }
 
@@ -619,14 +616,14 @@ final class CullModel: ObservableObject {
     }
     private var shownCache: (rev: Int, value: [String])?
 
-    /// How far the new photos are gone through: looked at or marked, of all new ones (whatever the filter).
+    /// How far the new photos are gone through: decided on (marked, or on To Edit), of all new ones (whatever the filter).
     var sortProgress: (done: Int, total: Int) {
-        if let c = progressCache, c.rev == layoutRevision, c.seen == seen.count { return c.value }
-        let value = Review.progress(photos: photos.map(\.id), state: ReviewState(sorted: sortedIDs, seen: seen), marks: marks)
-        progressCache = (layoutRevision, seen.count, value)
+        if let c = progressCache, c.rev == layoutRevision { return c.value }
+        let value = Review.progress(photos: photos.map(\.id), state: ReviewState(sorted: sortedIDs, toEdit: toEdit), marks: marks)
+        progressCache = (layoutRevision, value)
         return value
     }
-    private var progressCache: (rev: Int, seen: Int, value: (done: Int, total: Int))?
+    private var progressCache: (rev: Int, value: (done: Int, total: Int))?
 
     /// The grid as laid out on screen for `columns` columns: days, rows, open stacks on rows of their own.
     var sections: [GridLayout.Section] { sections(cols: columns) }
@@ -712,16 +709,16 @@ final class CullModel: ObservableObject {
         multi = []; anchor = nil
         session = Session(folder: url, saved: store.load(for: url))
         if remember { UserDefaults.standard.set(url.path, forKey: Self.lastFolderKey) }
-        sortedIDs = []; seen = []; toEdit = []
+        sortedIDs = []; toEdit = []
         reload()
         loadReview()
         selectStart()
     }
 
-    /// Where a folder opens: on the first new photo nobody looked at yet, else the first photo.
+    /// Where a folder opens: on the first new photo nobody decided on yet, else the first photo.
     private func selectStart() {
         let ids = shownIDs
-        let start = ids.first { !sortedIDs.contains($0) && !seen.contains($0) && marks[$0] == nil } ?? ids.first
+        let start = ids.first { !sortedIDs.contains($0) && marks[$0] == nil && !toEdit.contains($0) } ?? ids.first
         autoSelecting = true
         selection = start.flatMap { id in entries.first { $0.photos.contains(id) }?.id ?? id }
         autoSelecting = false
@@ -732,30 +729,16 @@ final class CullModel: ObservableObject {
     private func loadReview() {
         guard let f = folder else { return }
         if let st = reviewStore.load(for: f) {
-            sortedIDs = st.sorted; seen = st.seen; toEdit = st.toEdit
+            sortedIDs = st.sorted; toEdit = st.toEdit
         } else {
             sortedIDs = Review.baseline(photos: photos, marks: marks, lastMove: Review.lastMove(in: trashLog, folder: f))
-            seen = []
             saveReview()
         }
     }
 
     private func saveReview() {
         guard let f = folder else { return }
-        ReviewSaver.shared.save(ReviewState(sorted: sortedIDs, seen: seen, toEdit: toEdit), for: f, in: reviewStore)
-    }
-
-    /// A photo was looked at: the one the selection leaves (or the selected one, by default); a closed stack counts
-    /// for all its frames (passing over a stack is a decision about the whole burst).
-    private func markSeen(_ id: String?? = .none) {
-        let target: String? = id ?? selection
-        guard let sel = target, !sortedIDs.contains(sel) else { return }
-        var ids = [sel]
-        if !loupe, case .stack(_, let frames, _)? = entries.first(where: { $0.photos.contains(sel) }) { ids = frames }
-        let add = ids.filter { !sortedIDs.contains($0) && !seen.contains($0) }
-        guard !add.isEmpty else { return }
-        seen.formUnion(add)
-        saveReview()
+        ReviewSaver.shared.save(ReviewState(sorted: sortedIDs, toEdit: toEdit), for: f, in: reviewStore)
     }
 
     /// E: adds the selected photo to the photos to edit later, or takes it off. Separate from the marks, so a pick can
@@ -776,7 +759,6 @@ final class CullModel: ObservableObject {
             toEdit.insert(sel)
             status = "\(p.stem) added to the photos to edit (\(count(.toEdit)) in To Edit, ⌘5)."
         }
-        markSeen()
         saveReview()
         if filter == .toEdit { keepSelectionVisible() }
     }
@@ -789,7 +771,7 @@ final class CullModel: ObservableObject {
 
     /// Mark All as Sorted: every photo here joins the sorted ones; the next new photos are the next card's.
     func markAllSorted() {
-        sortedIDs = Set(photos.map(\.id)); seen = []
+        sortedIDs = Set(photos.map(\.id))
         saveReview()
         keepSelectionVisible()
         status = "Everything here is sorted. Photos imported from now on show as new."
@@ -797,17 +779,16 @@ final class CullModel: ObservableObject {
 
     /// Mark All as New: start sorting this folder from the beginning.
     func markAllNew() {
-        sortedIDs = []; seen = []
+        sortedIDs = []
         saveReview()
         keepSelectionVisible()
         status = "Every photo here is new again."
     }
 
-    /// The end of a pass (a finished move to the Trash): what was looked at or marked is sorted now.
+    /// The end of a pass (a finished move to the Trash): what was decided on (marked, or put on To Edit) is sorted now.
     private func finishPass(marked: Set<String>) {
-        markSeen()          // the photo in view when the move started was looked at too
-        let st = Review.finish(ReviewState(sorted: sortedIDs, seen: seen, toEdit: toEdit), photos: photos.map(\.id), marked: marked)
-        sortedIDs = st.sorted; seen = st.seen; toEdit = st.toEdit
+        let st = Review.finish(ReviewState(sorted: sortedIDs, toEdit: toEdit), photos: photos.map(\.id), marked: marked)
+        sortedIDs = st.sorted; toEdit = st.toEdit
         saveReview()
     }
 
@@ -1151,7 +1132,7 @@ final class CullModel: ObservableObject {
     static func summaryText(_ s: Stacks.Summary) -> String {
         var parts: [String] = []
         if s.removing > 0 { parts.append("\(s.removing) other\(s.removing == 1 ? "" : "s") marked for removal") }
-        if s.picks > 0 { parts.append("\(s.picks) other\(s.picks == 1 ? "" : "s") picked") }
+        if s.picks > 0 { parts.append("\(s.picks) other\(s.picks == 1 ? "" : "s") kept") }
         return parts.isEmpty ? "" : "; " + parts.joined(separator: ", ")
     }
 
@@ -1344,7 +1325,7 @@ final class CullModel: ObservableObject {
         let n = plan.removing.count
         var line = "Kept \(p.stem). \(n) other frame\(n == 1 ? "" : "s") of the burst marked Delete both"
         if !plan.left.isEmpty {
-            line += ". Left as they were (picked, kept as one file or on To Edit): " + Bulk.names(plan.left.compactMap { photo($0)?.stem })
+            line += ". Left as they were (kept, kept as one file or on To Edit): " + Bulk.names(plan.left.compactMap { photo($0)?.stem })
         }
         status = line + ". ⌘Z undoes it."
         let wasShown = navigationIDs
@@ -1488,7 +1469,6 @@ final class CullModel: ObservableObject {
         guard !ids.isEmpty else { return }
         let wasShown = navigationIDs
         if sorted { sortedIDs.formUnion(ids) } else { sortedIDs.subtract(ids) }
-        seen.subtract(ids)
         saveReview()
         status = "\(ids.count.formatted()) photo\(ids.count == 1 ? "" : "s") marked as \(sorted ? "sorted" : "new")."
         keepBulkSelectionVisible(wasShown: wasShown)
@@ -1603,7 +1583,8 @@ final class CullModel: ObservableObject {
         guard isDemo, let st = NewStyle(rawValue: end ? String(style.dropLast(4)) : style) else { return }
         newStyle = st
         let new = shownIDs.filter { !sortedIDs.contains($0) }
-        seen = Set(new.prefix(new.count / 3))
+        for id in new.prefix(new.count / 3) { _ = session?.setMark(.pick, for: id) }     // a third decided on
+        sync()
         autoSelecting = true
         selection = (end ? new.last : new.first).flatMap { id in entries.first { $0.photos.contains(id) }?.id ?? id }
         autoSelecting = false
@@ -1868,7 +1849,7 @@ final class CullModel: ObservableObject {
         }
         saveReview()
         keepSelectionVisible()
-        status = "Marked \(count(.removing).formatted()) to remove, \(count(.picks).formatted()) picks and \(count(.toEdit).formatted()) to edit (demo)."
+        status = "Marked \(count(.removing).formatted()) to remove, \(count(.picks).formatted()) kept and \(count(.toEdit).formatted()) to edit (demo)."
     }
 
     func demoClearMarks() {
@@ -2207,7 +2188,7 @@ struct StackChip: View {
             }
             if summary.picks > 0 {
                 GlassChip(text: "\(summary.picks)", symbol: "star.fill", tint: .yellow, stain: .faint)
-                    .help("\(summary.picks) other frame\(summary.picks == 1 ? " is" : "s are") picked")
+                    .help("\(summary.picks) other frame\(summary.picks == 1 ? " is" : "s are") kept")
             }
             Button(action: action) {
                 GlassChip(text: "\(count)", symbol: "square.stack.3d.down.right.fill", tint: .white, stain: .faint)
@@ -2252,7 +2233,7 @@ struct Tile: View, Equatable {
         if case .closed(let n, let s)? = stack {
             parts.append("stack of \(n)")
             if s.removing > 0 { parts.append("\(s.removing) other\(s.removing == 1 ? "" : "s") to remove") }
-            if s.picks > 0 { parts.append("\(s.picks) other\(s.picks == 1 ? "" : "s") picked") }
+            if s.picks > 0 { parts.append("\(s.picks) other\(s.picks == 1 ? "" : "s") kept") }
         }
         if hint == .sharpest { parts.append("sharpest of its burst") } else if hint == .soft { parts.append("maybe soft") }
         if case .error? = cloud { parts.append("upload failed") } else if uploading || cloud?.isPending == true { parts.append("still uploading") }
@@ -2692,7 +2673,7 @@ struct TileMenu: View {
     }
 
     @ViewBuilder private var marks: some View {
-        Button("Pick", action: run { model.mark(.pick) })
+        Button("Keep Both", action: run { model.mark(.pick) })
         Button("Delete JPEG and RAW", action: run { model.mark(.reject) })
         Button("Keep JPEG Only", action: run { model.mark(.jpegOnly) })
         Button("Keep RAW Only", action: run { model.mark(.rawOnly) })
@@ -2727,8 +2708,8 @@ struct DayHeader: View {
 
 // MARK: New and sorted photos
 
-/// How far the new photos are gone through: "112 of 300 sorted" and a slim bar. Looked at (selected) or marked
-/// counts; the bar fills as you walk through the new photos with the arrows.
+/// How far the new photos are gone through: "112 of 300 sorted" and a slim bar. A photo counts once it is decided on
+/// (marked, or on To Edit); looking at it with the arrows doesn't fill the bar.
 struct SortProgress: View {
     @EnvironmentObject var model: CullModel
     var width: CGFloat = 90
@@ -2756,7 +2737,7 @@ struct SortProgress: View {
                     }
                 }
             }
-            .help("New photos you've looked at or marked, of all photos imported since you last sorted. They join the sorted ones when you move the marked photos to the Trash.")
+            .help("New photos you've decided on (Keep, delete, or To Edit), of all photos imported since you last sorted. Looking at a photo isn't a decision. They join the sorted ones when you move the marked photos to the Trash.")
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(p.done) of \(p.total) new photos sorted")
         }
@@ -2940,7 +2921,7 @@ struct StackGroup<Content: View>: View {
         .accessibilityLabel("Burst of \(frames.count) photos")
     }
 
-    /// "6 photos · 14:32:07 – 14:32:12 · 2 to remove · 1 pick"
+    /// "6 photos · 14:32:07 – 14:32:12 · 2 to remove · 1 kept"
     private var detail: String {
         var parts = ["\(frames.count) photos"]
         let dates = frames.compactMap { model.photo($0)?.date }
@@ -2950,7 +2931,7 @@ struct StackGroup<Content: View>: View {
         }
         let s = Stacks.summary(frames: frames, cover: "", marks: model.marks)
         if s.removing > 0 { parts.append("\(s.removing) to remove") }
-        if s.picks > 0 { parts.append("\(s.picks) pick\(s.picks == 1 ? "" : "s")") }
+        if s.picks > 0 { parts.append("\(s.picks) kept") }
         return parts.joined(separator: " · ")
     }
 }
@@ -3725,7 +3706,7 @@ struct InfoPanel: View {
 
     private static func style(_ m: Mark) -> (symbol: String, color: Color, tip: String) {
         switch m {
-        case .pick: return ("star.fill", .yellow, "Picks it as a keeper. Both files stay; Picks (⌘3) lists them. Pressing it again clears the mark.")
+        case .pick: return ("star.fill", .yellow, "Keeps both files and counts the photo as sorted. Kept (⌘3) lists them. Pressing it again clears the mark.")
         case .reject: return ("trash.fill", .red, "Marks both files for the Trash. Nothing moves until ⌘⌫.")
         case .jpegOnly: return ("photo.fill", .orange, "Keeps the JPEG and marks the RAW for the Trash. Nothing moves until ⌘⌫.")
         case .rawOnly: return ("camera.aperture", .orange, "Keeps the RAW (and adds it to To Edit) and marks the JPEG for the Trash. Nothing moves until ⌘⌫.")
@@ -3744,14 +3725,14 @@ struct InfoPanel: View {
             ForEach(Mark.allCases, id: \.self) { m in
                 let st = Self.style(m)
                 ActionRow(icon: .symbol(st.symbol, st.color), title: m.label(for: p).replacingOccurrences(of: "Delete both", with: "Delete JPEG and RAW"),
-                          key: m == .pick ? "P" : m == .reject ? "X" : m == .jpegOnly ? "J" : "R",
+                          key: m == .pick ? "K" : m == .reject ? "X" : m == .jpegOnly ? "J" : "R",
                           checked: !model.bulk && model.marks[p.id] == m, tip: st.tip) { model.mark(m) }
                     .disabled(model.bulk || !Session.valid(m, for: p))
             }
             if let frames = model.burstFrames(of: p.id) {
                 ActionRow(icon: .symbol("rectangle.stack.fill", .secondary), title: "Keep Only This Frame",
-                          detail: "Marks the other \(frames.count - 1) Delete both", key: "⇧P",
-                          tip: "Picks this frame and marks every other frame of the burst Delete both. One ⌘Z undoes it.") {
+                          detail: "Marks the other \(frames.count - 1) Delete both", key: "⇧K",
+                          tip: "Keeps this frame and marks every other frame of the burst Delete both. One ⌘Z undoes it.") {
                     model.keepOnlyThisFrame()
                 }
                 .disabled(model.bulk)
@@ -4394,8 +4375,8 @@ struct TrashPermissionSheet: View {
 /// Shortcuts (⌘/), so the footer itself only needs the few keys used all the time.
 enum KeyList {
     static let groups: [(title: String, keys: [(String, String)])] = [
-        ("Mark", [("P", "Pick"), ("X", "Delete JPEG and RAW"), ("J", "Keep the JPEG"), ("R", "Keep the RAW"), ("U", "Clear the mark"),
-                  ("⇧P", "Keep this frame, delete the rest of its burst"),
+        ("Mark", [("K", "Keep both files"), ("X", "Delete JPEG and RAW"), ("J", "Keep the JPEG only"), ("R", "Keep the RAW only"), ("U", "Clear the mark"),
+                  ("⇧K", "Keep this frame, delete the rest of its burst"),
                   ("E", "Add to or remove from To Edit")]),
         ("Select", [("⌘A", "Select all"), ("⇧ ←  →  ↑  ↓", "Select more"), ("⌘-click, ⇧-click", "Add a photo, or a run"),
                     ("Drag", "Select what the rectangle covers"), ("Esc", "Select one photo again")]),
@@ -4403,7 +4384,7 @@ enum KeyList {
                   ("Z", "Actual size (in full screen)"), ("F", "Focus point (in full screen)"), ("Tab", "Developed RAW (in full screen)"),
                   ("Esc", "Back to the grid")]),
         ("Files", [("A", "Open in Affinity"), ("⇧⌘R", "Show in Finder"), ("⌘⌫", "Move marked photos to the Trash"), ("⌘Z", "Undo")]),
-        ("Filters", [("⌘1 – ⌘5", "All, Unmarked, Picks, To Remove, To Edit")]),
+        ("Filters", [("⌘1 – ⌘5", "All, Unmarked, Kept, To Remove, To Edit")]),
     ]
 }
 
@@ -4422,8 +4403,8 @@ struct WelcomeSheet: View {
               text: "Move with the arrow keys, and press Space to look closer (Space or Esc comes back). Shots taken in a burst fold into one stack: S opens it.",
               keys: ["← →", "Space", "S"]),
         .init(symbol: "star", title: "Decide on each photo",
-              text: "P picks a keeper, X deletes both its JPEG and RAW, J keeps only the JPEG and R only the RAW. U clears it. Select several (⌘-click, Shift-click, drag or ⌘A) to mark them at once.",
-              keys: ["P", "X", "J", "R", "U"]),
+              text: "A photo counts as sorted once you decide on it. K keeps both files, X deletes both, J keeps only the JPEG and R only the RAW. U clears the mark. Moving on without a mark leaves it undecided. Select several (⌘-click, Shift-click, drag or ⌘A) to mark them at once.",
+              keys: ["K", "X", "J", "R", "U"]),
         .init(symbol: "pencil", title: "Set aside the ones to edit",
               text: "E adds a photo to To Edit, so you can find it again later. A opens it in Affinity. Keeping only the RAW puts it in To Edit for you.",
               keys: ["E", "A"]),
@@ -4538,8 +4519,8 @@ struct KeyHelp: View {
     private var keys: [(String, String)] {
         if compact { return [] }
         // Z toggles, so its label says what it does next, not what is showing (the status line says that).
-        return loupe ? [("P", "pick"), ("X", "delete both"), ("Z", model.actualSize ? "zoom out" : "zoom in"), ("Esc", "grid")]
-                     : [("P", "pick"), ("X", "delete both"), ("E", "to edit"), ("Space", "look closer")]
+        return loupe ? [("K", "keep"), ("X", "delete both"), ("Z", model.actualSize ? "zoom out" : "zoom in"), ("Esc", "grid")]
+                     : [("K", "keep"), ("X", "delete both"), ("E", "to edit"), ("Space", "look closer")]
     }
     var body: some View {
         HStack(spacing: 14) {
@@ -4578,7 +4559,7 @@ struct ShortcutsPopover: View {
 /// in a source list with grey counts, as Mail and Notes count a mailbox's or folder's items.
 enum CountStyle: String { case bar, footer, segments, sidebar }
 
-/// The bar over the grid. On the left, which photos are shown: one segmented control, since All, Unmarked, Picks
+/// The bar over the grid. On the left, which photos are shown: one segmented control, since All, Unmarked, Kept
 /// and To Remove are one choice out of four, each segment with its count (a row of separate buttons next to the
 /// Days and Stacks switches read as more of the same kind). On the
 /// right, how the grid is laid out, in one View menu, as the Finder's View Options and Photos' View menu: those are
@@ -4994,7 +4975,7 @@ struct ContentView: View {
         switch model.filter {
         case .all: return "No Photos"
         case .unmarked: return "Everything Is Marked"
-        case .picks: return "No Picks Yet"
+        case .picks: return "Nothing Kept Yet"
         case .removing: return "Nothing to Remove"
         case .toEdit: return "Nothing to Edit"
         }
@@ -5004,7 +4985,7 @@ struct ContentView: View {
         switch model.filter {
         case .all: return "This folder has no JPEG or RAW files."
         case .unmarked: return "Every photo has a mark."
-        case .picks: return "Press P on a photo to pick it."
+        case .picks: return "Press K on a photo you want to keep."
         case .removing: return "Press X, J or R on a photo to mark what to remove."
         case .toEdit: return "Press E on a photo you want to edit later. It counts as edited once an Affinity file with its name sits next to it."
         }
@@ -5034,7 +5015,8 @@ struct ContentView: View {
         case .tab where model.loupe: model.toggleRAW()
         default:
             switch press.characters.lowercased() {
-            case "p": if press.modifiers.contains(.shift) { model.keepOnlyThisFrame() } else { model.mark(.pick) }
+            case "k", "p":      // P, the key's old name (Pick), still works
+                if press.modifiers.contains(.shift) { model.keepOnlyThisFrame() } else { model.mark(.pick) }
             case "x": model.mark(.reject)
             case "j": model.mark(.jpegOnly)
             case "r": model.mark(.rawOnly)
@@ -5109,7 +5091,7 @@ struct FujiCullApp: App {
                     .keyboardShortcut(.leftArrow, modifiers: [.command, .option]).disabled(!model.stackBursts)
             }
             CommandMenu("Photo") {
-                Button("Pick") { model.mark(.pick) }
+                Button("Keep Both") { model.mark(.pick) }
                 Button("Delete JPEG and RAW") { model.mark(.reject) }
                 Button("Keep JPEG Only") { model.mark(.jpegOnly) }
                 Button("Keep RAW Only") { model.mark(.rawOnly) }

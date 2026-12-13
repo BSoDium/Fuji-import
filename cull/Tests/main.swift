@@ -788,21 +788,21 @@ test("new and sorted photos: first-time baseline, progress, end of a pass, saved
     // Up to the newest marked photo, or the last move, whichever is later.
     check(Review.baseline(photos: photos, marks: ["b": .reject], lastMove: nil) == ["a", "b"], "up to the last mark")
     check(Review.baseline(photos: photos, marks: ["b": .reject], lastMove: t0.addingTimeInterval(25)) == ["a", "b", "c"], "up to the last move")
-    // Progress counts new photos looked at or marked.
-    var st = ReviewState(sorted: ["a", "b"], seen: ["c"])
+    // Progress counts new photos decided on: marked, or on To Edit. Looking at one is not a decision.
+    var st = ReviewState(sorted: ["a", "b"], toEdit: ["d"])
     let pr = Review.progress(photos: photos.map(\.id), state: st, marks: ["e": .pick, "a": .reject])
-    check(pr.done == 2 && pr.total == 3, "c seen, e marked, d not: \(pr)")
-    // End of a pass: seen and marked join the sorted; gone photos are forgotten; unseen stay new.
+    check(pr.done == 2 && pr.total == 3, "e marked, d on To Edit, c only looked at: \(pr)")
+    // End of a pass: marked and To Edit photos join the sorted; gone photos are forgotten; undecided stay new.
     st = Review.finish(st, photos: ["a", "c", "d", "e"], marked: ["e", "b"])
-    check(st.sorted == ["a", "c", "e"] && st.seen.isEmpty, "finished: \(st.sorted.sorted())")
+    check(st.sorted == ["a", "d", "e"], "finished: \(st.sorted.sorted())")
     // Saved per folder, nil when never saved.
     let dir = tempDir("review")
     let store = ReviewStore(url: dir.appendingPathComponent("sorted.json"))
     let f1 = URL(fileURLWithPath: "/photos/one"), f2 = URL(fileURLWithPath: "/photos/two")
     check(store.load(for: f1) == nil, "never saved")
     try store.save(st, for: f1)
-    try store.save(ReviewState(sorted: ["z"], seen: ["y"]), for: f2)
-    check(store.load(for: f1) == st && store.load(for: f2)?.seen == ["y"], "both folders kept")
+    try store.save(ReviewState(sorted: ["z"], toEdit: ["y"]), for: f2)
+    check(store.load(for: f1) == st && store.load(for: f2)?.toEdit == ["y"], "both folders kept")
 }
 
 test("the last move to the Trash from a folder, from the trash log") {
@@ -826,8 +826,8 @@ test("photos to edit: kept with the sorted state, edited once an edit file sits 
     check(Review.isEdited(p), "Affinity document")
     // A file saved before the edit list existed still reads.
     let old = try JSONDecoder().decode(ReviewState.self, from: Data(#"{"sorted":["a"],"seen":["b"]}"#.utf8))
-    check(old.sorted == ["a"] && old.seen == ["b"] && old.toEdit.isEmpty, "older file")
-    let st = Review.finish(ReviewState(sorted: [], seen: ["a"], toEdit: ["a", "b"]), photos: ["a", "b"], marked: [])
+    check(old.sorted == ["a"] && old.toEdit.isEmpty, "older file, its list of looked-at photos ignored")
+    let st = Review.finish(ReviewState(sorted: [], toEdit: ["a", "b"]), photos: ["a", "b"], marked: [])
     check(st.toEdit == ["a", "b"], "the end of a pass keeps the photos to edit")
 }
 
@@ -843,7 +843,7 @@ test("a damaged sorted.json keeps what still reads, is copied aside, and the end
     check(aside.count == 1, "copied aside before anything is written: \(aside)")
     try Data("not json".utf8).write(to: url)
     check(store.load(for: URL(fileURLWithPath: "/photos/one")) == nil, "unreadable: nothing, not a crash")
-    let st = Review.finish(ReviewState(sorted: [], seen: [], toEdit: ["a", "gone"]), photos: ["a"], marked: [])
+    let st = Review.finish(ReviewState(sorted: [], toEdit: ["a", "gone"]), photos: ["a"], marked: [])
     check(st.toEdit == ["a"], "a To Edit photo no longer in the folder is dropped: \(st.toEdit)")
 }
 

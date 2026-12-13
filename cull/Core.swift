@@ -47,7 +47,7 @@ enum Mark: String, Codable, CaseIterable {
 
     var label: String {
         switch self {
-        case .pick: return "Pick"
+        case .pick: return "Keep Both"
         case .reject: return "Delete both"
         case .jpegOnly: return "Keep JPEG only"
         case .rawOnly: return "Keep RAW only"
@@ -716,67 +716,26 @@ struct TrashLog {
 
 // MARK: - Sorted and new
 
-/// Which photos of a folder were sorted in an earlier pass, and which of the new ones were already looked at in this
-/// one. A photo is new until a pass that looked at it ends (a finished move to the Trash, or Mark All as Sorted), so
-/// the photos of the next card stand apart from the ones already gone through.
+/// Which photos of a folder were sorted in an earlier pass. A photo is new until a pass that decided on it ends (a
+/// finished move to the Trash, or Mark All as Sorted), so the photos of the next card stand apart from the ones
+/// already gone through. Deciding means a mark (Keep Both, Delete both, Keep JPEG or RAW only) or To Edit; looking at a
+/// photo and moving on is not a decision. (Older files also list the photos looked at: that list is no longer read.)
 struct ReviewState: Codable, Equatable {
     /// Sorted in an earlier pass.
     var sorted: Set<String> = []
-    /// New photos looked at (selected, or under a closed stack that was selected) in this pass.
-    var seen: Set<String> = []
     /// Photos to edit later (E), in the To Edit view; a photo is edited once an edit file sits next to it.
     var toEdit: Set<String> = []
 
-    init(sorted: Set<String> = [], seen: Set<String> = [], toEdit: Set<String> = []) {
-        self.sorted = sorted; self.seen = seen; self.toEdit = toEdit
+    init(sorted: Set<String> = [], toEdit: Set<String> = []) {
+        self.sorted = sorted; self.toEdit = toEdit
     }
+
+    private enum CodingKeys: String, CodingKey { case sorted, toEdit }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         sorted = try c.decodeIfPresent(Set<String>.self, forKey: .sorted) ?? []
-        seen = try c.decodeIfPresent(Set<String>.self, forKey: .seen) ?? []
         toEdit = try c.decodeIfPresent(Set<String>.self, forKey: .toEdit) ?? []
-    }
-}
-
-struct ReviewStore {
-    let url: URL
-
-    static var standard: ReviewStore { ReviewStore(url: AppSupport.dir.appendingPathComponent("sorted.json")) }
-
-    /// Every folder's state. A damaged file is never written over as if it were empty: what still reads is kept,
-    /// folder by folder, and the file as it was is copied aside first (sorted.json.damaged-<time>).
-    private func read() -> [String: ReviewState] {
-        guard let data = try? Data(contentsOf: url) else { return [:] }
-        if let all = try? JSONDecoder().decode([String: ReviewState].self, from: data) { return all }
-        setAside()
-        guard let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
-        var all: [String: ReviewState] = [:]
-        for (folder, value) in raw {
-            guard JSONSerialization.isValidJSONObject(value),
-                  let d = try? JSONSerialization.data(withJSONObject: value),
-                  let st = try? JSONDecoder().decode(ReviewState.self, from: d) else { continue }
-            all[folder] = st
-        }
-        return all
-    }
-
-    private func setAside() {
-        let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "")
-        let copy = url.deletingLastPathComponent().appendingPathComponent(url.lastPathComponent + ".damaged-" + stamp)
-        if !FileManager.default.fileExists(atPath: copy.path) { try? FileManager.default.copyItem(at: url, to: copy) }
-    }
-
-    /// Nil when the folder was never recorded (the first time, see Review.baseline).
-    func load(for folder: URL) -> ReviewState? { read()[folder.standardizedFileURL.path] }
-
-    func save(_ state: ReviewState, for folder: URL) throws {
-        var all = read()
-        all[folder.standardizedFileURL.path] = state
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let enc = JSONEncoder()
-        enc.outputFormatting = [.sortedKeys]
-        try enc.encode(all).write(to: url, options: .atomic)
     }
 }
 
@@ -803,11 +762,11 @@ enum Review {
         return last
     }
 
-    /// The end of a pass: what was looked at or marked joins the sorted photos; photos no longer in the folder are
-    /// forgotten. New photos nobody looked at stay new.
+    /// The end of a pass: what was decided on (marked, or put on To Edit) joins the sorted photos; photos no longer
+    /// in the folder are forgotten. New photos nobody decided on stay new, however often they were looked at.
     static func finish(_ s: ReviewState, photos: [String], marked: Set<String>) -> ReviewState {
         let present = Set(photos)
-        return ReviewState(sorted: s.sorted.union(s.seen).union(marked).intersection(present), seen: [],
+        return ReviewState(sorted: s.sorted.union(marked).union(s.toEdit).intersection(present),
                            toEdit: s.toEdit.intersection(present))
     }
 
@@ -817,12 +776,12 @@ enum Review {
     /// Edited: an edit file with the photo's name sits next to it (DSCF1234.afphoto beside DSCF1234.JPG).
     static func isEdited(_ p: Photo) -> Bool { p.others.contains { editTypes.contains($0.pathExtension.lowercased()) } }
 
-    /// How far the new photos are gone through: looked at or marked, of all new ones.
+    /// How far the new photos are gone through: decided on (marked, or on To Edit), of all new ones.
     static func progress(photos: [String], state s: ReviewState, marks: [String: Mark]) -> (done: Int, total: Int) {
         var done = 0, total = 0
         for id in photos where !s.sorted.contains(id) {
             total += 1
-            if s.seen.contains(id) || marks[id] != nil { done += 1 }
+            if marks[id] != nil || s.toEdit.contains(id) { done += 1 }
         }
         return (done, total)
     }
