@@ -1,12 +1,14 @@
 # Desktop widgets
 
-Two widgets ship inside `Fuji Cull.app` (`Contents/PlugIns`), so whoever installs the app has them: open Fuji Cull
+Three widgets ship inside `Fuji Cull.app` (`Contents/PlugIns`), so whoever installs the app has them: open Fuji Cull
 once, right-click the desktop, **Edit Widgets**, search "Fuji".
 
 - **Sorting** (small, medium): a progress ring with the photos left to sort; the medium one adds New, To Edit and To
   Remove. Clicking opens the app.
 - **Next Up** (medium, large): the next photos to look at as thumbnails. Clicking one opens it in the app
-  (`fujicull://photo/ID`).
+  (`fujicull://photo/ID`). When everything is sorted it shows Recently Sorted's photos under "All sorted".
+- **Recently Sorted** (medium, large): the newest photos you decided on (marked or set aside to edit), each with a
+  kept / edit / remove mark. Large has one big photo and three more.
 - All states: first run, no photos, all sorted, and "Open Fuji Cull to update" when the app hasn't run for a day.
   Tinted desktops colour the ring and icons (`widgetAccentable`).
 
@@ -23,7 +25,7 @@ How the data gets there:
 - No developer account: in a release, both are signed ad-hoc. An app group, Apple's usual way to share data with a
   widget, needs a paid team, so the extension uses a read-only sandbox exception instead.
 
-**Checking every state:** `widget/preview.sh normal|few|no-thumbs|imported|stale|all-sorted|no-photos|first-run`
+**Checking every state:** `widget/preview.sh normal|few|no-thumbs|imported|stale|all-sorted|all-sorted-bare|nothing-sorted|no-photos|first-run`
 shows a made-up state in the real widgets on the desktop; `widget/preview.sh off` goes back. Your real data is not
 touched (the fake one lives in `Widget/preview/`). CI draws all of them as pictures on a pull request.
 

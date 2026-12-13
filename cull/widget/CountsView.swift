@@ -5,13 +5,21 @@ import WidgetKit
 
 /// What the app wrote (WidgetCounts.swift). Everything after `left` is missing in files from older versions.
 struct Counts: Codable {
-    struct Next: Codable, Hashable { let id: String; let file: String }
+    /// One photo of a gallery. `kind` (recent photos only): keep, edit or remove.
+    struct Next: Codable, Hashable {
+        let id: String
+        let file: String
+        var kind: String? = nil
+    }
     var sorted: Int
     var left: Int
     var toEdit: Int? = nil
     var toRemove: Int? = nil
     var updated: Double? = nil
     var next: [Next]? = nil
+    /// Photos decided on, newest first, and how many there are.
+    var recent: [Next]? = nil
+    var decided: Int? = nil
     /// Files Fuji Import copied after `updated`, as it wrote them: not counted by the app yet.
     var imported: Int? = nil
 
@@ -205,7 +213,12 @@ struct NextUpView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         } else if let c = counts, c.total > 0 {
-            SortingView(counts: c, now: now)
+            // Everything is sorted: the same photos as Recently Sorted, under "All sorted".
+            if let recent = c.recent, !recent.isEmpty {
+                RecentView(counts: c, large: large, allSorted: true, thumbnails: thumbnails, linked: linked, now: now)
+            } else {
+                SortingView(counts: c, now: now)
+            }
         } else {
             Empty(counts: counts).widgetURL(Links.open)
         }
@@ -248,6 +261,106 @@ struct NextUpView: View {
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
+    }
+
+    @ViewBuilder private func photo(_ image: NSImage) -> some View {
+        if #available(macOS 15.0, *) {
+            Image(nsImage: image).resizable().widgetAccentedRenderingMode(.fullColor).scaledToFill()
+        } else {
+            Image(nsImage: image).resizable().scaledToFill()
+        }
+    }
+}
+
+
+/// Recently Sorted: the newest photos decided on, each marked as kept, set aside to edit or to remove. Large has one
+/// big photo and three more, medium four. With `allSorted` it is Next Up's picture of a finished job.
+struct RecentView: View {
+    let counts: Counts?
+    var large = false
+    var allSorted = false
+    var thumbnails: (String) -> NSImage? = { _ in nil }
+    var linked = true
+    var now: Date = .now
+
+    var body: some View {
+        if let c = counts, c.total > 0, let recent = c.recent, !recent.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                header(c)
+                if large { largeGallery(Array(recent.prefix(4))) } else { row(Array(recent.prefix(4))) }
+                if large {
+                    Spacer(minLength: 0)
+                    Text("Click a photo to open it in Fuji Cull").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .widgetURL(Links.open)
+        } else if let c = counts, c.total > 0 {
+            VStack(spacing: 4) {
+                Image(systemName: "checkmark.circle").font(.title).foregroundStyle(.secondary)
+                Text("Photos you sort appear here").font(.headline).multilineTextAlignment(.center)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity).widgetURL(Links.open)
+        } else {
+            Empty(counts: counts).widgetURL(Links.open)
+        }
+    }
+
+    private func header(_ c: Counts) -> some View {
+        HStack(spacing: 10) {
+            if allSorted {
+                Image(systemName: "checkmark.circle.fill").font(.system(size: 26)).foregroundStyle(.green)
+            }
+            VStack(alignment: .leading, spacing: 1) {
+                Text(allSorted ? "All sorted" : "Recently Sorted").font(.headline)
+                if c.isStale(at: now), let d = c.updatedDate {
+                    Text("Updated ").font(.caption).foregroundStyle(.secondary)
+                        + Text(d, format: .relative(presentation: .named)).font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text(summary(c)).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func summary(_ c: Counts) -> String {
+        let n = c.decided ?? c.sorted
+        let edit = c.toEdit ?? 0
+        return edit > 0 ? "\(n) photos · \(edit) to edit" : "\(n) photos"
+    }
+
+    private func row(_ items: [Counts.Next]) -> some View {
+        HStack(spacing: 8) { ForEach(items, id: \.self) { tile($0, hero: false) } }
+    }
+
+    private func largeGallery(_ items: [Counts.Next]) -> some View {
+        VStack(spacing: 8) {
+            if let first = items.first {
+                tile(first, hero: true)
+                HStack(spacing: 8) { ForEach(Array(items.dropFirst()), id: \.self) { tile($0, hero: false) } }
+            }
+        }
+    }
+
+    @ViewBuilder private func tile(_ item: Counts.Next, hero: Bool) -> some View {
+        if linked { Link(destination: Links.photo(item.id)) { tileImage(item, hero: hero) } } else { tileImage(item, hero: hero) }
+    }
+
+    private func tileImage(_ item: Counts.Next, hero: Bool) -> some View {
+        Color.clear
+            .aspectRatio(hero ? 2 : 1, contentMode: .fit)
+            .overlay {
+                if let image = thumbnails(item.file) { photo(image) } else { Rectangle().fill(.quaternary) }
+            }
+            .overlay(alignment: .bottomTrailing) { badge(item.kind) }
+            .clipShape(RoundedRectangle(cornerRadius: hero ? 12 : 8, style: .continuous))
+    }
+
+    @ViewBuilder private func badge(_ kind: String?) -> some View {
+        let symbol = kind == "edit" ? "pencil" : kind == "remove" ? "trash" : "checkmark"
+        Image(systemName: symbol).font(.system(size: 9, weight: .bold)).foregroundStyle(.white)
+            .frame(width: 18, height: 18).background(.black.opacity(0.45), in: Circle()).padding(5)
     }
 
     @ViewBuilder private func photo(_ image: NSImage) -> some View {

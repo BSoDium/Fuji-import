@@ -6,7 +6,8 @@ import AppKit
 import SwiftUI
 
 enum Scenario: String, CaseIterable {
-    case normal, few, noThumbs = "no-thumbs", imported, stale, allSorted = "all-sorted", noPhotos = "no-photos",
+    case normal, few, noThumbs = "no-thumbs", imported, stale, allSorted = "all-sorted",
+         allSortedBare = "all-sorted-bare", nothingSorted = "nothing-sorted", noPhotos = "no-photos",
          firstRun = "first-run"
 
     var title: String {
@@ -17,6 +18,8 @@ enum Scenario: String, CaseIterable {
         case .imported: return "+8 files imported"
         case .stale: return "not updated for 3 days"
         case .allSorted: return "all sorted"
+        case .allSortedBare: return "all sorted, no thumbnails"
+        case .nothingSorted: return "nothing sorted yet"
         case .noPhotos: return "no photos"
         case .firstRun: return "first run"
         }
@@ -26,14 +29,21 @@ enum Scenario: String, CaseIterable {
     var counts: Counts? {
         let now = Date().timeIntervalSince1970
         func ids(_ n: Int) -> [Counts.Next] { (0..<n).map { Counts.Next(id: "dsf\($0)", file: "p\($0).jpg") } }
+        func done(_ n: Int) -> [Counts.Next] {
+            (0..<n).map { Counts.Next(id: "dsf\($0 + 40)", file: "r\($0).jpg", kind: ["keep", "edit", "keep", "remove"][$0 % 4]) }
+        }
         switch self {
-        case .normal: return Counts(sorted: 120, left: 34, toEdit: 12, toRemove: 57, updated: now - 600, next: ids(6))
-        case .few: return Counts(sorted: 152, left: 2, toEdit: 5, toRemove: 9, updated: now - 600, next: ids(2))
-        case .noThumbs: return Counts(sorted: 120, left: 34, toEdit: 12, toRemove: 57, updated: now - 600, next: [])
+        case .normal: return Counts(sorted: 120, left: 34, toEdit: 12, toRemove: 57, updated: now - 600, next: ids(6), recent: done(4), decided: 120)
+        case .few: return Counts(sorted: 152, left: 2, toEdit: 5, toRemove: 9, updated: now - 600, next: ids(2), recent: done(4), decided: 152)
+        case .noThumbs: return Counts(sorted: 120, left: 34, toEdit: 12, toRemove: 57, updated: now - 600, next: [], recent: done(4), decided: 120)
         case .imported: return Counts(sorted: 120, left: 34, toEdit: 12, toRemove: 57, updated: now - 7200, next: ids(6),
-                                      imported: 8)
-        case .stale: return Counts(sorted: 120, left: 34, toEdit: 12, toRemove: 57, updated: now - 3 * 86400, next: ids(6))
-        case .allSorted: return Counts(sorted: 154, left: 0, toEdit: 3, toRemove: 0, updated: now - 600, next: [])
+                                      recent: done(4), decided: 120, imported: 8)
+        case .stale: return Counts(sorted: 120, left: 34, toEdit: 12, toRemove: 57, updated: now - 3 * 86400, next: ids(6), recent: done(4), decided: 120)
+        case .allSorted: return Counts(sorted: 154, left: 0, toEdit: 3, toRemove: 20, updated: now - 600, next: [],
+                                       recent: done(4), decided: 154)
+        case .allSortedBare: return Counts(sorted: 154, left: 0, toEdit: 0, toRemove: 0, updated: now - 600, next: [])
+        case .nothingSorted: return Counts(sorted: 0, left: 154, toEdit: 0, toRemove: 0, updated: now - 600,
+                                           next: ids(6), recent: [], decided: 0)
         case .noPhotos: return Counts(sorted: 0, left: 0, toEdit: 0, toRemove: 0, updated: now - 600, next: [])
         case .firstRun: return nil
         }
@@ -74,7 +84,7 @@ struct WidgetFrame<Content: View>: View {
 }
 
 struct Sheet: View {
-    enum Kind { case compact, large }
+    enum Kind { case compact, large, recentLarge }
     let kind: Kind
     let dark: Bool
     var tinted = false
@@ -87,7 +97,7 @@ struct Sheet: View {
                 Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 22) {
                     GridRow {
                         Color.clear.frame(width: 1, height: 1)
-                        ForEach(["Sorting, small", "Sorting, medium", "Next Up, medium"], id: \.self) { Text($0).font(.caption.bold()) }
+                        ForEach(["Sorting, small", "Sorting, medium", "Next Up, medium", "Recently Sorted, medium"], id: \.self) { Text($0).font(.caption.bold()) }
                     }
                     ForEach(Scenario.allCases, id: \.self) { s in
                         GridRow {
@@ -95,18 +105,24 @@ struct Sheet: View {
                             WidgetFrame(width: 170, height: 170) { SortingView(counts: s.counts) }
                             WidgetFrame(width: 364, height: 170) { SortingView(counts: s.counts, medium: true) }
                             WidgetFrame(width: 364, height: 170) { NextUpView(counts: s.counts, thumbnails: thumbs, linked: false) }
+                            WidgetFrame(width: 364, height: 170) { RecentView(counts: s.counts, thumbnails: thumbs, linked: false) }
                         }
                     }
                 }
-            case .large:
+            case .large, .recentLarge:
                 Grid(alignment: .topLeading, horizontalSpacing: 24, verticalSpacing: 22) {
-                    ForEach(0..<2, id: \.self) { row in
+                    ForEach(0..<3, id: \.self) { row in
                         GridRow {
                             ForEach(0..<4, id: \.self) { col in
+                                if row * 4 + col < Scenario.allCases.count {
                                 let s = Scenario.allCases[row * 4 + col]
                                 VStack(alignment: .leading, spacing: 6) {
-                                    Text("Next Up, large: " + s.title).font(.caption.bold())
-                                    WidgetFrame(width: 364, height: 382) { NextUpView(counts: s.counts, large: true, thumbnails: thumbs, linked: false) }
+                                    Text((kind == .large ? "Next Up, large: " : "Recently Sorted, large: ") + s.title).font(.caption.bold())
+                                    WidgetFrame(width: 364, height: 382) {
+                                        if kind == .large { NextUpView(counts: s.counts, large: true, thumbnails: thumbs, linked: false) }
+                                        else { RecentView(counts: s.counts, large: true, thumbnails: thumbs, linked: false) }
+                                    }
+                                }
                                 }
                             }
                         }
@@ -141,7 +157,7 @@ func writePreview(_ scenario: Scenario) throws {
     try FileManager.default.createDirectory(at: dir.appendingPathComponent("thumbs"), withIntermediateDirectories: true)
     guard let counts = scenario.counts else { return }      // first run: the folder is empty
     try JSONEncoder().encode(counts).write(to: dir.appendingPathComponent("counts.json"))
-    for n in counts.next ?? [] {
+    for n in (counts.next ?? []) + (counts.recent ?? []) {
         let i = Int(n.file.dropFirst().prefix(while: \.isNumber)) ?? 0
         guard let tiff = fakePhoto(i).tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
               let jpg = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.8]) else { continue }
@@ -161,6 +177,7 @@ struct Preview {
                 let mode = dark ? "dark" : "light"
                 render(Sheet(kind: .compact, dark: dark), to: out.appendingPathComponent("widgets-\(mode).png"))
                 render(Sheet(kind: .large, dark: dark), to: out.appendingPathComponent("widgets-large-\(mode).png"))
+                render(Sheet(kind: .recentLarge, dark: dark), to: out.appendingPathComponent("widgets-recent-large-\(mode).png"))
             }
             render(Sheet(kind: .compact, dark: false, tinted: true), to: out.appendingPathComponent("widgets-tinted-approx.png"))
         case "write" where args.count == 2:

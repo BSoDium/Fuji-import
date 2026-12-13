@@ -99,7 +99,27 @@ private struct NextUpFamilyView: View {
     }
 }
 
+struct RecentWidget: Widget {
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: "recent", provider: CountsProvider()) { entry in
+            RecentFamilyView(entry: entry).containerBackground(.fill.tertiary, for: .widget)
+        }
+        .configurationDisplayName("Recently Sorted")
+        .description("The photos you sorted last, kept or set aside. Click one to open it.")
+        .supportedFamilies([.systemMedium, .systemLarge])
+    }
+}
+
+private struct RecentFamilyView: View {
+    @Environment(\.widgetFamily) private var family
+    let entry: CountsEntry
+    var body: some View {
+        RecentView(counts: entry.counts, large: family == .systemLarge, thumbnails: CountsProvider.thumbnail,
+                   now: entry.date)
+    }
+}
+
 @main
 struct FujiCullWidgets: WidgetBundle {
-    var body: some Widget { SortingWidget(); NextUpWidget() }
+    var body: some Widget { SortingWidget(); NextUpWidget(); RecentWidget() }
 }
