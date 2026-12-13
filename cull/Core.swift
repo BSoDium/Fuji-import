@@ -739,6 +739,47 @@ struct ReviewState: Codable, Equatable {
     }
 }
 
+struct ReviewStore {
+    let url: URL
+
+    static var standard: ReviewStore { ReviewStore(url: AppSupport.dir.appendingPathComponent("sorted.json")) }
+
+    /// Every folder's state. A damaged file is never written over as if it were empty: what still reads is kept,
+    /// folder by folder, and the file as it was is copied aside first (sorted.json.damaged-<time>).
+    private func read() -> [String: ReviewState] {
+        guard let data = try? Data(contentsOf: url) else { return [:] }
+        if let all = try? JSONDecoder().decode([String: ReviewState].self, from: data) { return all }
+        setAside()
+        guard let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
+        var all: [String: ReviewState] = [:]
+        for (folder, value) in raw {
+            guard JSONSerialization.isValidJSONObject(value),
+                  let d = try? JSONSerialization.data(withJSONObject: value),
+                  let st = try? JSONDecoder().decode(ReviewState.self, from: d) else { continue }
+            all[folder] = st
+        }
+        return all
+    }
+
+    private func setAside() {
+        let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "")
+        let copy = url.deletingLastPathComponent().appendingPathComponent(url.lastPathComponent + ".damaged-" + stamp)
+        if !FileManager.default.fileExists(atPath: copy.path) { try? FileManager.default.copyItem(at: url, to: copy) }
+    }
+
+    /// Nil when the folder was never recorded (the first time, see Review.baseline).
+    func load(for folder: URL) -> ReviewState? { read()[folder.standardizedFileURL.path] }
+
+    func save(_ state: ReviewState, for folder: URL) throws {
+        var all = read()
+        all[folder.standardizedFileURL.path] = state
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.sortedKeys]
+        try enc.encode(all).write(to: url, options: .atomic)
+    }
+}
+
 enum Review {
     /// The first time a folder is opened with this: photos taken up to the last move to the Trash from it, or up to
     /// the newest marked photo, count as sorted (photos are gone through in time order); the rest are new.
