@@ -362,10 +362,18 @@ final class CullModel: ObservableObject {
         didSet { if Self.remembersInfo { UserDefaults.standard.set(showLoupeInfo, forKey: "showLoupeInfo") } }
     }
     /// Whether the details panel is showing now, in whichever view is up. I and the Details button toggle this one.
+    /// In the grid it is the window's inspector. In full screen the inspector is left exactly as the grid had it (so
+    /// nothing around the grid resizes on the way in or out), and when it is closed the loupe draws its own panel
+    /// beside the photo, which comes and goes with the loupe itself.
     var infoOpen: Bool {
-        get { loupe ? showLoupeInfo : showInfo }
-        set { if loupe { showLoupeInfo = newValue } else { showInfo = newValue } }
+        get { loupe ? (showInfo || showLoupeInfo) : showInfo }
+        set {
+            if !loupe { showInfo = newValue; return }
+            if newValue { if !showInfo { showLoupeInfo = true } } else { showInfo = false; showLoupeInfo = false }
+        }
     }
+    /// The loupe's own panel is the one showing (the inspector is closed).
+    var loupePanelEmbedded: Bool { loupe && showLoupeInfo && !showInfo }
     @Published var showInfo = remembersInfo && UserDefaults.standard.bool(forKey: "showInfo") {
         didSet {
             guard showInfo != oldValue else { return }
@@ -3319,7 +3327,7 @@ struct LoupePane: View {
                 .overlay(alignment: .topLeading) {
                     // With the details panel open, the mark, To Edit and what is shown are in the panel.
                     HStack(spacing: 4) {
-                      if !model.showLoupeInfo {
+                      if !model.infoOpen {
                         if let m = model.marks[p.id] { MarkLabel(mark: m, photo: p) }
                         if model.toEdit.contains(p.id) {
                             let done = Review.isEdited(p)
@@ -3330,7 +3338,7 @@ struct LoupePane: View {
                     }
                     .scaleEffect(1.2, anchor: .topLeading).padding(14)
                 }
-                .overlay(alignment: .topTrailing) { if !model.showLoupeInfo { modeLabel(p).padding(12) } }
+                .overlay(alignment: .topTrailing) { if !model.infoOpen { modeLabel(p).padding(12) } }
                 // A load that takes a moment (a RAW still on Nextcloud) shows it is working, in the middle of the photo.
                 .overlay {
                     if slowLoad && (model.loupeShownID != p.id || model.showRAW || p.jpeg == nil) {
@@ -3863,10 +3871,15 @@ struct InfoPanel: View {
                         .textSelection(.enabled)
                         .accessibilityAddTraits(.isHeader)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    // Full screen: how the photo is drawn comes first, where the mode chip used to be in the corner.
+                    // Full screen: what you do with the photo comes first (mark it, how it is drawn, open it), the facts
+                    // after. In the grid the facts come first and the same rows follow them.
                     if model.loupe {
+                        markRows(p)
+                        Divider().opacity(0.5)
                         viewRows(p)
                         Divider().opacity(0.5)
+                        actionRows(p)
+                        if !sections.isEmpty { Divider().opacity(0.5) }
                     }
                     ForEach(sections) { s in
                         VStack(alignment: .leading, spacing: 7) {
@@ -3899,11 +3912,13 @@ struct InfoPanel: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         if s.id != sections.last?.id { Divider().opacity(0.5) }
                     }
-                    // What can be done with the photo comes after what is known about it.
-                    if !sections.isEmpty { Divider().opacity(0.5) }
-                    markRows(p)
-                    Divider().opacity(0.5)
-                    actionRows(p)
+                    if !model.loupe {
+                        // What can be done with the photo comes after what is known about it.
+                        if !sections.isEmpty { Divider().opacity(0.5) }
+                        markRows(p)
+                        Divider().opacity(0.5)
+                        actionRows(p)
+                    }
                 } else {
                     ContentUnavailableView("No Photo Selected", systemImage: "photo",
                                            description: Text("Select a photo to see how it was taken and where its files are."))
@@ -4680,6 +4695,7 @@ struct FilterBar: View {
         HStack(spacing: 12) {
             FilterTabs()
             Spacer(minLength: 12)
+            sortMenu
             viewMenu
         }
         .font(.callout)
@@ -4689,13 +4705,26 @@ struct FilterBar: View {
         .overlay(alignment: .bottom) { Divider() }
     }
 
-    private var viewMenu: some View {
+    /// Sorting is its own button, left of View: it is the choice made most often, and a different kind of choice from
+    /// what View sets (how the photos are grouped and set apart).
+    private var sortMenu: some View {
         Menu {
             Picker("Sort", selection: Binding(get: { model.sortOrder }, set: { v in withAnimation(Motion.stack) { model.sortOrder = v } })) {
                 ForEach(SortOrder.allCases) { o in Text(o.title).tag(o) }
             }
             .pickerStyle(.inline)
-            Divider()
+        } label: {
+            ViewMenuLabel(title: "Sort", symbol: "arrow.up.arrow.down")
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Sort the photos: \(model.sortOrder.title)")
+    }
+
+    private var viewMenu: some View {
+        Menu {
             Toggle("Group by Day", isOn: Binding(get: { model.groupByDay }, set: { v in withAnimation(Motion.stack) { model.groupByDay = v } }))
             Toggle("Stack Bursts", isOn: Binding(get: { model.stackBursts }, set: { v in withAnimation(Motion.stack) { model.stackBursts = v } }))
             Divider()
@@ -4721,9 +4750,11 @@ struct FilterBar: View {
 
 /// The View menu's label: plain, with a soft capsule under the pointer, and no padding of its own beyond the capsule.
 struct ViewMenuLabel: View {
+    var title = "View"
+    var symbol = "rectangle.grid.2x2"
     @State private var hover = false
     var body: some View {
-        BarLabel("View", symbol: "rectangle.grid.2x2")
+        BarLabel(title, symbol: symbol)
             .padding(.horizontal, 8).padding(.vertical, 4)
             .background(Capsule().fill(Color.primary.opacity(hover ? 0.08 : 0)))
             .contentShape(Capsule())
@@ -4913,7 +4944,17 @@ struct ContentView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if model.loupe {
-                LoupePane()
+                // The panel in full screen is part of this view, not the window's inspector: the inspector (and so the
+                // grid's width) is the same before, during and after full screen.
+                HStack(spacing: 0) {
+                    LoupePane()
+                    if model.loupePanelEmbedded {
+                        Divider()
+                        InfoPanel().frame(width: 290)
+                            .background(Color(nsColor: .windowBackgroundColor))
+                    }
+                }
+                .transaction { $0.animation = nil }
             } else if model.visible.isEmpty {
                 ContentUnavailableView(emptyTitle, systemImage: model.filter.symbol, description: Text(emptyHint))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -4936,10 +4977,7 @@ struct ContentView: View {
         }
         .background(Palette.grid)
         .frame(minWidth: 360)   // the grid column's own minimum; with the details panel open it scrolls rather than reflows
-        // Going to or from full screen swaps which panel state applies: the panel must appear or go at once, not slide in
-        // under the photo (or out under the grid, which would reflow it while it slides).
-        .transaction(value: model.loupe) { $0.animation = nil; $0.disablesAnimations = true }
-        .inspector(isPresented: Binding(get: { model.infoOpen }, set: { model.infoOpen = $0 })) {
+        .inspector(isPresented: $model.showInfo) {
             InfoPanel().inspectorColumnWidth(min: 240, ideal: 290, max: 380)
         }
         .onReceive(Timer.publish(every: 15, on: .main, in: .common).autoconnect()) { _ in model.refreshCloud() }
@@ -5390,6 +5428,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+/// For development: FUJI_CULL_ROUNDTRIP=1. Opens full screen, leaves it again, and samples the grid's scroll view (its
+/// frame, its document's size, the column count) every 30 ms from before to a second after leaving. The grid is
+/// identical throughout, or the report says FAIL with what it saw.
+@MainActor
+enum RoundTrip {
+    static func run(window: NSWindow, model: CullModel, done: @escaping (String) -> Void) {
+        func scrollViews(_ v: NSView) -> [NSScrollView] { ((v as? NSScrollView).map { [$0] } ?? []) + v.subviews.flatMap(scrollViews) }
+        func probe() -> String {
+            guard let content = window.contentView,
+                  let sv = scrollViews(content).max(by: { ($0.documentView?.frame.height ?? 0) < ($1.documentView?.frame.height ?? 0) })
+            else { return "no grid" }
+            let d = sv.documentView?.frame.size ?? .zero
+            return String(format: "scroll view %.0fx%.0f, content %.0fx%.0f, %d columns", sv.frame.width, sv.frame.height, d.width, d.height, model.columns)
+        }
+        final class Seen: @unchecked Sendable { var list: [String] = [] }     // touched only on the main thread
+        let seen = Seen()
+        seen.list = [probe()]
+        let panel = model.showInfo ? "panel open in the grid" : "panel closed in the grid"
+        model.loupe = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+            model.loupe = false
+            let start = CACurrentMediaTime()
+            let timer = Timer(timeInterval: 0.03, repeats: true) { t in
+                MainActor.assumeIsolated {
+                    let p = probe()
+                    if p != seen.list.last { seen.list.append(p) }
+                    guard CACurrentMediaTime() - start >= 1.2 else { return }
+                    t.invalidate()
+                    let same = Set(seen.list).count == 1
+                    done("roundtrip (\(panel)): \(same ? "PASS, grid identical before, during and after: " : "FAIL, the grid changed: ")"
+                         + seen.list.joined(separator: " -> ") + "\n")
+                }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+        }
+    }
+}
+
 /// For development: FUJI_CULL_SCROLL_BENCH=8 (with FUJI_CULL_SNAPSHOT) scrolls the grid down and back up at
 /// FUJI_CULL_SCROLL_SPEED points a second (a fast fling, 12000 unless asked) for that many seconds, stepping it from
 /// a 120 Hz timer, and reports how late the main thread let the steps run: what a fast scroll feels like as hitches.
@@ -5601,6 +5677,14 @@ enum SelfSnapshot {
             if let n = Int(env["FUJI_CULL_MARK_BENCH"] ?? ""), let model = CullModel.current {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                     MarkBench.run(model: model, count: n) { r in report += r; done() }
+                }
+                return
+            }
+            // FUJI_CULL_ROUNDTRIP=1 (demo, with FUJI_CULL_SNAPSHOT): into full screen and back, sampling the grid's size
+            // every 30 ms, to show it is the same before, during and after (the panel must not resize it).
+            if env["FUJI_CULL_ROUNDTRIP"] == "1", let model = CullModel.current {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    RoundTrip.run(window: window, model: model) { r in report += r; done() }
                 }
                 return
             }
