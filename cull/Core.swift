@@ -55,10 +55,14 @@ enum Mark: String, Codable, CaseIterable {
     }
     var removes: Bool { self != .pick }
 
-    /// The label for this photo: "Delete both" only where there are two files to delete.
+    /// The label for this photo: "Delete both" and "Keep Both" only where there are two files.
     func label(for p: Photo) -> String {
-        guard self == .reject, !p.hasPair else { return label }
-        return p.jpeg == nil ? "Delete RAW" : "Delete JPEG"
+        guard !p.hasPair else { return label }
+        switch self {
+        case .reject: return p.jpeg == nil ? "Delete RAW" : "Delete JPEG"
+        case .pick: return "Keep"       // "Keep Both" only where there are two files
+        default: return label
+        }
     }
 }
 

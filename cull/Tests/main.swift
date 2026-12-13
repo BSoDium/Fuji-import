@@ -154,7 +154,7 @@ test("loupe develops the RAW of a RAW-only photo, and labels a lone file's delet
     check(Mark.reject.label(for: s.photo("a")!) == "Delete both", "pair")
     check(Mark.reject.label(for: s.photo("b")!) == "Delete JPEG", "lone JPEG")
     check(Mark.reject.label(for: s.photo("c")!) == "Delete RAW", "lone RAW")
-    check(Mark.pick.label(for: s.photo("b")!) == "Pick", "pick unchanged")
+    check(Mark.pick.label(for: s.photo("b")!) == "Keep", "a lone file is just kept")
 }
 
 test("undo says which photo's mark it took back, and nothing for a Trash move") {
