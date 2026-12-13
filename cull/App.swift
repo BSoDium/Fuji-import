@@ -480,6 +480,8 @@ final class CullModel: ObservableObject {
     }
     /// Snapshot runs share the installed app's settings: what they switch for a picture isn't kept.
     nonisolated static let keepsSettings = ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT"] == nil
+    /// The grid's width while the details panel is closed (see GridPane), kept across full screen.
+    @Published var gridSettledWidth: CGFloat = 0
     @Published var status = ""
     /// The last arrow key was an auto-repeat (a key held down): the grid then follows the selection without animating
     /// each step, which would lag behind a fast run of them. Not published: only read when the selection changes.
@@ -2447,7 +2449,9 @@ struct GridPane: View {
     private let tile: CGFloat = 210, gap: CGFloat = 10
     /// The grid's width while the details panel is closed. As in the Finder, opening the panel doesn't reflow the
     /// grid: it keeps this width and the area scrolls sideways instead.
-    @State private var settledWidth: CGFloat = 0
+    /// Kept by the model, not here, so it survives the grid being taken out for full screen and put back (which
+    /// would otherwise reflow it to the narrower width while the panel is open).
+    private var settledWidth: CGFloat { get { model.gridSettledWidth } nonmutating set { model.gridSettledWidth = newValue } }
     /// Where the tiles on screen are, for a drag that selects what it covers.
     @State private var tileFrames = TileFrames()
     /// The selection rectangle being dragged, in the grid's own coordinates, and what was selected when it started.
@@ -2515,7 +2519,9 @@ struct GridPane: View {
                 // A new scroll view when sideways scrolling comes or goes: changing the axes of the same one kept its
                 // sideways offset, so after Fit Photos to Window the grid sat shifted right, half under the panel.
                 .id(sideways)
-                .onAppear { if settledWidth == 0 { settledWidth = geo.size.width } }   // not again on each new scroll view
+                .onAppear {   // not again on each new scroll view
+                    if settledWidth == 0 || (!model.showInfo && !model.panelClosing) { settledWidth = geo.size.width }
+                }
                 .onChange(of: geo.size.width) { _, w in if !model.showInfo && !model.panelClosing { settledWidth = w } }
                 .onChange(of: model.panelClosing) { _, closing in
                     if !closing && !model.showInfo { settledWidth = geo.size.width }   // slid out: the width it ended at
@@ -5442,7 +5448,7 @@ enum RoundTrip {
             let d = sv.documentView?.frame.size ?? .zero
             return String(format: "scroll view %.0fx%.0f, content %.0fx%.0f, %d columns", sv.frame.width, sv.frame.height, d.width, d.height, model.columns)
         }
-        final class Seen: @unchecked Sendable { var list: [String] = []; var stable = 0; var waited = 0.0; var last = "" }
+        final class Seen: @unchecked Sendable { var list: [String] = []; var pre: [String] = []; var stable = 0; var waited = 0.0; var last = "" }
         let seen = Seen()
         let panel = model.showInfo ? "panel open in the grid" : "panel closed in the grid"
         // First let the grid settle (photos measured, stacks formed, a panel opened by the run slid out): the baseline
@@ -5451,10 +5457,11 @@ enum RoundTrip {
             let timer = Timer(timeInterval: 0.2, repeats: true) { t in
                 MainActor.assumeIsolated {
                     let p = probe()
+                    if p != seen.last { seen.pre.append(p) }
                     seen.stable = p == seen.last ? seen.stable + 1 : 0
                     seen.last = p
                     seen.waited += 0.2
-                    guard seen.stable >= 5 || seen.waited >= 12 else { return }
+                    guard seen.stable >= 10 || seen.waited >= 14 else { return }
                     t.invalidate()
                     next()
                 }
@@ -5475,7 +5482,7 @@ enum RoundTrip {
                         t.invalidate()
                         let same = Set(seen.list).count == 1
                         done("roundtrip (\(panel)): \(same ? "PASS, grid identical before, during and after: " : "FAIL, the grid changed: ")"
-                             + seen.list.joined(separator: " -> ") + "\n")
+                             + seen.list.joined(separator: " -> ") + "\n  settling beforehand: " + seen.pre.joined(separator: " -> ") + "\n")
                     }
                 }
                 RunLoop.main.add(timer, forMode: .common)
