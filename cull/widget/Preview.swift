@@ -94,7 +94,7 @@ struct Sheet: View {
                             Text(s.title).font(.caption).frame(width: 110, alignment: .leading)
                             WidgetFrame(width: 170, height: 170) { SortingView(counts: s.counts) }
                             WidgetFrame(width: 364, height: 170) { SortingView(counts: s.counts, medium: true) }
-                            WidgetFrame(width: 364, height: 170) { NextUpView(counts: s.counts, thumbnails: thumbs) }
+                            WidgetFrame(width: 364, height: 170) { NextUpView(counts: s.counts, thumbnails: thumbs, linked: false) }
                         }
                     }
                 }
@@ -106,7 +106,7 @@ struct Sheet: View {
                                 let s = Scenario.allCases[row * 4 + col]
                                 VStack(alignment: .leading, spacing: 6) {
                                     Text("Next Up, large: " + s.title).font(.caption.bold())
-                                    WidgetFrame(width: 364, height: 382) { NextUpView(counts: s.counts, large: true, thumbnails: thumbs) }
+                                    WidgetFrame(width: 364, height: 382) { NextUpView(counts: s.counts, large: true, thumbnails: thumbs, linked: false) }
                                 }
                             }
                         }

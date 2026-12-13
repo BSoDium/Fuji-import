@@ -174,6 +174,8 @@ struct NextUpView: View {
     let counts: Counts?
     var large = false
     var thumbnails: (String) -> NSImage? = { _ in nil }
+    /// Off only for the preview pictures: SwiftUI can't draw a Link outside a widget.
+    var linked = true
     var now: Date = .now
 
     var body: some View {
@@ -196,7 +198,12 @@ struct NextUpView: View {
                 }
                 .widgetURL(Links.open)
                 gallery(c.next ?? [], count: large ? 6 : 4, columns: large ? 3 : 4)
+                if large, !(c.next ?? []).isEmpty {
+                    Spacer(minLength: 0)
+                    Text("Click a photo to open it in Fuji Cull").font(.caption).foregroundStyle(.secondary)
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         } else if let c = counts, c.total > 0 {
             SortingView(counts: c, now: now)
         } else {
@@ -224,8 +231,12 @@ struct NextUpView: View {
         }
     }
 
-    private func tile(_ item: Counts.Next) -> some View {
-        Link(destination: Links.photo(item.id)) {
+    @ViewBuilder private func tile(_ item: Counts.Next) -> some View {
+        if linked { Link(destination: Links.photo(item.id)) { tileImage(item) } } else { tileImage(item) }
+    }
+
+    private func tileImage(_ item: Counts.Next) -> some View {
+        Group {
             Color.clear
                 .aspectRatio(1, contentMode: .fit)
                 .overlay {
