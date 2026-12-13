@@ -186,7 +186,7 @@ enum Filter: String, CaseIterable, Identifiable {
         case .unmarked: return "circle.dashed"
         case .picks: return "star"
         case .removing: return "xmark.bin"
-        case .toEdit: return "pencil"
+        case .toEdit: return "slider.horizontal.3"
         }
     }
 }
@@ -2003,13 +2003,15 @@ struct ChipBackground<S: InsettableShape>: ViewModifier {
 
     func body(content: Content) -> some View {
         if style == .solid {
-            // Flat and dark enough to read on any photo, the status colour on it. One fill, no blur.
+            // Flat and dark enough to read on any photo. One fill, no blur. Monochrome: colour only where it means
+            // something (red for what is deleted or failed), as in Apple's own apps.
             content.background {
                 ZStack {
-                    shape.fill(Color.black.opacity(0.62))
-                    if let tint { shape.fill(tint.opacity(stain.fill + 0.14)) }
+                    shape.fill(Color.black.opacity(0.72))
+                    if let tint, GlassChip.keepsColour(tint) { shape.fill(tint.opacity(0.32)) }
                 }
             }
+            .overlay(shape.strokeBorder(Color.white.opacity(0.16), lineWidth: 0.5))
         } else if style == .baked {
             content.background {
                 ZStack {
@@ -2098,7 +2100,12 @@ struct GlassChip: View {
     /// The label colour: the system colour lifted toward white, so it stays legible on its own stained glass and
     /// reads softer than the raw system colour. Dark appearance is forced on the chip so the glass stays dark
     /// enough for it over bright skies.
-    private var labelColor: Color { tint.softened }
+    private var labelColor: Color {
+        style == .solid && !Self.keepsColour(tint) ? .white : tint.softened
+    }
+    /// The grid's chips are monochrome; red keeps its colour because it means the photo goes to the Trash or failed.
+    static func keepsColour(_ tint: Color) -> Bool { tint == .red }
+    @State private var hovering = false
 
     var body: some View {
         HStack(spacing: 4) {
@@ -2107,11 +2114,16 @@ struct GlassChip: View {
         }
         .foregroundStyle(labelColor)
         .font(.system(size: 11, weight: .semibold))
-        .imageScale(.small)
+        .imageScale(style == .solid ? .medium : .small)
         .padding(.horizontal, 8).padding(.vertical, 4)
         .chipBackground(in: Capsule(), tint: tint, stain: stain)
         // The lit edge glass has on screen, which the stain alone flattens.
         .overlay { if style == .glass { Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5) } }
+        // Under the pointer a flat chip answers: a brighter rim and a hair larger (the tooltip follows).
+        .overlay { if style == .solid, hovering { Capsule().strokeBorder(.white.opacity(0.7), lineWidth: 1) } }
+        .scaleEffect(style == .solid && hovering ? 1.05 : 1)
+        .animation(.easeOut(duration: 0.12), value: hovering)
+        .onHover { hovering = $0 }
         .environment(\.colorScheme, .dark)
     }
 }
@@ -2139,6 +2151,10 @@ struct MarkLabel: View {
             }
         }()
         GlassChip(text: mark.label(for: photo), symbol: icon, tint: color, stain: mark == .pick ? .faint : .standard)
+            .help(mark == .pick ? "Picked: a keeper. Nothing is deleted."
+                  : mark == .reject ? "Goes to the Trash when you move the marked photos"
+                  : mark == .jpegOnly ? "The JPEG stays, the RAW goes to the Trash"
+                  : "The RAW stays, the JPEG goes to the Trash")
     }
 }
 
@@ -2249,7 +2265,7 @@ struct Tile: View, Equatable {
                 HStack(spacing: 4) {
                     if let mark { MarkLabel(mark: mark, photo: photo) }
                     if let edited {
-                        GlassChip(text: edited ? "Edited" : "To Edit", symbol: edited ? "checkmark" : "pencil",
+                        GlassChip(text: edited ? "Edited" : "To Edit", symbol: edited ? "checkmark" : "slider.horizontal.3",
                                   tint: edited ? .green : .blue, stain: .faint)
                     }
                 }
@@ -3251,7 +3267,7 @@ struct LoupePane: View {
                         if let m = model.marks[p.id] { MarkLabel(mark: m, photo: p) }
                         if model.toEdit.contains(p.id) {
                             let done = Review.isEdited(p)
-                            GlassChip(text: done ? "Edited" : "To Edit", symbol: done ? "checkmark" : "pencil",
+                            GlassChip(text: done ? "Edited" : "To Edit", symbol: done ? "checkmark" : "slider.horizontal.3",
                                       tint: done ? .green : .blue, stain: .faint)
                         }
                     }
@@ -4249,7 +4265,7 @@ struct WelcomeSheet: View {
         .init(symbol: "star", title: "Decide on each photo",
               text: "P picks a keeper, X deletes both its JPEG and RAW, J keeps only the JPEG and R only the RAW. U clears it. Select several (⌘-click, Shift-click, drag or ⌘A) to mark them at once.",
               keys: ["P", "X", "J", "R", "U"]),
-        .init(symbol: "pencil", title: "Set aside the ones to edit",
+        .init(symbol: "slider.horizontal.3", title: "Set aside the ones to edit",
               text: "E adds a photo to To Edit, so you can find it again later. A opens it in Affinity. Keeping only the RAW puts it in To Edit for you.",
               keys: ["E", "A"]),
         .init(symbol: "trash", title: "Clean up when you're done",
