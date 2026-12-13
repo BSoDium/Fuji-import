@@ -3775,8 +3775,8 @@ struct InfoPanel: View {
         }
     }
 
-    /// Full screen only: what the photo is drawn from and how, with the keys that change it. It replaces the chip that
-    /// floated over the photo's corner.
+    /// Full screen only, at the top of the panel: what the photo is drawn from and how, with the keys that change it. It
+    /// replaces the chip that floated over the photo's corner.
     @ViewBuilder private func viewRows(_ p: Photo) -> some View {
         let hasBoth = p.jpeg != nil && p.raw != nil
         let source = model.showRAW && p.raw != nil ? "RAW" : (p.jpeg != nil ? "JPEG" : "RAW")
@@ -3828,6 +3828,11 @@ struct InfoPanel: View {
                         .textSelection(.enabled)
                         .accessibilityAddTraits(.isHeader)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                    // Full screen: how the photo is drawn comes first, where the mode chip used to be in the corner.
+                    if model.loupe {
+                        viewRows(p)
+                        Divider().opacity(0.5)
+                    }
                     ForEach(sections) { s in
                         VStack(alignment: .leading, spacing: 7) {
                             // Headings in sentence case and the label colour, as the inspectors of macOS 26 and 27
@@ -3864,10 +3869,6 @@ struct InfoPanel: View {
                     markRows(p)
                     Divider().opacity(0.5)
                     actionRows(p)
-                    if model.loupe {
-                        Divider().opacity(0.5)
-                        viewRows(p)
-                    }
                 } else {
                     ContentUnavailableView("No Photo Selected", systemImage: "photo",
                                            description: Text("Select a photo to see how it was taken and where its files are."))
