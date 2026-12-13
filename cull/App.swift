@@ -1550,7 +1550,9 @@ final class CullModel: ObservableObject {
             selection = burst[1]
         } else {
             openStacks.remove(Stacks.key(burst))
-            selection = Stacks.cover(burst, scores: sharpness)
+            let cover = Stacks.cover(burst, scores: sharpness)
+            if marks[cover] == nil { _ = s.setMark(.pick, for: cover); sync() }     // so the panel shows a current mark
+            selection = cover
         }
     }
 
