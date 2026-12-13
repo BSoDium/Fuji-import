@@ -986,6 +986,23 @@ final class CullModel: ObservableObject {
         }
     }
 
+    /// A drag out of the grid started on tile `id`: an unselected tile is selected first (alone), as in the Finder;
+    /// a tile of the selection takes the whole selection along. The files to carry (see Bulk.dragFiles).
+    func dragOutFiles(from id: String, preferRaw: Bool) -> [URL] {
+        guard !loupe, !marqueeActive else { return [] }
+        if !isSelected(id) { multi = []; anchor = nil; selection = id }
+        let sel: Set<String> = multi.isEmpty ? [id] : multi
+        return Bulk.dragFiles(selected: sel, entries: entries, preferRaw: preferRaw, photo: photo)
+    }
+
+    /// A click on empty space in the grid: a multiple selection goes back to the one photo in focus, as clicking
+    /// away does in the Finder. With ⌘ or Shift the selection is left alone, and a single photo stays selected.
+    func clickEmpty() {
+        guard !marqueeActive, !multi.isEmpty else { return }
+        guard NSEvent.modifierFlags.isDisjoint(with: [.command, .shift]) else { return }
+        deselectAll()
+    }
+
     /// Shift-arrows: the selection grows (or shrinks) from where it started to the photo the arrow leads to.
     func extend(_ by: Int, rows: Bool) {
         guard !loupe else { if rows { moveRow(by) } else { move(by) }; return }
@@ -2409,6 +2426,10 @@ struct GridPane: View {
                         }
                     }
                     .simultaneousGesture(marqueeDrag)
+                    .simultaneousGesture(SpatialTapGesture().onEnded { v in
+                        // Only where no tile is (needs the tiles' places, macOS 15 and later).
+                        if !tileFrames.frames.isEmpty, !tileFrames.contains(v.location) { model.clickEmpty() }
+                    })
                     .onChange(of: dragging) { _, now in if !now { endMarquee() } }
                 }
                 .modifier(GridChips())
@@ -2503,6 +2524,7 @@ struct GridPane: View {
                 // next to a double-tap one waits out the double-click interval before it fires.
                 .onTapGesture(count: 2) { model.deselectAll(); model.selection = p.id; model.loupe = true }
                 .simultaneousGesture(TapGesture().onEnded { model.click(p.id) })
+                .simultaneousGesture(fileDrag(p.id))
                 .contextMenu { TileMenu(id: p.id) }
                 .modifier(ReportsFrame(id: p.id, store: tileFrames))
         }
@@ -2515,6 +2537,8 @@ struct GridPane: View {
             .updating($dragging) { _, state, _ in state = true }
             .onChanged { v in
                 if marquee == nil {
+                    // A drag that starts on a tile carries its file out (see fileDrag) instead.
+                    guard !fileDragStartsOnTile(v.startLocation) else { return }
                     let mods = NSEvent.modifierFlags
                     marqueeBase = mods.contains(.command) || mods.contains(.shift) ? model.selectionForMarquee : []
                     model.marqueeActive = true
@@ -2527,7 +2551,21 @@ struct GridPane: View {
             .onEnded { _ in endMarquee() }
     }
 
+    /// A drag that starts on a tile carries the photo's file (the selection's, when the tile is part of it) to other
+    /// apps, as the Finder does for files. It is copy-only: nothing is moved. Needs the tiles' places (macOS 15+),
+    /// without them a drag over a tile still draws the selection rectangle.
+    private func fileDrag(_ id: String) -> some Gesture {
+        DragGesture(minimumDistance: 8, coordinateSpace: .named(TileFrames.space))
+            .onChanged { _ in
+                guard !FileDragSource.shared.live, !tileFrames.frames.isEmpty else { return }
+                let urls = model.dragOutFiles(from: id, preferRaw: NSEvent.modifierFlags.contains(.option))
+                FileDragSource.shared.begin(urls)
+            }
+    }
+
     /// The drag finished or was cancelled: the rectangle goes, and clicks count again.
+    private func fileDragStartsOnTile(_ p: CGPoint) -> Bool { !tileFrames.frames.isEmpty && tileFrames.contains(p) }
+
     private func endMarquee() {
         marquee = nil
         // The tap that ends the drag comes in the same event: it must still see the drag.
@@ -2573,10 +2611,53 @@ final class TileFrames {
     static let space = "cull.grid"
     var frames: [String: CGRect] = [:]
 
+    func contains(_ p: CGPoint) -> Bool { frames.values.contains { $0.contains(p) } }
+
     /// The tiles the rectangle touches, top to bottom.
     func hit(_ r: CGRect) -> [String] {
         frames.filter { $0.value.intersects(r) }.sorted { ($0.value.minY, $0.value.minX) < ($1.value.minY, $1.value.minX) }.map(\.key)
     }
+}
+
+/// Starts the drag of files out of the grid, with AppKit: SwiftUI's own drag carries one item only. Copy only, so a
+/// drop onto a folder of the same disk copies instead of moving. The files are the photos' own: never touched.
+final class FileDragSource: NSObject, NSDraggingSource {
+    static let shared = FileDragSource()
+    private(set) var live = false
+
+    func begin(_ urls: [URL]) {
+        guard !urls.isEmpty, let event = NSApp.currentEvent, event.type == .leftMouseDragged,
+              let view = event.window?.contentView else { return }
+        let at = view.convert(event.locationInWindow, from: nil)
+        let items = urls.enumerated().map { i, url -> NSDraggingItem in
+            let item = NSDraggingItem(pasteboardWriter: url as NSURL)
+            let side: CGFloat = 96
+            let icon: NSImage
+            if i < 3, let thumb = Self.thumbnail(url, side: side) { icon = thumb } else { icon = NSWorkspace.shared.icon(forFile: url.path) }
+            let size = icon.size
+            let o = CGFloat(min(i, 3)) * 6
+            item.setDraggingFrame(NSRect(x: at.x - size.width / 2 + o, y: at.y - size.height / 2 - o, width: size.width, height: size.height), contents: icon)
+            return item
+        }
+        live = true
+        let session = view.beginDraggingSession(with: items, event: event, source: self)
+        session.draggingFormation = .pile
+        session.animatesToStartingPositionsOnCancelOrFail = true
+    }
+
+    /// A small picture of the photo for under the pointer; nil for a RAW or anything ImageIO can't scale quickly.
+    private static func thumbnail(_ url: URL, side: CGFloat) -> NSImage? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageIfAbsent: true, kCGImageSourceThumbnailMaxPixelSize: side * 2,
+                                     kCGImageSourceCreateThumbnailWithTransform: true]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
+        let w = CGFloat(cg.width) / 2, h = CGFloat(cg.height) / 2
+        return NSImage(cgImage: cg, size: NSSize(width: w, height: h))
+    }
+
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation { .copy }
+
+    func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) { live = false }
 }
 
 /// A tile tells TileFrames where it is (macOS 15 and later; without it the drag selects nothing, clicks still do).
