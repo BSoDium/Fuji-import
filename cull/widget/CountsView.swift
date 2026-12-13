@@ -1,27 +1,245 @@
-// What the widget shows. Apart from the widget itself so it can be drawn on its own.
+// What the widgets show. Apart from the widgets themselves so they can be drawn on their own.
+import AppKit
 import SwiftUI
 
-struct Counts: Decodable { let sorted: Int; let left: Int }
+/// What the app wrote (WidgetCounts.swift). Everything after `left` is missing in files from older versions.
+struct Counts: Decodable {
+    struct Next: Decodable, Hashable { let id: String; let file: String }
+    var sorted: Int
+    var left: Int
+    var toEdit: Int? = nil
+    var toRemove: Int? = nil
+    var updated: Double? = nil
+    var next: [Next]? = nil
+    /// Files Fuji Import copied after `updated`, as it wrote them: not counted by the app yet.
+    var imported: Int? = nil
 
-struct CountsView: View {
-    let counts: Counts?
+    var total: Int { sorted + left }
+    var fraction: Double { total > 0 ? Double(sorted) / Double(total) : 0 }
+    var updatedDate: Date? { updated.map { Date(timeIntervalSince1970: $0) } }
+    /// Not refreshed for a day: the app has not run, so the numbers may be behind.
+    func isStale(at now: Date) -> Bool { updatedDate.map { now.timeIntervalSince($0) > 24 * 3600 } ?? false }
+}
 
+enum Links {
+    static let open = URL(string: "fujicull://open")!
+    static func photo(_ id: String) -> URL {
+        URL(string: "fujicull://photo/" + (id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id)) ?? open
+    }
+}
+
+/// A ring that fills as photos are sorted. `widgetAccentable` lets a tinted desktop colour it.
+struct ProgressRing: View {
+    let fraction: Double
+    var line: CGFloat = 9
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            if let counts, counts.sorted + counts.left > 0 {
-                Text(counts.left, format: .number)
-                    .font(.system(.largeTitle, design: .rounded, weight: .semibold))
-                    .minimumScaleFactor(0.6).lineLimit(1)
-                Text("left to sort").font(.headline)
-                Spacer(minLength: 4)
-                ProgressView(value: Double(counts.sorted), total: Double(counts.sorted + counts.left))
-                    .accessibilityHidden(true)
-                Text("\(counts.sorted) sorted").font(.caption).foregroundStyle(.secondary)
+        ZStack {
+            Circle().stroke(.quaternary, lineWidth: line)
+            Circle().trim(from: 0, to: max(fraction, 0.001))
+                .stroke(Color.accentColor, style: StrokeStyle(lineWidth: line, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .widgetAccentable()
+        }
+        .padding(line / 2)
+    }
+}
+
+/// "Open Fuji Cull to update · 3 days ago", or nothing while the numbers are recent.
+private struct StaleNote: View {
+    let counts: Counts
+    let now: Date
+    var body: some View {
+        if counts.isStale(at: now), let date = counts.updatedDate {
+            VStack(spacing: 1) {
+                Text("Open Fuji Cull to update").font(.caption2.weight(.semibold))
+                Text(date, format: .relative(presentation: .named)).font(.caption2).foregroundStyle(.secondary)
+            }
+            .multilineTextAlignment(.center)
+        }
+    }
+}
+
+private struct ImportedNote: View {
+    let counts: Counts
+    var body: some View {
+        if let n = counts.imported, n > 0 {
+            Text(n == 1 ? "+1 new file imported" : "+\(n) new files imported")
+                .font(.caption2).foregroundStyle(Color.accentColor)
+        }
+    }
+}
+
+private struct Empty: View {
+    let counts: Counts?
+    var body: some View {
+        VStack(spacing: 4) {
+            if counts == nil {
+                Image(systemName: "photo.on.rectangle.angled").font(.title).foregroundStyle(.secondary)
+                Text("Open Fuji Cull to count your photos").font(.headline).multilineTextAlignment(.center)
             } else {
-                Text(counts == nil ? "Open Fuji Cull to count your photos" : "No photos to sort")
-                    .font(.headline)
+                Image(systemName: "photo").font(.title).foregroundStyle(.secondary)
+                Text("No photos to sort").font(.headline)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private struct AllSorted: View {
+    let counts: Counts
+    var body: some View {
+        VStack(spacing: 6) {
+            Image(systemName: "checkmark.circle.fill").font(.system(size: 44)).foregroundStyle(.green)
+            Text("All sorted").font(.headline)
+            Text("\(counts.total) photos").font(.caption).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// Small: the ring. Medium: the ring beside what is waiting. Both open the app.
+struct SortingView: View {
+    let counts: Counts?
+    var medium = false
+    var now: Date = .now
+
+    var body: some View {
+        Group {
+            if let counts, counts.total > 0 {
+                if counts.left == 0 && !counts.isStale(at: now) { AllSorted(counts: counts) }
+                else if medium { stats(counts) } else { ring(counts) }
+            } else {
+                Empty(counts: counts)
+            }
+        }
+        .widgetURL(Links.open)
+    }
+
+    private func ring(_ c: Counts) -> some View {
+        VStack(spacing: 6) {
+            ZStack {
+                ProgressRing(fraction: c.fraction, line: 9)
+                VStack(spacing: 0) {
+                    Text(c.left, format: .number).font(.system(.title, design: .rounded, weight: .semibold))
+                        .minimumScaleFactor(0.6).lineLimit(1)
+                    Text("left").font(.caption2).foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 14)
+            }
+            if c.isStale(at: now) { StaleNote(counts: c, now: now) }
+            else if (c.imported ?? 0) > 0 { ImportedNote(counts: c) }
+            else { Text("\(c.sorted) of \(c.total) sorted").font(.caption2).foregroundStyle(.secondary) }
+        }
+    }
+
+    private func stats(_ c: Counts) -> some View {
+        HStack(spacing: 14) {
+            ZStack {
+                ProgressRing(fraction: c.fraction, line: 9)
+                VStack(spacing: 0) {
+                    Text(c.left, format: .number).font(.system(.title, design: .rounded, weight: .semibold))
+                        .minimumScaleFactor(0.6).lineLimit(1)
+                    Text("left").font(.caption2).foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 14)
+            }
+            .aspectRatio(1, contentMode: .fit)
+            VStack(alignment: .leading, spacing: 7) {
+                row("circle.dotted", "New", c.left, .accentColor)
+                row("pencil", "To Edit", c.toEdit ?? 0, .orange)
+                row("trash", "To Remove", c.toRemove ?? 0, .red)
+                Spacer(minLength: 0)
+                if c.isStale(at: now) { StaleNote(counts: c, now: now) }
+                else if (c.imported ?? 0) > 0 { ImportedNote(counts: c) }
+                else { Text("\(c.sorted) of \(c.total) sorted").font(.caption2).foregroundStyle(.secondary) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func row(_ symbol: String, _ title: String, _ n: Int, _ tint: Color) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: symbol).foregroundStyle(tint).frame(width: 16).widgetAccentable()
+            Text(title)
+            Spacer(minLength: 4)
+            Text(n, format: .number).fontWeight(.semibold).monospacedDigit()
+        }
+        .font(.callout)
+    }
+}
+
+/// Next up: the next photos to look at, each opening in the app. Medium shows four, large six.
+struct NextUpView: View {
+    let counts: Counts?
+    var large = false
+    var thumbnails: (String) -> NSImage? = { _ in nil }
+    var now: Date = .now
+
+    var body: some View {
+        if let c = counts, c.total > 0, c.left > 0 {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
+                    ProgressRing(fraction: c.fraction, line: 5).frame(width: large ? 46 : 38, height: large ? 46 : 38)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("\(c.left) left to sort").font(large ? .headline : .subheadline.weight(.semibold))
+                        if c.isStale(at: now), let d = c.updatedDate {
+                            Text("Updated ").font(.caption).foregroundStyle(.secondary)
+                                + Text(d, format: .relative(presentation: .named)).font(.caption).foregroundStyle(.secondary)
+                        } else if (c.imported ?? 0) > 0 {
+                            ImportedNote(counts: c)
+                        } else {
+                            Text("\(c.sorted) of \(c.total) sorted").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+                .widgetURL(Links.open)
+                gallery(c.next ?? [], count: large ? 6 : 4, columns: large ? 3 : 4)
+            }
+        } else if let c = counts, c.total > 0 {
+            SortingView(counts: c, now: now)
+        } else {
+            Empty(counts: counts).widgetURL(Links.open)
+        }
+    }
+
+    @ViewBuilder private func gallery(_ next: [Counts.Next], count: Int, columns: Int) -> some View {
+        if next.isEmpty {
+            Text("Open Fuji Cull to see what's next").font(.caption).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            let items = Array(next.prefix(count))
+            let rows = (items.count + columns - 1) / columns
+            Grid(horizontalSpacing: 8, verticalSpacing: 8) {
+                ForEach(0..<rows, id: \.self) { r in
+                    GridRow {
+                        ForEach(0..<columns, id: \.self) { c in
+                            let i = r * columns + c
+                            if i < items.count { tile(items[i]) } else { Color.clear }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func tile(_ item: Counts.Next) -> some View {
+        Link(destination: Links.photo(item.id)) {
+            Color.clear
+                .aspectRatio(1, contentMode: .fit)
+                .overlay {
+                    if let image = thumbnails(item.file) {
+                        photo(image)
+                    } else {
+                        Rectangle().fill(.quaternary)
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+    }
+
+    @ViewBuilder private func photo(_ image: NSImage) -> some View {
+        let base = Image(nsImage: image).resizable().scaledToFill()
+        if #available(macOS 15.0, *) { base.widgetAccentedRenderingMode(.fullColor) } else { base }
     }
 }
