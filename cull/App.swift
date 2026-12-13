@@ -1909,15 +1909,26 @@ struct HalvesBadges: View {
 /// marked folder crawl. So the grid's chips are real Liquid Glass while it is at rest, and while it scrolls they are
 /// baked: the same stained glass over a blurred copy of the tile's photo made once when the thumbnail loads
 /// (ChipBackdrop), which is an image per chip and costs next to nothing. The loupe keeps live glass.
-/// `gridChips` = "glass" or "baked" fixes one style.
+/// `gridChips` = "glass" or "baked" fixes one of those; unset, the grid uses `scrim`.
+///
+/// `scrim` is how Photos marks its thumbnails, and what Apple's guidance asks for: Liquid Glass is the layer of
+/// controls and navigation floating above the content, not something to put on every tile of the content itself
+/// ("Don't use Liquid Glass in the content layer", HIG ▸ Materials). So the grid's status marks are bare symbols
+/// over a soft dark gradient at the tile's edge, with a shadow for the odd bright photo: no chip, nothing to blur,
+/// nothing to swap while scrolling. What a mark means in words is in the caption row (the JPEG and RAW badges
+/// show which halves stay), in the tooltip, in VoiceOver and in the details panel. The loupe keeps live glass.
 enum ChipStyle: String {
-    case glass, baked
-    static func grid(scrolling: Bool) -> ChipStyle {
+    case glass, baked, scrim
+    /// The look chosen by `defaults write local.fuji-cull gridChips glass|baked` (to compare), nil when unset.
+    static var override: ChipStyle? {
         switch UserDefaults.standard.string(forKey: "gridChips") {
         case "baked": return .baked
         case "glass": return .glass
-        default: return scrolling ? .baked : .glass
+        default: return nil
         }
+    }
+    static func grid(scrolling: Bool) -> ChipStyle {
+        override ?? .scrim
     }
 }
 
@@ -1991,7 +2002,10 @@ struct ChipBackground<S: InsettableShape>: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        if style == .baked {
+        if style == .scrim {
+            // Nothing behind it: the tile's edge gradient carries the contrast.
+            content.shadow(color: .black.opacity(0.55), radius: 1.5, y: 0.5)
+        } else if style == .baked {
             content.background {
                 ZStack {
                     if let backdrop {
@@ -2074,7 +2088,11 @@ struct GlassChip: View {
     let symbol: String
     let tint: Color
     var stain: Stain = .standard
+    /// In the grid's scrim style a chip is just its symbol: the words come with the tooltip and VoiceOver. A count
+    /// is the exception, as the number is the point.
+    var showsTextOnScrim = false
     @Environment(\.chipStyle) private var style
+    private var symbolOnly: Bool { style == .scrim && !showsTextOnScrim }
 
     /// The label colour: the system colour lifted toward white, so it stays legible on its own stained glass and
     /// reads softer than the raw system colour. Dark appearance is forced on the chip so the glass stays dark
@@ -2084,15 +2102,16 @@ struct GlassChip: View {
     var body: some View {
         HStack(spacing: 4) {
             Image(systemName: symbol)
-            Text(text)
+            if !symbolOnly { Text(text) }
         }
         .foregroundStyle(labelColor)
-        .font(.system(size: 11, weight: .semibold))
+        .font(.system(size: style == .scrim ? 12 : 11, weight: .semibold))
         .imageScale(.small)
-        .padding(.horizontal, 8).padding(.vertical, 4)
+        .padding(.horizontal, style == .scrim ? 3 : 8).padding(.vertical, 4)
         .chipBackground(in: Capsule(), tint: tint, stain: stain)
         // The lit edge glass has on screen, which the stain alone flattens.
-        .overlay { if style != .baked { Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5) } }
+        .overlay { if style == .glass { Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5) } }
+        .help(symbolOnly ? text : "")
         .environment(\.colorScheme, .dark)
     }
 }
@@ -2138,15 +2157,15 @@ struct StackChip: View {
         HStack(spacing: 4) {
             // A stack never hides that frames in it are marked: their marks are counted on the cover.
             if summary.removing > 0 {
-                GlassChip(text: "\(summary.removing)", symbol: "trash.fill", tint: .red)
+                GlassChip(text: "\(summary.removing)", symbol: "trash.fill", tint: .red, showsTextOnScrim: true)
                     .help("\(summary.removing) other frame\(summary.removing == 1 ? " is" : "s are") marked for removal")
             }
             if summary.picks > 0 {
-                GlassChip(text: "\(summary.picks)", symbol: "star.fill", tint: .yellow, stain: .faint)
+                GlassChip(text: "\(summary.picks)", symbol: "star.fill", tint: .yellow, stain: .faint, showsTextOnScrim: true)
                     .help("\(summary.picks) other frame\(summary.picks == 1 ? " is" : "s are") picked")
             }
             Button(action: action) {
-                GlassChip(text: "\(count)", symbol: "square.stack.3d.down.right.fill", tint: .white, stain: .faint)
+                GlassChip(text: "\(count)", symbol: "square.stack.3d.down.right.fill", tint: .white, stain: .faint, showsTextOnScrim: true)
             }
             .buttonStyle(.plain)
             .help("A burst of \(count) frames, shown as one. Click or press S to see every frame.")
@@ -2168,6 +2187,15 @@ struct Tile: View, Equatable {
     /// The blurred photo its chips show through, once made (see ChipBackdrop).
     @State private var backdrop: CGImage?
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.chipStyle) private var chipStyle
+
+    /// Whether anything sits in the tile's top or bottom corners, so the scrim style knows where to darken.
+    private var hasTopChips: Bool {
+        if mark != nil || edited != nil || uploading { return true }
+        if let cloud, case .error = cloud { return true } else if cloud?.isPending == true { return true }
+        return false
+    }
+    private var hasBottomChips: Bool { isClosedStack || hint != nil }
 
     /// What the tile shows; the stack action is left out (it follows the entry, which `stack` and `photo` cover).
     /// The grid redraws for every change of the model (a mark, the status line, a sharpness score): tiles whose
@@ -2219,12 +2247,25 @@ struct Tile: View, Equatable {
             ZStack {
                 Color.black.opacity(0.25)
                 PreviewImage(url: photo.previewURL ?? photo.raw, maxPixels: 720, rawOnly: photo.jpeg == nil,
-                             onBackdrop: { b in if b !== backdrop { backdrop = b } })
+                             onBackdrop: chipStyle == .scrim ? nil : { b in if b !== backdrop { backdrop = b } })
                     .opacity(mark == .reject ? 0.35 : 1)
             }
             .frame(maxWidth: .infinity)
             .aspectRatio(3 / 2, contentMode: .fit)    // the X-T4's shape: landscape photos fill the tile exactly
             .clipped()
+            // Scrim style: a soft shade at the edge the symbols sit on, as Photos does, so they read on any photo.
+            .overlay(alignment: .top) {
+                if chipStyle == .scrim, hasTopChips {
+                    LinearGradient(colors: [.black.opacity(0.42), .clear], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 38).allowsHitTesting(false)
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if chipStyle == .scrim, hasBottomChips {
+                    LinearGradient(colors: [.clear, .black.opacity(0.42)], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 38).allowsHitTesting(false)
+                }
+            }
             .overlay(alignment: .topLeading) {
                 HStack(spacing: 4) {
                     if let mark { MarkLabel(mark: mark, photo: photo) }
@@ -2311,12 +2352,14 @@ enum Motion {
     }
 }
 
-/// The grid's chips are baked while it scrolls and real glass when it stops. A modifier of its own, so the grid's body stays small enough for the compiler.
+/// With `gridChips` set to glass or baked (the old looks, kept to compare): baked while the grid scrolls and real glass when it stops. A modifier of its own, so the grid's body stays small enough for the compiler.
 struct GridChips: ViewModifier {
     @State private var scrolling = false
     @State private var settle: Task<Void, Never>?
     func body(content: Content) -> some View {
-        if #available(macOS 15, *) {
+        if ChipStyle.override == nil {
+            content.environment(\.chipStyle, .scrim)     // the same chips scrolling or still: nothing to swap
+        } else if #available(macOS 15, *) {
             content
                 .environment(\.chipStyle, ChipStyle.grid(scrolling: scrolling))
                 .onScrollPhaseChange { _, phase in
