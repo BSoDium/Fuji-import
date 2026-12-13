@@ -240,7 +240,7 @@ struct NextUpView: View {
 
     @ViewBuilder private func photo(_ image: NSImage) -> some View {
         if #available(macOS 15.0, *) {
-            Image(nsImage: image).widgetAccentedRenderingMode(.fullColor).resizable().scaledToFill()
+            Image(nsImage: image).resizable().widgetAccentedRenderingMode(.fullColor).scaledToFill()
         } else {
             Image(nsImage: image).resizable().scaledToFill()
         }
