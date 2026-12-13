@@ -239,7 +239,10 @@ struct NextUpView: View {
     }
 
     @ViewBuilder private func photo(_ image: NSImage) -> some View {
-        let base = Image(nsImage: image).resizable().scaledToFill()
-        if #available(macOS 15.0, *) { base.widgetAccentedRenderingMode(.fullColor) } else { base }
+        if #available(macOS 15.0, *) {
+            Image(nsImage: image).widgetAccentedRenderingMode(.fullColor).resizable().scaledToFill()
+        } else {
+            Image(nsImage: image).resizable().scaledToFill()
+        }
     }
 }
