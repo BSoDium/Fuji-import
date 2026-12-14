@@ -2313,6 +2313,64 @@ struct Tile: View, Equatable {
             }
     }
 
+    /// The blurred copy of the photo, once there is one: its shape is the photo's.
+    private var shownBackdrop: CGImage? {
+        backdrop ?? (photo.previewURL ?? photo.raw).flatMap { Previews.shared.cachedBackdrop($0) }
+    }
+
+    /// How far the photo, drawn to fit the tile's 3:2 area, is from its left and right (or top and bottom) edges.
+    private func photoInset(in area: CGSize) -> CGSize {
+        guard let img = shownBackdrop, img.width > 0, img.height > 0, area.width > 0, area.height > 0 else { return .zero }
+        let aspect = CGFloat(img.width) / CGFloat(img.height)
+        let drawn = aspect < area.width / area.height
+            ? CGSize(width: area.height * aspect, height: area.height)
+            : CGSize(width: area.width, height: area.width / aspect)
+        return CGSize(width: max(0, (area.width - drawn.width) / 2), height: max(0, (area.height - drawn.height) / 2))
+    }
+
+    /// The tile's chips, in the corners of the photo.
+    private func chipLayer(inset: CGSize) -> some View {
+        ZStack {
+            HStack(spacing: 4) {
+                if let mark { MarkLabel(mark: mark, photo: photo) }
+                if let edited {
+                    GlassChip(text: edited ? "Edited" : "To Edit", symbol: edited ? "checkmark" : "slider.horizontal.3",
+                              tint: edited ? .green : .blue, stain: .faint)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            // Not on a closed stack: its cover is already the sharpest frame, and the stack's own chips fill that corner.
+            if let hint, !isClosedStack {
+                SharpnessBadge(hint: hint).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+            }
+            if case .closed(let n, let summary)? = stack {
+                StackChip(count: n, summary: summary, action: onStack)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+            }
+            cloudChip.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+        }
+        .padding(6)
+        .padding(.horizontal, inset.width).padding(.vertical, inset.height)
+    }
+
+    @ViewBuilder private var cloudChip: some View {
+        if case .error(let m)? = cloud {
+            Image(systemName: "exclamationmark.icloud.fill")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(Color.red.softened)
+                .frame(width: 24, height: 24).chipBackground(in: Circle(), tint: .red)
+                .environment(\.colorScheme, .dark)
+                .help("The cloud drive couldn't upload it: \(m)")
+        } else if uploading || cloud?.isPending == true {
+            Image(systemName: "icloud.and.arrow.up")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.primary)
+                .frame(width: 24, height: 24).chipBackground(in: Circle())
+                .environment(\.colorScheme, .dark)
+                .help("Still uploading to the cloud drive: it can't be moved to the Trash yet")
+        }
+    }
+
     private var card: some View {
         VStack(spacing: 0) {
             ZStack {
@@ -2324,48 +2382,13 @@ struct Tile: View, Equatable {
             .frame(maxWidth: .infinity)
             .aspectRatio(3 / 2, contentMode: .fit)    // the X-T4's shape: landscape photos fill the tile exactly
             .clipped()
-            .overlay(alignment: .topLeading) {
-                HStack(spacing: 4) {
-                    if let mark { MarkLabel(mark: mark, photo: photo) }
-                    if let edited {
-                        GlassChip(text: edited ? "Edited" : "To Edit", symbol: edited ? "checkmark" : "slider.horizontal.3",
-                                  tint: edited ? .green : .blue, stain: .faint)
-                    }
-                }
-                .padding(6)
-            }
-            .overlay(alignment: .bottomLeading) {
-                // Not on a closed stack: its cover is already the sharpest frame, and the stack's own chips fill that corner.
-                if let hint, !isClosedStack { SharpnessBadge(hint: hint).padding(6) }
-            }
-            .overlay(alignment: .bottomTrailing) {
-                if case .closed(let n, let summary)? = stack {
-                    StackChip(count: n, summary: summary, action: onStack).padding(6)
-                }
-            }
-            .overlay(alignment: .topTrailing) {
-                if case .error(let m)? = cloud {
-                    Image(systemName: "exclamationmark.icloud.fill")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(Color.red.softened)
-                        .frame(width: 24, height: 24).chipBackground(in: Circle(), tint: .red)
-                        .environment(\.colorScheme, .dark)
-                        .help("The cloud drive couldn't upload it: \(m)")
-                        .padding(6)
-                } else if uploading || cloud?.isPending == true {
-                    Image(systemName: "icloud.and.arrow.up")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.primary)
-                        .frame(width: 24, height: 24).chipBackground(in: Circle())
-                        .environment(\.colorScheme, .dark)
-                        .help("Still uploading to the cloud drive: it can't be moved to the Trash yet")
-                        .padding(6)
-                }
-            }
+            // The chips sit on the photo itself, not on the tile: a portrait or a panorama doesn't fill the 3:2 area, and a
+            // chip reaching past the photo's edge would have no photo to frost (the blurred copy ends where the photo does).
+            .overlay { GeometryReader { g in chipLayer(inset: photoInset(in: g.size)) } }
             // The chips' backdrop: what lies under them, in the photo area's own coordinates. The card colour is
             // resolved here, as the chips draw themselves in the dark appearance whatever the window's.
             .environment(\.chipBackdrop, ChipBackdrop(
-                image: backdrop ?? (photo.previewURL ?? photo.raw).flatMap { Previews.shared.cachedBackdrop($0) },
+                image: shownBackdrop,
                 card: Palette.card(open: isOpenFrame, dark: scheme == .dark),
                 opacity: mark == .reject ? 0.35 : 1))
             .coordinateSpace(name: ChipBackdrop.space)
