@@ -364,6 +364,12 @@ final class CullModel: ObservableObject {
     private static let remembersInfo = ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT"] == nil
     /// The details panel in the full-screen view: open by default (the loupe has the room, and it holds what the chips
     /// over the photo used to say), and kept as you leave it, separately from the grid's.
+    /// Full screen changes the panel without the slide, as every other change there is instant; the grid keeps it.
+    func toggleDetails() {
+        var t = Transaction(animation: nil)
+        t.disablesAnimations = loupe
+        withTransaction(t) { infoOpen.toggle() }
+    }
     @Published var showLoupeInfo = !remembersInfo || (UserDefaults.standard.object(forKey: "showLoupeInfo") as? Bool ?? true) {
         didSet { if Self.remembersInfo { UserDefaults.standard.set(showLoupeInfo, forKey: "showLoupeInfo") } }
     }
@@ -5064,7 +5070,7 @@ struct ContentView: View {
                              : "Move the \(n) photo\(n == 1 ? "" : "s") marked for removal to the Trash (⌘⌫)")
             }
             ToolbarItem(id: "details", placement: .automatic) {
-                Button { toggleDetails() } label: { Label("Details", systemImage: "info.circle") }
+                Button { model.toggleDetails() } label: { Label("Details", systemImage: "info.circle") }
                     .help("Shooting details and file state (I)")
             }
         }
@@ -5184,13 +5190,6 @@ struct ContentView: View {
         }
     }
 
-    /// Full screen changes the panel without the slide, as every other change there is instant; the grid keeps it.
-    private func toggleDetails() {
-        var t = Transaction(animation: nil)
-        t.disablesAnimations = model.loupe
-        withTransaction(t) { model.infoOpen.toggle() }
-    }
-
     private func handle(_ press: KeyPress) -> KeyPress.Result {
         // Holding an arrow key keeps moving, at the system's key repeat rate, as in the Finder. Every other key acts
         // once per press: a held P would mark and clear the same photo again and again, a held ⌘⌫ would ask twice.
@@ -5236,7 +5235,7 @@ struct ContentView: View {
             case "e": model.toggleEdit()
             case "f": if model.loupe { model.zoomToFocus() } else { model.loupe = true; model.zoomToFocus() }
             case "g": model.showFocus.toggle()
-            case "i": toggleDetails()
+            case "i": model.toggleDetails()
             case "z": if model.loupe { model.toggleZoom() } else { model.loupe = true; model.actualSize = true }
             case "s": withAnimation(Motion.stack) { model.toggleStack() }
             default: return .ignored
@@ -5316,7 +5315,7 @@ struct FujiCullApp: App {
                 Divider()
                 Button("Add to or Remove from To Edit") { model.toggleEdit() }
                 Button("Open in Affinity") { model.openInAffinity() }
-                Button(model.infoOpen ? "Hide Details" : "Show Details") { toggleDetails() }.keyboardShortcut("i")
+                Button(model.infoOpen ? "Hide Details" : "Show Details") { model.toggleDetails() }.keyboardShortcut("i")
                 Button("Show in Finder") { model.showInFinder() }.keyboardShortcut("r", modifiers: [.command, .shift])
                 Divider()
                 Button("Mark All as Sorted") { model.markAllSorted() }.disabled(model.folder == nil)
