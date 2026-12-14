@@ -2424,6 +2424,7 @@ struct ScrubSample: Equatable { var offset: CGFloat, content: CGFloat, view: CGF
 /// any other way than the scroll bar does.
 struct ScrubBadge: View {
     let state: ScrubState
+    static let height: CGFloat = 26
 
     var body: some View {
         // Read here, in the body, where the change is tracked (a layout closure isn't).
@@ -2432,10 +2433,11 @@ struct ScrubBadge: View {
             Text(text)
                 .font(.callout.weight(.medium)).monospacedDigit()
                 .foregroundStyle(.primary)
-                .padding(.horizontal, 12).padding(.vertical, 5)
+                .padding(.horizontal, 12)
+                .frame(height: ScrubBadge.height)
                 .scrubSurface()
                 .padding(.trailing, 22)
-                .alignmentGuide(.top) { d in d[VerticalAlignment.center] - y }
+                .offset(y: y - ScrubBadge.height / 2)       // centred on the thumb
                 .opacity(state.visible || state.pinned ? 1 : 0)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)      // the grid's own headings say where you are to VoiceOver
