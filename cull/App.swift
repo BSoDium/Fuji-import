@@ -2410,7 +2410,6 @@ struct GridScrubLabel: ViewModifier {
                     state.update(offset: s.offset, content: s.content, view: s.view, stamp: stamp, key: key, index: index)
                 }
                 .onScrollPhaseChange { _, phase in state.phase(phase) }
-                .overlay(alignment: .topTrailing) { ScrubBadge(state: state) }
         } else {
             content
         }
@@ -2436,7 +2435,8 @@ struct ScrubBadge: View {
                 .padding(.horizontal, 12)
                 .frame(height: ScrubBadge.height)
                 .scrubSurface()
-                .offset(x: -22, y: y - ScrubBadge.height / 2)       // centred on the thumb, clear of the scroll bar
+                .padding(.trailing, 22)                              // clear of the scroll bar
+                .offset(y: y - ScrubBadge.height / 2)       // centred on the thumb
                 .opacity(state.visible || state.pinned ? 1 : 0)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)      // the grid's own headings say where you are to VoiceOver
@@ -2576,6 +2576,8 @@ struct GridPane: View {
                 .onChange(of: cols) { _, c in model.columns = c }
             }
         }
+        // Over the grid's own frame, so it is placed against the window's edge, whatever the scroll view lays out inside.
+        .overlay(alignment: .topTrailing) { ScrubBadge(state: scrub) }
     }
 
     /// The grid's rows with about how tall each is and the date it shows, for the label that names where the scroll
