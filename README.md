@@ -4,8 +4,8 @@
 
 <p align="center">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/cull-grid-dark.jpg">
-  <img src="docs/images/cull-grid-light.jpg" alt="Fuji Keep window: a grid of photos, some marked Keep JPEG only, Keep RAW only or Delete both, with filters along the top and a Move 482 to Trash button" width="900">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/keep-grid-dark.jpg">
+  <img src="docs/images/keep-grid-light.jpg" alt="Fuji Keep window: a grid of photos, some marked Keep JPEG only, Keep RAW only or Delete both, with filters along the top and a Move 482 to Trash button" width="900">
 </picture>
 </p>
 
@@ -138,8 +138,8 @@ It never deletes a photo that hasn't finished uploading, so it can't undo a "saf
 <td width="50%">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/cull-full-screen-dark.jpg">
-  <img src="docs/images/cull-full-screen-light.jpg" alt="A single photo shown large, with its file name and RAW label below">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/keep-full-screen-dark.jpg">
+  <img src="docs/images/keep-full-screen-light.jpg" alt="A single photo shown large, with its file name and RAW label below">
 </picture>
 
 *Space shows one photo large. Z zooms to 100% to check focus, Tab switches between the JPEG and the RAW.*
@@ -148,8 +148,8 @@ It never deletes a photo that hasn't finished uploading, so it can't undo a "saf
 <td width="50%">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/cull-trash-dark.jpg">
-  <img src="docs/images/cull-trash-light.jpg" alt="The Move to Trash summary: how many photos lose both files, their RAW or their JPEG, with thumbnails and Cancel and Move to Trash buttons">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/keep-trash-dark.jpg">
+  <img src="docs/images/keep-trash-light.jpg" alt="The Move to Trash summary: how many photos lose both files, their RAW or their JPEG, with thumbnails and Cancel and Move to Trash buttons">
 </picture>
 
 *Nothing is deleted until you say so. Move to Trash first shows exactly what will go, and ⌘Z puts it back.*
@@ -159,8 +159,8 @@ It never deletes a photo that hasn't finished uploading, so it can't undo a "saf
 </table>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/cull-welcome-dark.jpg">
-  <img src="docs/images/cull-welcome-light.jpg" alt="The welcome sheet explaining the keys: look through photos, decide on each one, set aside the ones to edit, clean up when done" width="720">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/keep-welcome-dark.jpg">
+  <img src="docs/images/keep-welcome-light.jpg" alt="The welcome sheet explaining the keys: look through photos, decide on each one, set aside the ones to edit, clean up when done" width="720">
 </picture>
 
 *The first time you open it, Fuji Keep explains its handful of keys.*
