@@ -44,17 +44,24 @@ final class Previews: @unchecked Sendable {
         return made
     }
 
-    /// The thumbnail at 64 px wide, blurred about as much as Liquid Glass blurs what is under it at the grid's size
-    /// (a 4 px blur here is about 13 pt on a 210 pt tile), a little more saturated, as glass makes colour under it.
+    /// The photo, blurred about as much as Liquid Glass blurs what is under it at the grid's size, a little more
+    /// saturated, as glass makes colour under it. Made at the tile's own 3:2 shape (96 x 64) with the photo fitted in
+    /// the middle and its blurred edge colours carried on past it, so a chip that reaches beyond a portrait or a
+    /// panorama still has frosting under all of it and no sharp edge of the photo shows through.
     static func blurred(_ image: CGImage, _ ctx: CIContext) -> CGImage? {
+        let canvas = CGRect(x: 0, y: 0, width: 96, height: 64)
         let source = CIImage(cgImage: image)
-        let scale = 64 / max(source.extent.width, 1)
+        guard source.extent.width > 0, source.extent.height > 0 else { return nil }
+        let scale = min(canvas.width / source.extent.width, canvas.height / source.extent.height)
         let small = source.applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: scale, kCIInputAspectRatioKey: 1])
-        let blurred = small.clampedToExtent()
-            .applyingGaussianBlur(sigma: 4)
+        let placed = small.transformed(by: CGAffineTransform(
+            translationX: (canvas.width - small.extent.width) / 2 - small.extent.minX,
+            y: (canvas.height - small.extent.height) / 2 - small.extent.minY))
+        let blurred = placed.clampedToExtent()
+            .applyingGaussianBlur(sigma: 6)
             .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 1.25])
-            .cropped(to: small.extent)
-        return ctx.createCGImage(blurred, from: small.extent)
+            .cropped(to: canvas)
+        return ctx.createCGImage(blurred, from: canvas)
     }
 
     /// A downsampled image of the JPEG. Reading it downloads it if Nextcloud keeps it online only. With `rawOnly`
@@ -2015,7 +2022,7 @@ struct ChipBackdrop {
                         Color.black.opacity(0.25)
                         if let image = backdrop.image {
                             Image(decorative: image, scale: 1).resizable().interpolation(.medium)
-                                .aspectRatio(contentMode: .fit).opacity(backdrop.opacity)
+                                .opacity(backdrop.opacity)
                         }
                     }
                     .frame(width: area.width, height: area.height)
@@ -2173,8 +2180,9 @@ struct GlassChip: View {
     var body: some View {
         HStack(spacing: 4) {
             Image(systemName: symbol)
-            Text(text)
+            Text(text).lineLimit(1)
         }
+        .fixedSize()        // one line, whatever room the tile leaves
         .foregroundStyle(labelColor)
         .font(.system(size: 11, weight: .semibold))
         .imageScale(style == .solid ? .medium : .small)
@@ -2318,41 +2326,6 @@ struct Tile: View, Equatable {
         backdrop ?? (photo.previewURL ?? photo.raw).flatMap { Previews.shared.cachedBackdrop($0) }
     }
 
-    /// How far the photo, drawn to fit the tile's 3:2 area, is from its left and right (or top and bottom) edges.
-    private func photoInset(in area: CGSize) -> CGSize {
-        guard let img = shownBackdrop, img.width > 0, img.height > 0, area.width > 0, area.height > 0 else { return .zero }
-        let aspect = CGFloat(img.width) / CGFloat(img.height)
-        let drawn = aspect < area.width / area.height
-            ? CGSize(width: area.height * aspect, height: area.height)
-            : CGSize(width: area.width, height: area.width / aspect)
-        return CGSize(width: max(0, (area.width - drawn.width) / 2), height: max(0, (area.height - drawn.height) / 2))
-    }
-
-    /// The tile's chips, in the corners of the photo.
-    private func chipLayer(inset: CGSize) -> some View {
-        ZStack {
-            HStack(spacing: 4) {
-                if let mark { MarkLabel(mark: mark, photo: photo) }
-                if let edited {
-                    GlassChip(text: edited ? "Edited" : "To Edit", symbol: edited ? "checkmark" : "slider.horizontal.3",
-                              tint: edited ? .green : .blue, stain: .faint)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            // Not on a closed stack: its cover is already the sharpest frame, and the stack's own chips fill that corner.
-            if let hint, !isClosedStack {
-                SharpnessBadge(hint: hint).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-            }
-            if case .closed(let n, let summary)? = stack {
-                StackChip(count: n, summary: summary, action: onStack)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-            }
-            cloudChip.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-        }
-        .padding(6)
-        .padding(.horizontal, inset.width).padding(.vertical, inset.height)
-    }
-
     @ViewBuilder private var cloudChip: some View {
         if case .error(let m)? = cloud {
             Image(systemName: "exclamationmark.icloud.fill")
@@ -2382,9 +2355,26 @@ struct Tile: View, Equatable {
             .frame(maxWidth: .infinity)
             .aspectRatio(3 / 2, contentMode: .fit)    // the X-T4's shape: landscape photos fill the tile exactly
             .clipped()
-            // The chips sit on the photo itself, not on the tile: a portrait or a panorama doesn't fill the 3:2 area, and a
-            // chip reaching past the photo's edge would have no photo to frost (the blurred copy ends where the photo does).
-            .overlay { GeometryReader { g in chipLayer(inset: photoInset(in: g.size)) } }
+            .overlay(alignment: .topLeading) {
+                HStack(spacing: 4) {
+                    if let mark { MarkLabel(mark: mark, photo: photo) }
+                    if let edited {
+                        GlassChip(text: edited ? "Edited" : "To Edit", symbol: edited ? "checkmark" : "slider.horizontal.3",
+                                  tint: edited ? .green : .blue, stain: .faint)
+                    }
+                }
+                .padding(6)
+            }
+            .overlay(alignment: .bottomLeading) {
+                // Not on a closed stack: its cover is already the sharpest frame, and the stack's own chips fill that corner.
+                if let hint, !isClosedStack { SharpnessBadge(hint: hint).padding(6) }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if case .closed(let n, let summary)? = stack {
+                    StackChip(count: n, summary: summary, action: onStack).padding(6)
+                }
+            }
+            .overlay(alignment: .topTrailing) { cloudChip.padding(6) }
             // The chips' backdrop: what lies under them, in the photo area's own coordinates. The card colour is
             // resolved here, as the chips draw themselves in the dark appearance whatever the window's.
             .environment(\.chipBackdrop, ChipBackdrop(
