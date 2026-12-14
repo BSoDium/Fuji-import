@@ -181,7 +181,7 @@ private struct Tile: View {
 
     private func shade(_ mark: Mark) -> some View {
         Image(systemName: mark.symbol)
-            .font(.system(size: 12, weight: .semibold))
+            .font(.system(size: 12, weight: .bold))
             .foregroundStyle(.white)
             .shadow(color: .black.opacity(0.35), radius: 1.5, y: 0.5)
             .padding(.leading, 8).padding(.bottom, 7).padding(.top, 18).padding(.trailing, 18)
@@ -303,7 +303,7 @@ struct SortingView: View {
 
     private func footer(_ c: Counts) -> Text {
         if let note = Note(c, now: now) { return note.text }
-        if done(c) { return Text("photos") }
+        if done(c) { return Text((c.toEdit ?? 0) > 0 ? "\(c.toEdit ?? 0) to edit" : "Nothing left") }
         return Text("\(c.sorted) of \(c.total) sorted")
     }
 
@@ -357,11 +357,7 @@ struct NextUpView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .widgetURL(Links.open)
         } else if let c = counts, c.total > 0 {
-            if let recent = c.recent, !recent.isEmpty {
-                RecentView(counts: c, large: large, allSorted: true, thumbnails: thumbnails, linked: linked, now: now)
-            } else {
-                SortingView(counts: c, now: now)
-            }
+            RecentView(counts: c, large: large, allSorted: true, thumbnails: thumbnails, linked: linked, now: now)
         } else {
             Empty(counts: counts).padding(margin).widgetURL(Links.open)
         }
@@ -407,7 +403,7 @@ struct RecentView: View {
         if let c = counts, c.total > 0 {
             VStack(alignment: .leading, spacing: 8) {
                 header(c)
-                gallery(c.recent ?? [])
+                gallery(c.recent ?? [], decided: c.decided ?? c.sorted)
             }
             .padding(Metrics.tight(margin))
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -427,8 +423,13 @@ struct RecentView: View {
             : Header(title: "Recently Sorted", detail: detail)
     }
 
-    @ViewBuilder private func gallery(_ recent: [Counts.Next]) -> some View {
-        if recent.isEmpty {
+    @ViewBuilder private func gallery(_ recent: [Counts.Next], decided: Int) -> some View {
+        if recent.isEmpty && allSorted {
+            Message(symbol: "checkmark.circle", title: "Nothing Left to Sort", detail: "New photos appear here after an import")
+        } else if recent.isEmpty && decided > 0 {
+            // Thumbnails come from JPEGs on this Mac only: never one that would have to be downloaded first.
+            Message(symbol: "icloud", title: "No Photos to Show", detail: "Only photos on this Mac appear here")
+        } else if recent.isEmpty {
             Message(symbol: "star", title: "Nothing Sorted Yet", detail: "Photos you sort appear here")
         } else if large {
             let items = Array(recent.prefix(4))
