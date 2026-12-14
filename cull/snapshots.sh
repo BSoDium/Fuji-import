@@ -1,12 +1,12 @@
 #!/bin/bash
-# Screenshots of Fuji Cull for design review, from the demo library only (generated photos; nothing real is read or
+# Screenshots of Fuji Keep for design review, from the demo library only (generated photos; nothing real is read or
 # moved). Each run draws its own window (see SelfSnapshot in App.swift), so no Screen Recording or Accessibility
 # permission is asked. Used by .github/workflows/screenshots.yml; runs on a Mac too.
-#   cull/snapshots.sh "path/to/Fuji Cull.app" OUTDIR [hooks]
+#   cull/snapshots.sh "path/to/Fuji Keep.app" OUTDIR [hooks]
 # hooks: "new" also takes the shots that need hooks added in the macOS 27 design pass (welcome, settings).
 set -uo pipefail
 APP="$1"; OUT="$2"; HOOKS="${3:-}"
-BIN="$APP/Contents/MacOS/Fuji Cull"
+BIN="$(find "$APP/Contents/MacOS" -type f | head -n 1)"   # whatever the base branch called it
 mkdir -p "$OUT"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT

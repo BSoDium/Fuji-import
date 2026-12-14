@@ -1,4 +1,4 @@
-// Fuji Cull: look through the photo folder, mark, and move what you don't keep to the Trash.
+// Fuji Keep: look through the photo folder, mark, and move what you don't keep to the Trash.
 // The logic and its safety rules are in Core.swift; this file is the window, the keys and the previews.
 import AppKit
 import CoreImage
@@ -378,7 +378,7 @@ final class CullModel: ObservableObject {
     private var panelClosingRun = 0
     /// The keyboard shortcuts popover (footer button, Help ▸ Keyboard Shortcuts).
     @Published var showKeys = false
-    /// The welcome sheet: shown once at first launch, and from Help ▸ Welcome to Fuji Cull.
+    /// The welcome sheet: shown once at first launch, and from Help ▸ Welcome to Fuji Keep.
     @Published var showWelcome = false
     /// The photo the full-screen view is actually showing. It lags the selection while a photo loads (a RAW from
     /// Nextcloud takes a while), and a mark is only set on a photo that has been seen.
@@ -500,12 +500,12 @@ final class CullModel: ObservableObject {
     init() {
         Self.current = self
         WidgetCounts.shared.follow(self)     // the desktop widget: see widget/README.md
-        // `open -a "Fuji Cull" --args --demo` opens the demo library (generated photos, nothing real is touched).
+        // `open -a "Fuji Keep" --args --demo` opens the demo library (generated photos, nothing real is touched).
         if CommandLine.arguments.contains("--demo") || ProcessInfo.processInfo.environment["FUJI_CULL_DEMO"] == "1" {
             DispatchQueue.main.async { self.openDemo() }
             return
         }
-        // `Fuji Cull.app/Contents/MacOS/Fuji Cull FOLDER` opens FOLDER without remembering it (for trying it out).
+        // `Fuji Keep.app/Contents/MacOS/Fuji Keep FOLDER` opens FOLDER without remembering it (for trying it out).
         if CommandLine.arguments.count > 1, !CommandLine.arguments[1].hasPrefix("-") {
             open(URL(fileURLWithPath: CommandLine.arguments[1]), remember: false)
             return
@@ -1592,7 +1592,7 @@ final class CullModel: ObservableObject {
                 self.startMoving(confirmed)
             } else {
                 self.trashStep = nil
-                self.status = "Nothing moved. Fuji Cull needs your OK for \(s.folder.lastPathComponent) once. Press ⌘⌫ to ask again."
+                self.status = "Nothing moved. Fuji Keep needs your OK for \(s.folder.lastPathComponent) once. Press ⌘⌫ to ask again."
             }
         }
     }
@@ -1670,13 +1670,13 @@ final class CullModel: ObservableObject {
             return
         }
         if let d = r.denied {
-            NSLog("Fuji Cull: macOS refused to move %@ to the Trash: %@ (%@)", d.file, d.message, d.detail)
+            NSLog("Fuji Keep: macOS refused to move %@ to the Trash: %@ (%@)", d.file, d.message, d.detail)
         }
         var msg = "Moved \(r.moved.count) file\(r.moved.count == 1 ? "" : "s") to the Trash (⌘Z puts them back until you quit)."
         if let logError { msg += " The list of moved files couldn't be logged (\(logError.localizedDescription))." }
         if let d = r.denied {
             let left = r.notTried + r.failed.count
-            msg += " Stopped: macOS doesn't let Fuji Cull change files here (\(d.detail)). \(left) file\(left == 1 ? "" : "s") left, still marked."
+            msg += " Stopped: macOS doesn't let Fuji Keep change files here (\(d.detail)). \(left) file\(left == 1 ? "" : "s") left, still marked."
         } else if r.stopped {
             msg += " Stopped: \(r.notTried) file\(r.notTried == 1 ? "" : "s") left, still marked."
         } else if !r.failed.isEmpty {
@@ -3656,11 +3656,11 @@ struct TitleWithSyncState: ViewModifier {
             // The title itself is drawn by SyncTitleItem, inside the customisable toolbar: a second, plain
             // .toolbar here would turn customisation off for the whole window.
             content
-                .navigationTitle(folder?.lastPathComponent ?? "Fuji Cull")
+                .navigationTitle(folder?.lastPathComponent ?? "Fuji Keep")
                 .toolbar(removing: .title)
         } else {
             content
-                .navigationTitle(folder?.lastPathComponent ?? "Fuji Cull")
+                .navigationTitle(folder?.lastPathComponent ?? "Fuji Keep")
                 .navigationSubtitle(folder == nil ? "" : fallback)
         }
     }
@@ -3966,7 +3966,7 @@ struct TrashSheet: View {
                         .foregroundStyle(.primary)
                 }
                 if let d = model.lastDenial {
-                    Label("Last time, macOS didn't let Fuji Cull move files here (\(d.detail)). Unless you've changed its access, this will stop again.",
+                    Label("Last time, macOS didn't let Fuji Keep move files here (\(d.detail)). Unless you've changed its access, this will stop again.",
                           systemImage: "lock")
                         .foregroundStyle(.orange)
                 }
@@ -3979,7 +3979,7 @@ struct TrashSheet: View {
                           systemImage: "exclamationmark.icloud")
                         .foregroundStyle(.orange)
                 }
-                Label("⌘Z puts them back until you quit. After that, they're in Fuji Cull's trash log"
+                Label("⌘Z puts them back until you quit. After that, they're in Fuji Keep's trash log"
                       + (model.folder.flatMap { CloudDrive.name($0.path) }.map { ", and in \($0)'s own trash." } ?? "."),
                       systemImage: "arrow.uturn.backward")
                     .foregroundStyle(.secondary)
@@ -4092,7 +4092,7 @@ enum FolderAccess {
         panel.allowsMultipleSelection = false
         panel.canCreateDirectories = false
         panel.directoryURL = url
-        panel.message = "Click Allow so Fuji Cull can move photos in “\(url.lastPathComponent)” to the Trash."
+        panel.message = "Click Allow so Fuji Keep can move photos in “\(url.lastPathComponent)” to the Trash."
         panel.prompt = "Allow"
         let finish: (NSApplication.ModalResponse) -> Void = { response in
             guard response == .OK, let picked = panel.url else { done(false); return }
@@ -4108,7 +4108,7 @@ enum FolderAccess {
     static func forget(_ url: URL) { UserDefaults.standard.removeObject(forKey: key(url)) }
 }
 
-/// Shown when macOS refused to move a file for lack of permission. Fuji Cull is signed on this Mac only (ad-hoc),
+/// Shown when macOS refused to move a file for lack of permission. Fuji Keep is signed on this Mac only (ad-hoc),
 /// so macOS treats each new build as a new app: an earlier approval for the cloud folder may not cover this one.
 /// Nothing was moved past the refusal and every mark is kept; this says how to give access back.
 struct TrashPermissionSheet: View {
@@ -4123,14 +4123,14 @@ struct TrashPermissionSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: SheetMetrics.spacing) {
             SheetHeader(symbol: "lock.trianglebadge.exclamationmark", multicolor: true,
-                        title: Text("macOS didn’t let Fuji Cull move files to the Trash"),
+                        title: Text("macOS didn’t let Fuji Keep move files to the Trash"),
                         detail: Text("Nothing else was tried. Your photos are where they were, and every mark is kept."))
 
             VStack(alignment: .leading, spacing: 10) {
-                step(1, "Open Privacy & Security, then Files & Folders, and turn on Fuji Cull’s access to \(model.folder.flatMap { CloudDrive.name($0.path) } ?? "your cloud drive").")
+                step(1, "Open Privacy & Security, then Files & Folders, and turn on Fuji Keep’s access to \(model.folder.flatMap { CloudDrive.name($0.path) } ?? "your cloud drive").")
                 step(2, (model.folder.map(FolderAccess.isCloud) ?? false)
                      ? "Still refused? Click Allow Folder Again… below and select the photo folder. If that doesn’t help, clear the old approval: copy the command below, paste it in Terminal and press Return."
-                     : "If Fuji Cull isn’t listed, or its access is already on, clear its old approval: copy the command below, paste it in Terminal and press Return.")
+                     : "If Fuji Keep isn’t listed, or its access is already on, clear its old approval: copy the command below, paste it in Terminal and press Return.")
                 HStack(spacing: 8) {
                     Text(resetCommand)
                         .font(.subheadline.monospaced())
@@ -4145,7 +4145,7 @@ struct TrashPermissionSheet: View {
                     }
                 }
                 .padding(.leading, 26)
-                step(3, "Quit and reopen Fuji Cull, allow access to \(model.folder.flatMap { CloudDrive.name($0.path) } ?? "your cloud drive") when macOS asks, then press ⌘⌫ again.")
+                step(3, "Quit and reopen Fuji Keep, allow access to \(model.folder.flatMap { CloudDrive.name($0.path) } ?? "your cloud drive") when macOS asks, then press ⌘⌫ again.")
             }
             .font(.callout)
             .fixedSize(horizontal: false, vertical: true)
@@ -4156,7 +4156,7 @@ struct TrashPermissionSheet: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             HStack {
-                Button("Quit Fuji Cull") { NSApp.terminate(nil) }
+                Button("Quit Fuji Keep") { NSApp.terminate(nil) }
                 if let f = model.folder, FolderAccess.isCloud(f) {
                     Button("Allow Folder Again…") {
                         FolderAccess.forget(f)
@@ -4210,7 +4210,7 @@ enum KeyList {
     ]
 }
 
-/// The first thing a new user sees, and Help ▸ Welcome to Fuji Cull: what the app is for, in four steps, then the
+/// The first thing a new user sees, and Help ▸ Welcome to Fuji Keep: what the app is for, in four steps, then the
 /// keys that matter. Written for someone who has never culled a card, not as a list of shortcuts.
 struct WelcomeSheet: View {
     @EnvironmentObject var model: CullModel
@@ -4244,7 +4244,7 @@ struct WelcomeSheet: View {
                 .frame(width: 88, height: 88)
                 .padding(.leading, -6)          // the icon's artwork sits inside a transparent margin: line it up
                 .accessibilityHidden(true)
-            Text("Welcome to Fuji Cull")
+            Text("Welcome to Fuji Keep")
                 .font(.largeTitle.weight(.bold))
                 .padding(.top, 12)
                 .accessibilityAddTraits(.isHeader)
@@ -4857,16 +4857,16 @@ struct FujiCullApp: App {
     @StateObject private var model = CullModel()
 
     var body: some Scene {
-        Window("Fuji Cull", id: "main") {
+        Window("Fuji Keep", id: "main") {
             ContentView()
                 .environmentObject(model)
                 .frame(minHeight: 520)
         }
         .defaultSize(width: 1280, height: 820)
         .commands {
-            // Fuji Cull ▸ About: what the app is, its licence, and that it has nothing to do with Fujifilm itself.
+            // Fuji Keep ▸ About: what the app is, its licence, and that it has nothing to do with Fujifilm itself.
             CommandGroup(replacing: .appInfo) {
-                Button("About Fuji Cull") { AboutPanel.show() }
+                Button("About Fuji Keep") { AboutPanel.show() }
             }
             CommandGroup(replacing: .undoRedo) {
                 Button("Undo") { model.undo() }.keyboardShortcut("z").disabled(!model.canUndo)
@@ -4927,11 +4927,11 @@ struct FujiCullApp: App {
             }
         }
         .commands {
-            // Replaces the stock "Fuji Cull Help" item, which only says help isn't available: it opens the guide.
+            // Replaces the stock "Fuji Keep Help" item, which only says help isn't available: it opens the guide.
             CommandGroup(replacing: .help) {
-                Button("Fuji Cull Help") { NSWorkspace.shared.open(AboutPanel.guide) }
+                Button("Fuji Keep Help") { NSWorkspace.shared.open(AboutPanel.guide) }
                 Divider()
-                Button("Welcome to Fuji Cull") { model.showWelcome = true }
+                Button("Welcome to Fuji Keep") { model.showWelcome = true }
                 Button("Keyboard Shortcuts") { model.showKeys.toggle() }.keyboardShortcut("/", modifiers: .command)
                 Divider()
                 if model.isDemo {
@@ -4972,7 +4972,7 @@ enum AboutPanel {
         let body = NSMutableAttributedString(
             string: "Go through a card’s RAW and JPEG photos, keep the good ones, and move the rest to the Trash.\n\n",
             attributes: [.font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize), .foregroundColor: NSColor.labelColor])
-        body.append(NSAttributedString(string: "Fuji Cull Guide", attributes: [
+        body.append(NSAttributedString(string: "Fuji Keep Guide", attributes: [
             .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize), .link: guide]))
         body.append(NSAttributedString(
             string: "\n\nOpen source under the MIT License. Not made by or affiliated with Fujifilm.",
@@ -4985,7 +4985,7 @@ enum AboutPanel {
     }
 }
 
-/// Fuji Cull ▸ Settings (⌘,): how the grid is laid out (the View menu's choices, found here too, as Apple's apps
+/// Fuji Keep ▸ Settings (⌘,): how the grid is laid out (the View menu's choices, found here too, as Apple's apps
 /// keep them in both) and how bursts are grouped.
 struct SettingsView: View {
     @EnvironmentObject var model: CullModel
@@ -5049,7 +5049,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         UserDefaults.standard.register(defaults: ["NSTreatUnknownArgumentsAsOpen": "NO"])
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
-    /// `open -a "Fuji Cull" FOLDER`, as Fuji Import's Review Photos button does: opens FOLDER as Open Folder… would
+    /// `open -a "Fuji Keep" FOLDER`, as Fuji Import's Review Photos button does: opens FOLDER as Open Folder… would
     /// (ignored while files move to the Trash). At launch, after the folder the app would have opened by itself.
     func application(_ sender: NSApplication, open urls: [URL]) {
         guard let folder = urls.first(where: { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true })
@@ -5229,7 +5229,7 @@ enum SelfSnapshot {
                 if window.toolbar == nil { report += write(window, to: base + ".png") ? "wrote \(base).png\n" : "" }
                 // FUJI_CULL_SNAPSHOT_SETTINGS=1: the Settings window, drawn by itself.
                 if env["FUJI_CULL_SNAPSHOT_SETTINGS"] == "1" {
-                    // As if Fuji Cull ▸ Settings… were chosen (SwiftUI refuses the old showSettingsWindow: action).
+                    // As if Fuji Keep ▸ Settings… were chosen (SwiftUI refuses the old showSettingsWindow: action).
                     if let menu = NSApp.mainMenu?.items.first?.submenu,
                        let i = menu.items.firstIndex(where: { $0.title.hasPrefix("Settings") }) {
                         menu.performActionForItem(at: i)

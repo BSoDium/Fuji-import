@@ -1,6 +1,6 @@
 #!/bin/bash
-# Fuji Cull, built with the Command Line Tools (no Xcode). Nothing is installed: the app is left in cull/build.
-#   ./build.sh          build cull/build/Fuji Cull.app
+# Fuji Keep, built with the Command Line Tools (no Xcode). Nothing is installed: the app is left in cull/build.
+#   ./build.sh          build cull/build/Fuji Keep.app
 #   ./build.sh test     build and run the core tests (temporary folders only)
 #   ./build.sh fixtures DIR   fill DIR with generated JPEG+RAF pairs to try the app on (never your photos)
 set -euo pipefail
@@ -17,10 +17,10 @@ fixtures)
     exec swift make_fixtures.swift "${2:?folder}" ;;
 esac
 
-APP="$OUT/Fuji Cull.app"
-swiftc -O -target "$TARGET" -parse-as-library Core.swift App.swift Demo.swift widget/WidgetCounts.swift -o "$OUT/Fuji Cull"
+APP="$OUT/Fuji Keep.app"
+swiftc -O -target "$TARGET" -parse-as-library Core.swift App.swift Demo.swift widget/WidgetCounts.swift -o "$OUT/Fuji Keep"
 rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-mv "$OUT/Fuji Cull" "$APP/Contents/MacOS/"
+mv "$OUT/Fuji Keep" "$APP/Contents/MacOS/"
 rm -rf "$OUT/AppIcon.iconset"
 swift make_icon.swift "$OUT/AppIcon.iconset" && iconutil -c icns "$OUT/AppIcon.iconset" -o "$APP/Contents/Resources/AppIcon.icns" \
     || echo "(icon not made; the app works without it)"
@@ -29,9 +29,9 @@ cat > "$APP/Contents/Info.plist" <<'INFO'
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>CFBundleIdentifier</key><string>local.fuji-cull</string>
-  <key>CFBundleName</key><string>Fuji Cull</string>
-  <key>CFBundleDisplayName</key><string>Fuji Cull</string>
-  <key>CFBundleExecutable</key><string>Fuji Cull</string>
+  <key>CFBundleName</key><string>Fuji Keep</string>
+  <key>CFBundleDisplayName</key><string>Fuji Keep</string>
+  <key>CFBundleExecutable</key><string>Fuji Keep</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>0.1</string>

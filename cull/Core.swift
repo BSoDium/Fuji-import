@@ -1,4 +1,4 @@
-// Fuji Cull core: pairing, marks, the Trash plan, undo. Foundation only (no AppKit), so it is tested on its own.
+// Fuji Keep core: pairing, marks, the Trash plan, undo. Foundation only (no AppKit), so it is tested on its own.
 //
 // Safety rules this file enforces (see cull/README.md):
 //   - A photo is the camera JPEG (or HEIF) and the RAW with the same name. Any other file with that name (an
@@ -612,7 +612,7 @@ enum Bulk {
 
 // MARK: - Marks kept between launches
 
-/// Where Fuji Cull keeps its own files (FUJI_CULL_HOME overrides it, for tests and trying it out).
+/// Where Fuji Keep keeps its own files (FUJI_CULL_HOME overrides it, for tests and trying it out).
 enum AppSupport {
     static var dir: URL {
         if let h = ProcessInfo.processInfo.environment["FUJI_CULL_HOME"] { return URL(fileURLWithPath: h) }

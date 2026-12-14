@@ -1584,7 +1584,7 @@ class NoPhotos(Importer):
 
 
 class Buttons(CardsComeOut):
-    """Review Photos (Fuji Cull) and Eject Card on a card's notifications, and the settings behind them."""
+    """Review Photos (Fuji Keep) and Eject Card on a card's notifications, and the settings behind them."""
 
     def setUp(self):
         super().setUp()
@@ -1614,22 +1614,22 @@ class Buttons(CardsComeOut):
         self.uploads("uploaded")
         self.run_app("--check")
         self.assertEqual(self.note("is fully uploaded"), review)
-        self.assertNotIn("Opening Fuji Cull", self.log())
+        self.assertNotIn("Opening Fuji Keep", self.log())
 
-    def test_open_setting_opens_fuji_cull_once(self):
+    def test_open_setting_opens_fuji_keep_once(self):
         self.config(after_import="open")
         self.copied_card()
-        self.assertEqual(self.log().count(f"Opening Fuji Cull on {self.dest}"), 1)
+        self.assertEqual(self.log().count(f"Opening Fuji Keep on {self.dest}"), 1)
         self.assertEqual(self.note("Ejected, you can take it out"), [])
         self.reinsert()
         self.run_app()                                  # nothing new on it: not opened again
-        self.assertEqual(self.log().count("Opening Fuji Cull"), 1)
+        self.assertEqual(self.log().count("Opening Fuji Keep"), 1)
 
     def test_none_setting_offers_nothing(self):
         self.config(after_import="none")
         self.copied_card()
         self.assertEqual(self.note("now uploading to"), [])
-        self.assertNotIn("Opening Fuji Cull", self.log())
+        self.assertNotIn("Opening Fuji Keep", self.log())
 
     def test_nothing_new_on_the_card_no_review(self):
         self.copied_card()

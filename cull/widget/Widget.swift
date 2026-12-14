@@ -1,4 +1,4 @@
-// Fuji Cull's desktop widget: photos sorted and left to sort, as the app last wrote them (WidgetCounts.swift).
+// Fuji Keep's desktop widget: photos sorted and left to sort, as the app last wrote them (WidgetCounts.swift).
 import SwiftUI
 import WidgetKit
 

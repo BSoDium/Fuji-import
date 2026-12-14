@@ -18,7 +18,7 @@ struct CountsView: View {
                     .accessibilityHidden(true)
                 Text("\(counts.sorted) sorted").font(.caption).foregroundStyle(.secondary)
             } else {
-                Text(counts == nil ? "Open Fuji Cull to count your photos" : "No photos to sort")
+                Text(counts == nil ? "Open Fuji Keep to count your photos" : "No photos to sort")
                     .font(.headline)
             }
         }
