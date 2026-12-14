@@ -1076,6 +1076,93 @@ enum GridLayout {
     }
 }
 
+// MARK: - Where the grid is scrolled to
+
+/// What the grid says about where you are while it scrolls fast: the date at its top edge, as a day, a month or a
+/// year, whichever tells the places in this library apart without more words than they need.
+enum ScrubLabel {
+    enum Grain: Equatable { case day, month, year }
+
+    /// A library of a few months reads in days, one of a few years in months, a longer one in years.
+    static func grain(from first: Date, to last: Date) -> Grain {
+        let days = abs(last.timeIntervalSince(first)) / 86_400
+        if days <= 92 { return .day }
+        if days <= 3 * 366 { return .month }
+        return .year
+    }
+
+    static func text(_ date: Date, grain: Grain, now: Date = Date(), calendar: Calendar = .current, locale: Locale = .current) -> String {
+        var cal = calendar; cal.locale = locale
+        let thisYear = cal.isDate(date, equalTo: now, toGranularity: .year)
+        func format(_ style: Date.FormatStyle) -> String { date.formatted(style.locale(locale).timeZone(cal.timeZone).calendar(cal)) }
+        switch grain {
+        case .day:
+            return format(thisYear ? .dateTime.day().month(.abbreviated) : .dateTime.day().month(.abbreviated).year())
+        case .month: return format(.dateTime.month(.abbreviated).year())
+        case .year: return format(.dateTime.year())
+        }
+    }
+}
+
+/// The grid's rows with a weight (about how tall they are) and a date each, so that how far down the scroll bar is
+/// gives the date there. The lazy grid knows no row's place before it has built it, so the places are worked out
+/// here, in proportion: only the share of the way down matters, not the points.
+struct ScrubIndex {
+    private var starts: [Double] = []
+    private var dates: [Date?] = []
+    private(set) var total: Double = 0
+    private(set) var first: Date?
+    private(set) var last: Date?
+
+    init(_ rows: [(weight: Double, date: Date?)]) {
+        for r in rows where r.weight > 0 {
+            starts.append(total); dates.append(r.date); total += r.weight
+            if let d = r.date {
+                if first == nil || d < first! { first = d }
+                if last == nil || d > last! { last = d }
+            }
+        }
+    }
+
+    /// The date at `fraction` (0 at the top, 1 at the bottom) of the grid. A row without a date (a heading, a folded
+    /// part) takes the next row's, or the one before when it is the last.
+    func date(at fraction: Double) -> Date? {
+        guard !starts.isEmpty, total > 0 else { return nil }
+        let y = min(max(fraction, 0), 1) * total
+        var lo = 0, hi = starts.count - 1
+        while lo < hi { let mid = (lo + hi + 1) / 2; if starts[mid] <= y { lo = mid } else { hi = mid - 1 } }
+        if let d = dates[lo] { return d }
+        for i in lo..<dates.count { if let d = dates[i] { return d } }
+        for i in stride(from: lo, through: 0, by: -1) { if let d = dates[i] { return d } }
+        return nil
+    }
+
+    /// The label at `fraction`, or nil when there is nothing to tell apart (a library of one day, or no dates).
+    func label(at fraction: Double, now: Date = Date(), calendar: Calendar = .current, locale: Locale = .current) -> String? {
+        guard let f = first, let l = last, let d = date(at: fraction) else { return nil }
+        let grain = ScrubLabel.grain(from: f, to: l)
+        guard ScrubLabel.text(f, grain: grain, now: now, calendar: calendar, locale: locale)
+                != ScrubLabel.text(l, grain: grain, now: now, calendar: calendar, locale: locale) else { return nil }
+        return ScrubLabel.text(d, grain: grain, now: now, calendar: calendar, locale: locale)
+    }
+}
+
+/// Where the system's scroll bar thumb is, so the label can sit beside it. `offset` is the scrolled distance,
+/// `content` and `view` the heights of the grid and of what shows of it.
+enum ScrollThumb {
+    static func fraction(offset: Double, content: Double, view: Double) -> Double {
+        let range = content - view
+        return range > 0 ? min(max(offset / range, 0), 1) : 0
+    }
+    /// The thumb's centre from the top of the view, as the scroller sizes it (its length is the share of the grid
+    /// in view, never under a minimum).
+    static func center(offset: Double, content: Double, view: Double, minimum: Double = 28) -> Double {
+        guard content > view, view > 0 else { return view / 2 }
+        let length = max(minimum, view * view / content)
+        return fraction(offset: offset, content: content, view: view) * (view - length) + length / 2
+    }
+}
+
 // MARK: - Focus point
 
 /// Where the camera focused, normalised to 0...1 in the upright image; `size` is the AF area's, when recorded.

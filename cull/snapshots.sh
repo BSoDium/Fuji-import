@@ -44,6 +44,7 @@ for look in light dark; do
     defaults write local.fuji-cull gridChips baked
     shot marked-baked "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_BENCH_MARKS=0.5
     defaults delete local.fuji-cull gridChips
+    shot scroll-label "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_SCRUB=0.45
     shot details "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_INFO=1
     shot trash "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_TRASH=1
     shot denied "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_TRASH=denied

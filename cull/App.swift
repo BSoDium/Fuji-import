@@ -319,6 +319,8 @@ final class CullModel: ObservableObject {
     /// Bumped whenever anything the grid's layout depends on changes, so the layout is worked out once per change
     /// and not on every redraw (the grid redraws while scrolling, as tiles load and hints arrive).
     private var layoutRevision = 0
+    /// Changes whenever the grid's layout can: for what is worked out from it and kept (the scroll label's rows).
+    var layoutStamp: Int { layoutRevision }
     private var entriesCache: (rev: Int, value: [Stacks.Entry])?
     private var sectionsCache: (rev: Int, cols: Int, value: [GridLayout.Section])?
     @Published var selection: String? {
@@ -2339,6 +2341,112 @@ struct GridChips: ViewModifier {
     }
 }
 
+/// The label that rides beside the scroll bar thumb while the grid scrolls: where in the library you are. Its own
+/// observable object, read by the label alone, so the grid doesn't redraw as the offset changes.
+@MainActor @Observable
+final class ScrubState {
+    var label: String?
+    var thumbY: CGFloat = 0
+    var visible = false
+    @ObservationIgnored var index: (stamp: Int, cols: Int, value: ScrubIndex)?
+    @ObservationIgnored private var hide: Task<Void, Never>?
+    /// FUJI_CULL_SNAPSHOT_SCRUB=1 keeps it showing, for the self-drawn screenshot.
+    @ObservationIgnored let pinned = ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT_SCRUB"] != nil
+
+    /// Shown while the person scrolls (wheel, trackpad, scroll bar), not while the grid scrolls itself to follow the
+    /// selection from the arrow keys: that would flash the label at every step. It goes a moment after the scrolling does.
+    @available(macOS 15, *)
+    func phase(_ p: ScrollPhase) {
+        switch p {
+        case .interacting, .decelerating:
+            hide?.cancel(); hide = nil
+            if !visible { withAnimation(.easeOut(duration: 0.15)) { visible = true } }
+        case .idle:
+            guard visible, hide == nil, !pinned else { return }
+            hide = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 900_000_000)
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeOut(duration: 0.3)) { self.visible = false }
+                self.hide = nil
+            }
+        default: break      // tracking (a touch that hasn't moved) and animating (the grid following the selection)
+        }
+    }
+
+    func update(offset: CGFloat, content: CGFloat, view: CGFloat, stamp: Int, cols: Int, index make: () -> ScrubIndex) {
+        guard view > 0, content > 0 else { return }
+        if index?.stamp != stamp || index?.cols != cols { index = (stamp, cols, make()) }
+        // The row at the top edge: how far down the whole grid the top of the view is, not the thumb's share.
+        let top = min(max(Double(offset) / Double(content), 0), 1)
+        let text = index?.value.label(at: top)
+        if text != label { label = text }
+        let y = CGFloat(ScrollThumb.center(offset: Double(offset), content: Double(content), view: Double(view)))
+        let clamped = min(max(y, 18), max(18, view - 18))
+        if abs(clamped - thumbY) > 0.25 { thumbY = clamped }
+    }
+}
+
+/// Makes the grid report its scroll position to `state`, and draws the label over it. Before macOS 15 there is no
+/// scroll position to read, and the grid stays as it was.
+struct GridScrubLabel: ViewModifier {
+    let state: ScrubState
+    let stamp: Int
+    let cols: Int
+    let index: () -> ScrubIndex
+
+    func body(content: Content) -> some View {
+        if #available(macOS 15, *) {
+            content
+                .onScrollGeometryChange(for: ScrubSample.self) { g in
+                    ScrubSample(offset: g.contentOffset.y + g.contentInsets.top, content: g.contentSize.height, view: g.containerSize.height)
+                } action: { _, s in
+                    state.update(offset: s.offset, content: s.content, view: s.view, stamp: stamp, cols: cols, index: index)
+                }
+                .onScrollPhaseChange { _, phase in state.phase(phase) }
+                .overlay(alignment: .topTrailing) { ScrubBadge(state: state) }
+        } else {
+            content
+        }
+    }
+}
+
+struct ScrubSample: Equatable { var offset: CGFloat, content: CGFloat, view: CGFloat }
+
+/// The label itself: a small glass capsule on the thumb's level, left of the scroll bar. It takes no clicks, adds
+/// no height or width to the grid (an overlay), and goes with Reduce Motion as a fade only, as it never moves in
+/// any other way than the scroll bar does.
+struct ScrubBadge: View {
+    let state: ScrubState
+
+    var body: some View {
+        if let text = state.label {
+            Text(text)
+                .font(.callout.weight(.medium)).monospacedDigit()
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 12).padding(.vertical, 5)
+                .scrubSurface()
+                .padding(.trailing, 22)
+                .alignmentGuide(.top) { d in d[VerticalAlignment.center] - state.thumbY }
+                .opacity(state.visible || state.pinned ? 1 : 0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)      // the grid's own headings say where you are to VoiceOver
+        }
+    }
+}
+
+extension View {
+    /// Liquid Glass for a control floating over the grid; the thin material before macOS 26, and in a self-drawn
+    /// snapshot, which can't render glass.
+    @ViewBuilder func scrubSurface() -> some View {
+        if #available(macOS 26, *), !SelfSnapshot.drawsItself {
+            self.glassEffect(.regular, in: Capsule())
+        } else {
+            self.background(.regularMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+        }
+    }
+}
+
 struct GridPane: View {
     @EnvironmentObject var model: CullModel
     /// Every tile takes part, by photo id: a tile that moves to another row slides there, and a stack's frames
@@ -2356,6 +2464,8 @@ struct GridPane: View {
     /// True while the drag is under way; SwiftUI resets it when the drag ends or is cancelled (the window loses
     /// focus mid-drag), which onEnded alone doesn't see.
     @GestureState private var dragging = false
+    /// Where the grid is scrolled to, for the label beside the scroll bar.
+    @State private var scrub = ScrubState()
 
     var body: some View {
         GeometryReader { geo in
@@ -2412,6 +2522,9 @@ struct GridPane: View {
                     .onChange(of: dragging) { _, now in if !now { endMarquee() } }
                 }
                 .modifier(GridChips())
+                .modifier(GridScrubLabel(state: scrub, stamp: model.layoutStamp, cols: cols) {
+                    scrubIndex(sections, leads: leads, tileWidth: tileWidth)
+                })
                 // A new scroll view when sideways scrolling comes or goes: changing the axes of the same one kept its
                 // sideways offset, so after Fit Photos to Window the grid sat shifted right, half under the panel.
                 .id(sideways)
@@ -2447,6 +2560,29 @@ struct GridPane: View {
                 .onChange(of: cols) { _, c in model.columns = c }
             }
         }
+    }
+
+    /// The grid's rows with about how tall each is and the date it shows, for the label that names where the scroll
+    /// bar is. Heights only need to be right in proportion (the grid's real height is what the offset is measured in).
+    private func scrubIndex(_ sections: [GridLayout.Section], leads: Set<String>, tileWidth: CGFloat) -> ScrubIndex {
+        let row = Double(tileWidth * 2 / 3 + gap)
+        func date(_ e: Stacks.Entry?) -> Date? {
+            guard let id = e?.photos.first ?? e?.id, let d = model.photo(id)?.date, d != .distantPast else { return nil }
+            return d
+        }
+        var rows: [(weight: Double, date: Date?)] = []
+        for s in sections {
+            if leads.contains(s.id) { rows.append((44, nil)) }
+            if s.day != nil { rows.append((36, s.day)) }
+            if s.items.isEmpty { rows.append((36, nil)) }       // a folded part
+            for item in s.items {
+                switch item {
+                case .row(let e): rows.append((row, date(e.first)))
+                case .stack(_, let r): rows.append((row * Double(r.count) + 36, date(r.first?.first)))
+                }
+            }
+        }
+        return ScrubIndex(rows)
     }
 
     /// The first section of each part of a split grid, where the part's heading goes.
@@ -5300,6 +5436,19 @@ enum SelfSnapshot {
                         done()
                     }
                 }
+                return
+            }
+            // FUJI_CULL_SNAPSHOT_SCRUB=0.4 (demo only): the grid scrolled that share of the way down, with the scroll label showing.
+            if let f = Double(env["FUJI_CULL_SNAPSHOT_SCRUB"] ?? "") {
+                func scrollViews(_ v: NSView) -> [NSScrollView] { ((v as? NSScrollView).map { [$0] } ?? []) + v.subviews.flatMap(scrollViews) }
+                if let content = window.contentView,
+                   let sv = scrollViews(content).max(by: { ($0.documentView?.frame.height ?? 0) < ($1.documentView?.frame.height ?? 0) }),
+                   let doc = sv.documentView {
+                    let range = max(0, doc.frame.height - sv.contentView.bounds.height)
+                    sv.contentView.scroll(to: NSPoint(x: 0, y: range * f))
+                    sv.reflectScrolledClipView(sv.contentView)
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { shoot(0) }
                 return
             }
             shoot(0)
