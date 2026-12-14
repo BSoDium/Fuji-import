@@ -1108,8 +1108,8 @@ enum ScrubLabel {
 }
 
 /// The grid's rows with a weight (about how tall they are) and a date each, so that how far down the scroll bar is
-/// gives the date there. The lazy grid knows no row's place before it has built it, so the places are worked out
-/// here, in proportion: only the share of the way down matters, not the points.
+/// gives the date there. The lazy grid knows no row's place before it has built it (and its reported height is an
+/// estimate), so the places are worked out here from the rows' own heights in points.
 struct ScrubIndex {
     private var starts: [Double] = []
     private var dates: [Date?] = []

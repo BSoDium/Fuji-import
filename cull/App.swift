@@ -2348,7 +2348,7 @@ final class ScrubState {
     var label: String?
     var thumbY: CGFloat = 0
     var visible = false
-    @ObservationIgnored var index: (stamp: Int, cols: Int, value: ScrubIndex)?
+    @ObservationIgnored var index: (stamp: Int, key: Int, value: ScrubIndex)?
     @ObservationIgnored private var hide: Task<Void, Never>?
     /// FUJI_CULL_SNAPSHOT_SCRUB=1 keeps it showing, for the self-drawn screenshot.
     @ObservationIgnored var lastOffset: CGFloat = 0
@@ -2377,12 +2377,14 @@ final class ScrubState {
         }
     }
 
-    func update(offset: CGFloat, content: CGFloat, view: CGFloat, stamp: Int, cols: Int, index make: () -> ScrubIndex) {
+    func update(offset: CGFloat, content: CGFloat, view: CGFloat, stamp: Int, key: Int, index make: () -> ScrubIndex) {
         guard view > 0, content > 0 else { return }
         ScrubState.current = self; lastOffset = offset; lastContent = content
-        if index?.stamp != stamp || index?.cols != cols { index = (stamp, cols, make()) }
-        // The row at the top edge: how far down the whole grid the top of the view is, not the thumb's share.
-        let top = min(max(Double(offset) / Double(content), 0), 1)
+        if index?.stamp != stamp || index?.key != key { index = (stamp, key, make()) }
+        // The row at the top edge. In points against the rows' own heights: the lazy grid's reported height is an
+        // estimate that moves as rows are built (the scroll bar goes by it, so it is no measure of the dates).
+        let total = index?.value.total ?? 0
+        let top = total > 0 ? min(max(Double(offset) / total, 0), 1) : 0
         let text = index?.value.label(at: top)
         if text != label { label = text }
         let y = CGFloat(ScrollThumb.center(offset: Double(offset), content: Double(content), view: Double(view)))
@@ -2396,7 +2398,7 @@ final class ScrubState {
 struct GridScrubLabel: ViewModifier {
     let state: ScrubState
     let stamp: Int
-    let cols: Int
+    let key: Int
     let index: () -> ScrubIndex
 
     func body(content: Content) -> some View {
@@ -2405,7 +2407,7 @@ struct GridScrubLabel: ViewModifier {
                 .onScrollGeometryChange(for: ScrubSample.self) { g in
                     ScrubSample(offset: g.contentOffset.y + g.contentInsets.top, content: g.contentSize.height, view: g.containerSize.height)
                 } action: { _, s in
-                    state.update(offset: s.offset, content: s.content, view: s.view, stamp: stamp, cols: cols, index: index)
+                    state.update(offset: s.offset, content: s.content, view: s.view, stamp: stamp, key: key, index: index)
                 }
                 .onScrollPhaseChange { _, phase in state.phase(phase) }
                 .overlay(alignment: .topTrailing) { ScrubBadge(state: state) }
@@ -2527,7 +2529,7 @@ struct GridPane: View {
                     .onChange(of: dragging) { _, now in if !now { endMarquee() } }
                 }
                 .modifier(GridChips())
-                .modifier(GridScrubLabel(state: scrub, stamp: model.layoutStamp, cols: cols) {
+                .modifier(GridScrubLabel(state: scrub, stamp: model.layoutStamp, key: Int(tileWidth) * 1000 + cols) {
                     scrubIndex(sections, leads: leads, tileWidth: tileWidth)
                 })
                 // A new scroll view when sideways scrolling comes or goes: changing the axes of the same one kept its
@@ -2574,17 +2576,18 @@ struct GridPane: View {
     }
 
     /// The grid's rows with about how tall each is and the date it shows, for the label that names where the scroll
-    /// bar is. Heights only need to be right in proportion (the grid's real height is what the offset is measured in).
+    /// bar is. Heights are in points, as the grid lays them out (a tile, its caption line and the gap); a few points
+    /// off per row only moves the label by a row or two over a day.
     private func scrubIndex(_ sections: [GridLayout.Section], leads: Set<String>, tileWidth: CGFloat) -> ScrubIndex {
-        let row = Double(tileWidth * 2 / 3 + gap)
+        let row = Double(tileWidth * 2 / 3 + 28 + gap)
         func date(_ e: Stacks.Entry?) -> Date? {
             guard let id = e?.photos.first ?? e?.id, let d = model.photo(id)?.date, d != .distantPast else { return nil }
             return d
         }
         var rows: [(weight: Double, date: Date?)] = []
         for s in sections {
-            if leads.contains(s.id) { rows.append((44, nil)) }
-            if s.day != nil { rows.append((36, s.day)) }
+            if leads.contains(s.id) { rows.append((56, nil)) }
+            if s.day != nil { rows.append((38, s.day)) }
             if s.items.isEmpty { rows.append((36, nil)) }       // a folded part
             for item in s.items {
                 switch item {
