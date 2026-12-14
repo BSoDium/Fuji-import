@@ -67,7 +67,7 @@ extension View {
     /// Clips to a rectangle whose corners follow the widget's corners at this distance.
     @ViewBuilder func concentricClip() -> some View {
         if #available(macOS 26.0, *) {
-            clipShape(ConcentricRectangle(corners: .concentric(minimum: Metrics.innerRadius), isUniform: true))
+            clipShape(ConcentricRectangle(corners: .concentric(minimum: .fixed(Metrics.innerRadius)), isUniform: true))
         } else {
             clipShape(RoundedRectangle(cornerRadius: Metrics.innerRadius, style: .continuous))
         }
@@ -76,7 +76,7 @@ extension View {
     /// A grouped background (like a list's inset group) whose corners follow the widget's corners.
     @ViewBuilder func concentricCard() -> some View {
         if #available(macOS 26.0, *) {
-            background(ConcentricRectangle(corners: .concentric(minimum: Metrics.innerRadius), isUniform: true)
+            background(ConcentricRectangle(corners: .concentric(minimum: .fixed(Metrics.innerRadius)), isUniform: true)
                 .fill(.fill.quaternary))
         } else {
             background(RoundedRectangle(cornerRadius: Metrics.innerRadius, style: .continuous).fill(.fill.quaternary))
