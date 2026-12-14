@@ -2351,6 +2351,10 @@ final class ScrubState {
     @ObservationIgnored var index: (stamp: Int, cols: Int, value: ScrubIndex)?
     @ObservationIgnored private var hide: Task<Void, Never>?
     /// FUJI_CULL_SNAPSHOT_SCRUB=1 keeps it showing, for the self-drawn screenshot.
+    @ObservationIgnored var lastOffset: CGFloat = 0
+    @ObservationIgnored var lastContent: CGFloat = 0
+    /// The grid's, for the self-snapshot's report.
+    static weak var current: ScrubState?
     @ObservationIgnored let pinned = ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT_SCRUB"] != nil
 
     /// Shown while the person scrolls (wheel, trackpad, scroll bar), not while the grid scrolls itself to follow the
@@ -2375,6 +2379,7 @@ final class ScrubState {
 
     func update(offset: CGFloat, content: CGFloat, view: CGFloat, stamp: Int, cols: Int, index make: () -> ScrubIndex) {
         guard view > 0, content > 0 else { return }
+        ScrubState.current = self; lastOffset = offset; lastContent = content
         if index?.stamp != stamp || index?.cols != cols { index = (stamp, cols, make()) }
         // The row at the top edge: how far down the whole grid the top of the view is, not the thumb's share.
         let top = min(max(Double(offset) / Double(content), 0), 1)
@@ -5445,10 +5450,24 @@ enum SelfSnapshot {
                    let sv = scrollViews(content).max(by: { ($0.documentView?.frame.height ?? 0) < ($1.documentView?.frame.height ?? 0) }),
                    let doc = sv.documentView {
                     let range = max(0, doc.frame.height - sv.contentView.bounds.height)
-                    sv.contentView.scroll(to: NSPoint(x: 0, y: range * f))
-                    sv.reflectScrolledClipView(sv.contentView)
+                    func jump() {
+                        let range = max(0, doc.frame.height - sv.contentView.bounds.height)
+                        sv.contentView.scroll(to: NSPoint(x: 0, y: range * f))
+                        sv.reflectScrolledClipView(sv.contentView)
+                    }
+                    _ = range
+                    // Twice: the lazy grid's height settles as its rows are built, so the first jump lands short.
+                    jump()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { jump() }
                 }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { shoot(0) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+                    // What the label saw, to tell a label that didn't update from one that did.
+                    if let s = ScrubState.current {
+                        try? "scroll label: \(s.label ?? "none") offset=\(Int(s.lastOffset)) content=\(Int(s.lastContent)) thumbY=\(Int(s.thumbY))\n"
+                            .write(toFile: base + "-scrub.txt", atomically: true, encoding: .utf8)
+                    }
+                    shoot(0)
+                }
                 return
             }
             shoot(0)
