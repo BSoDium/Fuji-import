@@ -2426,6 +2426,8 @@ struct ScrubBadge: View {
     let state: ScrubState
 
     var body: some View {
+        // Read here, in the body, where the change is tracked (a layout closure isn't).
+        let y = state.thumbY
         if let text = state.label {
             Text(text)
                 .font(.callout.weight(.medium)).monospacedDigit()
@@ -2433,7 +2435,7 @@ struct ScrubBadge: View {
                 .padding(.horizontal, 12).padding(.vertical, 5)
                 .scrubSurface()
                 .padding(.trailing, 22)
-                .alignmentGuide(.top) { d in d[VerticalAlignment.center] - state.thumbY }
+                .alignmentGuide(.top) { d in d[VerticalAlignment.center] - y }
                 .opacity(state.visible || state.pinned ? 1 : 0)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)      // the grid's own headings say where you are to VoiceOver
