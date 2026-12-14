@@ -1094,7 +1094,10 @@ enum ScrubLabel {
     static func text(_ date: Date, grain: Grain, now: Date = Date(), calendar: Calendar = .current, locale: Locale = .current) -> String {
         var cal = calendar; cal.locale = locale
         let thisYear = cal.isDate(date, equalTo: now, toGranularity: .year)
-        func format(_ style: Date.FormatStyle) -> String { date.formatted(style.locale(locale).timeZone(cal.timeZone).calendar(cal)) }
+        func format(_ style: Date.FormatStyle) -> String {
+            var s = style; s.locale = locale; s.timeZone = cal.timeZone; s.calendar = cal
+            return date.formatted(s)
+        }
         switch grain {
         case .day:
             return format(thisYear ? .dateTime.day().month(.abbreviated) : .dateTime.day().month(.abbreviated).year())
