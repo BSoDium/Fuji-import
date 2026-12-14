@@ -5,7 +5,7 @@
 <p align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/keep-grid-dark.jpg">
-  <img src="docs/images/keep-grid-light.jpg" alt="Fuji Keep window: a grid of photos, some marked Keep JPEG only, Keep RAW only or Delete both, with filters along the top and a Move 482 to Trash button" width="900">
+  <img src="docs/images/keep-grid-light.jpg" alt="Fuji Keep window: a grid of photos, some marked Pick, To Edit or Delete both, with filters along the top and a Move 479 to Trash button" width="900">
 </picture>
 </p>
 
