@@ -167,7 +167,7 @@ It never deletes a photo that hasn't finished uploading, so it can't undo a "saf
 
 <sub>Screenshots of the demo library, with free sample photos from Pexels ([credits](docs/images/CREDITS.md)). Your own photos never leave your Mac or Nextcloud.</sub>
 
-Fuji Keep is still a preview: it needs macOS 14 or later and a Mac with Apple silicon (M1 or later). To try it, download **Fuji-Keep-….zip** from the [latest release](https://github.com/BSoDium/Fuji-import/releases/latest), drag **Fuji Keep** into Applications, and open it as described in [Opening a downloaded app](#opening-a-downloaded-app-or-installer) (System Settings, or the Fuji Keep line for Terminal). If a release has no Fuji Keep download, it isn't ready yet.
+Fuji Keep is still a preview: it needs macOS 14 or later and a Mac with Apple silicon (M1 or later). To try it, download **Fuji-Keep-….zip** from the [latest release](https://github.com/BSoDium/Fuji-import/releases/latest) (releases before 1.2 call it **Fuji-Cull-….zip**, and the app inside is named Fuji Cull), drag **Fuji Keep** into Applications, and open it as described in [Opening a downloaded app](#opening-a-downloaded-app-or-installer) (System Settings, or the Fuji Keep line for Terminal). If a release has no Fuji Keep download, it isn't ready yet.
 
 **Desktop widget.** Fuji Keep comes with a widget showing how many photos are left to sort. Open the app once, then right-click the desktop, choose **Edit Widgets** and search "Fuji". The numbers update while Fuji Keep is open.
 
