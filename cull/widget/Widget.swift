@@ -67,6 +67,7 @@ struct SortingWidget: Widget {
         StaticConfiguration(kind: "sorting", provider: CountsProvider()) { entry in
             SortingFamilyView(entry: entry).containerBackground(.fill.tertiary, for: .widget)
         }
+        .contentMarginsDisabled()   // the views place text and photos on margins of their own (CountsView.swift)
         .configurationDisplayName("Sorting")
         .description("Photos left to sort, to edit and to remove.")
         .supportedFamilies([.systemSmall, .systemMedium])
@@ -75,8 +76,11 @@ struct SortingWidget: Widget {
 
 private struct SortingFamilyView: View {
     @Environment(\.widgetFamily) private var family
+    @Environment(\.widgetContentMargins) private var margins
     let entry: CountsEntry
-    var body: some View { SortingView(counts: entry.counts, medium: family == .systemMedium, now: entry.date) }
+    var body: some View { SortingView(counts: entry.counts, medium: family == .systemMedium, now: entry.date)
+            .environment(\.cullMargin, margins.leading > 0 ? margins.leading : 16)
+    }
 }
 
 struct NextUpWidget: Widget {
@@ -84,6 +88,7 @@ struct NextUpWidget: Widget {
         StaticConfiguration(kind: "next-up", provider: CountsProvider()) { entry in
             NextUpFamilyView(entry: entry).containerBackground(.fill.tertiary, for: .widget)
         }
+        .contentMarginsDisabled()   // the views place text and photos on margins of their own (CountsView.swift)
         .configurationDisplayName("Next Up")
         .description("The next photos to look at. Click one to open it.")
         .supportedFamilies([.systemMedium, .systemLarge])
@@ -92,10 +97,12 @@ struct NextUpWidget: Widget {
 
 private struct NextUpFamilyView: View {
     @Environment(\.widgetFamily) private var family
+    @Environment(\.widgetContentMargins) private var margins
     let entry: CountsEntry
     var body: some View {
         NextUpView(counts: entry.counts, large: family == .systemLarge, thumbnails: CountsProvider.thumbnail,
                    now: entry.date)
+            .environment(\.cullMargin, margins.leading > 0 ? margins.leading : 16)
     }
 }
 
@@ -104,6 +111,7 @@ struct RecentWidget: Widget {
         StaticConfiguration(kind: "recent", provider: CountsProvider()) { entry in
             RecentFamilyView(entry: entry).containerBackground(.fill.tertiary, for: .widget)
         }
+        .contentMarginsDisabled()   // the views place text and photos on margins of their own (CountsView.swift)
         .configurationDisplayName("Recently Sorted")
         .description("The photos you sorted last, kept or set aside. Click one to open it.")
         .supportedFamilies([.systemMedium, .systemLarge])
@@ -112,10 +120,12 @@ struct RecentWidget: Widget {
 
 private struct RecentFamilyView: View {
     @Environment(\.widgetFamily) private var family
+    @Environment(\.widgetContentMargins) private var margins
     let entry: CountsEntry
     var body: some View {
         RecentView(counts: entry.counts, large: family == .systemLarge, thumbnails: CountsProvider.thumbnail,
                    now: entry.date)
+            .environment(\.cullMargin, margins.leading > 0 ? margins.leading : 16)
     }
 }
 

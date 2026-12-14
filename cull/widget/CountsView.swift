@@ -37,10 +37,59 @@ enum Links {
     }
 }
 
+// MARK: - Geometry
+//
+// One set of measures for every widget. Text sits on the system's content margin; photos and the grouped card sit on a
+// tighter one (Apple's guidance: about 11 pt for groups of shapes) so they read as one block. Their corners are
+// concentric with the widget's: ConcentricRectangle takes the widget's own radius, so nothing here hard-codes it.
+
+private struct MarginKey: EnvironmentKey { static let defaultValue: CGFloat = 16 }
+
+extension EnvironmentValues {
+    /// The widget's standard content margin (WidgetKit's `widgetContentMargins`; 16 in the preview pictures).
+    var cullMargin: CGFloat {
+        get { self[MarginKey.self] }
+        set { self[MarginKey.self] = newValue }
+    }
+}
+
+enum Metrics {
+    /// The margin around photos and the card, from the standard one: 16 → 12.
+    static func tight(_ margin: CGFloat) -> CGFloat { (margin * 0.75).rounded() }
+    /// Between two photos.
+    static let gap: CGFloat = 6
+    /// Corners away from the widget's own corners (where the concentric radius would be zero), and the radius before
+    /// macOS 26: what a 22 pt widget corner less a 12 pt margin gives.
+    static let innerRadius: CGFloat = 10
+}
+
+extension View {
+    /// Clips to a rectangle whose corners follow the widget's corners at this distance.
+    @ViewBuilder func concentricClip() -> some View {
+        if #available(macOS 26.0, *) {
+            clipShape(ConcentricRectangle(corners: .concentric(minimum: Metrics.innerRadius), isUniform: true))
+        } else {
+            clipShape(RoundedRectangle(cornerRadius: Metrics.innerRadius, style: .continuous))
+        }
+    }
+
+    /// A grouped background (like a list's inset group) whose corners follow the widget's corners.
+    @ViewBuilder func concentricCard() -> some View {
+        if #available(macOS 26.0, *) {
+            background(ConcentricRectangle(corners: .concentric(minimum: Metrics.innerRadius), isUniform: true)
+                .fill(.fill.quaternary))
+        } else {
+            background(RoundedRectangle(cornerRadius: Metrics.innerRadius, style: .continuous).fill(.fill.quaternary))
+        }
+    }
+}
+
+// MARK: - Pieces
+
 /// A ring that fills as photos are sorted. `widgetAccentable` lets a tinted desktop colour it.
 struct ProgressRing: View {
     let fraction: Double
-    var line: CGFloat = 9
+    var line: CGFloat = 5
     var body: some View {
         ZStack {
             Circle().stroke(.quaternary, lineWidth: line)
@@ -50,134 +99,245 @@ struct ProgressRing: View {
                 .widgetAccentable()
         }
         .padding(line / 2)
+        .accessibilityLabel(Text("\(Int((fraction * 100).rounded())) percent sorted"))
     }
 }
 
-/// "Open Fuji Cull to update · 3 days ago", or nothing while the numbers are recent.
-private struct StaleNote: View {
-    let counts: Counts
-    let now: Date
+/// What may need saying under the numbers: the app hasn't counted for a day, or Fuji Import copied new files since.
+private enum Note {
+    case stale(Date), imported(Int)
+
+    init?(_ c: Counts, now: Date) {
+        if c.isStale(at: now), let d = c.updatedDate { self = .stale(d) }
+        else if let n = c.imported, n > 0 { self = .imported(n) }
+        else { return nil }
+    }
+
+    /// "􀐫 3 days ago" or "􀩲 +8 new"
+    var text: Text {
+        switch self {
+        case .stale(let d):
+            return Text("\(Image(systemName: "clock")) ") + Text(d, format: .relative(presentation: .named))
+        case .imported(let n):
+            return Text("\(Image(systemName: "sdcard")) +\(n) new").foregroundStyle(Color.accentColor)
+        }
+    }
+}
+
+/// The title row of the photo widgets, as in Notes or Podcasts: the name in the app's colour, a short status after it.
+private struct Header: View {
+    let title: String
+    var symbol: String? = nil
+    var tint: Color = .accentColor
+    let detail: Text
+    var progress: Double? = nil
+    @Environment(\.cullMargin) private var margin
+
     var body: some View {
-        if counts.isStale(at: now), let date = counts.updatedDate {
-            VStack(spacing: 1) {
-                Text("Open Fuji Cull to update").font(.caption2.weight(.semibold))
-                Text(date, format: .relative(presentation: .named)).font(.caption2).foregroundStyle(.secondary)
+        HStack(spacing: 5) {
+            if let symbol { Image(systemName: symbol).foregroundStyle(tint).widgetAccentable() }
+            Text(title).foregroundStyle(tint).widgetAccentable().layoutPriority(1)
+            Spacer(minLength: 8)
+            if let progress { ProgressRing(fraction: progress, line: 2.5).frame(width: 14, height: 14) }
+            detail.font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
+        }
+        .font(.headline)
+        .lineLimit(1)
+        // Text on the standard margin, over photos on the tight one.
+        .padding(.horizontal, margin - Metrics.tight(margin))
+        .padding(.top, margin - Metrics.tight(margin) - 2)
+    }
+}
+
+/// One photo, filling its cell, corners concentric with the widget. With a mark, the mark's symbol on a soft shade.
+private struct Tile: View {
+    let item: Counts.Next
+    let image: NSImage?
+    var showsMark = false
+    var linked = true
+
+    var body: some View {
+        if linked { Link(destination: Links.photo(item.id)) { content } } else { content }
+    }
+
+    private var content: some View {
+        Color.clear
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay {
+                if let image { photo(image) } else { Rectangle().fill(.fill.tertiary) }
             }
-            .multilineTextAlignment(.center)
+            .overlay(alignment: .bottomLeading) { if showsMark, let mark = Mark(item.kind) { shade(mark) } }
+            .concentricClip()
+            .contentShape(Rectangle())
+    }
+
+    @ViewBuilder private func photo(_ image: NSImage) -> some View {
+        if #available(macOS 15.0, *) {
+            Image(nsImage: image).resizable().widgetAccentedRenderingMode(.fullColor).scaledToFill()
+        } else {
+            Image(nsImage: image).resizable().scaledToFill()
+        }
+    }
+
+    private func shade(_ mark: Mark) -> some View {
+        Image(systemName: mark.symbol)
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(.white)
+            .shadow(color: .black.opacity(0.35), radius: 1.5, y: 0.5)
+            .padding(.leading, 8).padding(.bottom, 7).padding(.top, 18).padding(.trailing, 18)
+            .background(alignment: .bottomLeading) {
+                // Only behind the symbol's corner, so the photo stays clean.
+                RadialGradient(colors: [.black.opacity(0.4), .clear], center: .bottomLeading, startRadius: 0, endRadius: 44)
+            }
+            .accessibilityLabel(Text(mark.name))
+    }
+}
+
+/// The app's marks, with the symbols its sidebar and chips use.
+private enum Mark {
+    case keep, edit, remove
+    init?(_ kind: String?) {
+        switch kind {
+        case "keep": self = .keep
+        case "edit": self = .edit
+        case "remove": self = .remove
+        default: return nil
+        }
+    }
+    var symbol: String { self == .keep ? "star.fill" : self == .edit ? "pencil" : "trash.fill" }
+    var name: String { self == .keep ? "Kept" : self == .edit ? "To edit" : "To remove" }
+}
+
+/// A row of photos that share the width; one photo takes all of it.
+private struct PhotoRow: View {
+    let items: [Counts.Next]
+    let thumbnails: (String) -> NSImage?
+    var marks = false
+    var linked = true
+    var body: some View {
+        HStack(spacing: Metrics.gap) {
+            ForEach(items, id: \.self) { Tile(item: $0, image: thumbnails($0.file), showsMark: marks, linked: linked) }
         }
     }
 }
 
-private struct ImportedNote: View {
-    let counts: Counts
+/// A centred message in the space photos would take.
+private struct Message: View {
+    let symbol: String
+    let title: String
+    var detail: String? = nil
     var body: some View {
-        if let n = counts.imported, n > 0 {
-            Text(n == 1 ? "+1 new file imported" : "+\(n) new files imported")
-                .font(.caption2).foregroundStyle(Color.accentColor)
+        VStack(spacing: 4) {
+            Image(systemName: symbol).font(.title2).foregroundStyle(.secondary).padding(.bottom, 2)
+            Text(title).font(.headline).multilineTextAlignment(.center)
+            if let detail { Text(detail).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center) }
         }
+        .padding(.horizontal, 8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
 private struct Empty: View {
     let counts: Counts?
     var body: some View {
-        VStack(spacing: 4) {
-            if counts == nil {
-                Image(systemName: "photo.on.rectangle.angled").font(.title).foregroundStyle(.secondary)
-                Text("Open Fuji Cull to count your photos").font(.headline).multilineTextAlignment(.center)
-            } else {
-                Image(systemName: "photo").font(.title).foregroundStyle(.secondary)
-                Text("No photos to sort").font(.headline)
-            }
+        if counts == nil {
+            Message(symbol: "photo.on.rectangle.angled", title: "Open Fuji Cull", detail: "to count your photos")
+        } else {
+            Message(symbol: "photo", title: "No Photos to Sort")
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
-private struct AllSorted: View {
-    let counts: Counts
-    var body: some View {
-        VStack(spacing: 6) {
-            Image(systemName: "checkmark.circle.fill").font(.system(size: 44)).foregroundStyle(.green)
-            Text("All sorted").font(.headline)
-            Text("\(counts.total) photos").font(.caption).foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-}
+// MARK: - Sorting
 
-/// Small: the ring. Medium: the ring beside what is waiting. Both open the app.
+/// Small: how many photos are left, over the ring. Medium adds a grouped card with New, To Edit and To Remove. Both
+/// open the app.
 struct SortingView: View {
     let counts: Counts?
     var medium = false
     var now: Date = .now
+    @Environment(\.cullMargin) private var margin
 
     var body: some View {
         Group {
-            if let counts, counts.total > 0 {
-                if counts.left == 0 && !counts.isStale(at: now) { AllSorted(counts: counts) }
-                else if medium { stats(counts) } else { ring(counts) }
+            if let c = counts, c.total > 0 {
+                if medium {
+                    HStack(spacing: Metrics.tight(margin)) {
+                        summary(c).padding([.leading, .vertical], margin - Metrics.tight(margin))
+                        card(c).frame(width: 186)
+                    }
+                    .padding(Metrics.tight(margin))
+                } else {
+                    summary(c).padding(margin)
+                }
             } else {
-                Empty(counts: counts)
+                Empty(counts: counts).padding(margin)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .widgetURL(Links.open)
     }
 
-    private func ring(_ c: Counts) -> some View {
-        VStack(spacing: 6) {
-            ZStack {
-                ProgressRing(fraction: c.fraction, line: 9)
-                VStack(spacing: 0) {
-                    Text(c.left, format: .number).font(.system(.title, design: .rounded, weight: .semibold))
-                        .minimumScaleFactor(0.6).lineLimit(1)
-                    Text("left").font(.caption2).foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 14)
+    private func done(_ c: Counts) -> Bool { c.left == 0 && !c.isStale(at: now) }
+
+    /// The big number and what it counts, read top to bottom like Weather's: the ring (or a tick once everything is
+    /// sorted), the number, its label, then one line of context.
+    private func summary(_ c: Counts) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if done(c) {
+                Image(systemName: "checkmark.circle.fill").font(.system(size: 30)).foregroundStyle(.green)
+                    .widgetAccentable().frame(width: 34, height: 34, alignment: .leading)
+            } else {
+                ProgressRing(fraction: c.fraction, line: 5).frame(width: 34, height: 34)
             }
-            if c.isStale(at: now) { StaleNote(counts: c, now: now) }
-            else if (c.imported ?? 0) > 0 { ImportedNote(counts: c) }
-            else { Text("\(c.sorted) of \(c.total) sorted").font(.caption2).foregroundStyle(.secondary) }
+            Spacer(minLength: 6)
+            Text(done(c) ? c.total : c.left, format: .number)
+                .font(.system(size: 38, weight: .semibold, design: .rounded))
+                .minimumScaleFactor(0.5).lineLimit(1)
+                .contentTransition(.numericText())
+            Text(done(c) ? "All Sorted" : "Left to Sort").font(.headline).lineLimit(1)
+            footer(c).font(.subheadline).foregroundStyle(.secondary).lineLimit(1).padding(.top, 1)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
-    private func stats(_ c: Counts) -> some View {
-        HStack(spacing: 14) {
-            ZStack {
-                ProgressRing(fraction: c.fraction, line: 9)
-                VStack(spacing: 0) {
-                    Text(c.left, format: .number).font(.system(.title, design: .rounded, weight: .semibold))
-                        .minimumScaleFactor(0.6).lineLimit(1)
-                    Text("left").font(.caption2).foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 14)
-            }
-            .aspectRatio(1, contentMode: .fit)
-            VStack(alignment: .leading, spacing: 7) {
-                row("circle.dotted", "New", c.left, .accentColor)
-                row("pencil", "To Edit", c.toEdit ?? 0, .orange)
-                row("trash", "To Remove", c.toRemove ?? 0, .red)
-                Spacer(minLength: 0)
-                if c.isStale(at: now) { StaleNote(counts: c, now: now) }
-                else if (c.imported ?? 0) > 0 { ImportedNote(counts: c) }
-                else { Text("\(c.sorted) of \(c.total) sorted").font(.caption2).foregroundStyle(.secondary) }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+    private func footer(_ c: Counts) -> Text {
+        if let note = Note(c, now: now) { return note.text }
+        if done(c) { return Text("photos") }
+        return Text("\(c.sorted) of \(c.total) sorted")
+    }
+
+    /// New, To Edit and To Remove as an inset group, as Settings lists them.
+    private func card(_ c: Counts) -> some View {
+        VStack(spacing: 0) {
+            row("circle.dashed", "New", c.left, .accentColor)
+            Divider().padding(.leading, 26)
+            row("pencil", "To Edit", c.toEdit ?? 0, .orange)
+            Divider().padding(.leading, 26)
+            row("trash", "To Remove", c.toRemove ?? 0, .red)
         }
+        .padding(.horizontal, 12)
+        .frame(maxHeight: .infinity)
+        .concentricCard()
     }
 
     private func row(_ symbol: String, _ title: String, _ n: Int, _ tint: Color) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: symbol).foregroundStyle(tint).frame(width: 16).widgetAccentable()
-            Text(title)
+        HStack(spacing: 8) {
+            Image(systemName: symbol).foregroundStyle(tint).frame(width: 18).widgetAccentable()
+            Text(title).lineLimit(1)
             Spacer(minLength: 4)
             Text(n, format: .number).fontWeight(.semibold).monospacedDigit()
+                .foregroundStyle(n == 0 ? HierarchicalShapeStyle.secondary : HierarchicalShapeStyle.primary)
         }
-        .font(.callout)
+        .font(.body)
+        .frame(maxHeight: .infinity)
     }
 }
 
-/// Next up: the next photos to look at, each opening in the app. Medium shows four, large six.
+// MARK: - Next Up
+
+/// The next photos to look at, each opening in the app. Medium: three across. Large: the very next one big, then
+/// three. Once everything is sorted it becomes Recently Sorted under "All Sorted".
 struct NextUpView: View {
     let counts: Counts?
     var large = false
@@ -185,96 +345,55 @@ struct NextUpView: View {
     /// Off only for the preview pictures: SwiftUI can't draw a Link outside a widget.
     var linked = true
     var now: Date = .now
+    @Environment(\.cullMargin) private var margin
 
     var body: some View {
         if let c = counts, c.total > 0, c.left > 0 {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 10) {
-                    ProgressRing(fraction: c.fraction, line: 5).frame(width: large ? 46 : 38, height: large ? 46 : 38)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("\(c.left) left to sort").font(large ? .headline : .subheadline.weight(.semibold))
-                        if c.isStale(at: now), let d = c.updatedDate {
-                            Text("Updated ").font(.caption).foregroundStyle(.secondary)
-                                + Text(d, format: .relative(presentation: .named)).font(.caption).foregroundStyle(.secondary)
-                        } else if (c.imported ?? 0) > 0 {
-                            ImportedNote(counts: c)
-                        } else {
-                            Text("\(c.sorted) of \(c.total) sorted").font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    Spacer(minLength: 0)
-                }
-                .widgetURL(Links.open)
-                gallery(c.next ?? [], count: large ? 6 : 4, columns: large ? 3 : 4)
-                if large, !(c.next ?? []).isEmpty {
-                    Spacer(minLength: 0)
-                    Text("Click a photo to open it in Fuji Cull").font(.caption).foregroundStyle(.secondary)
-                }
+            VStack(alignment: .leading, spacing: 8) {
+                Header(title: "Next Up", detail: detail(c), progress: c.fraction).widgetURL(Links.open)
+                gallery(c.next ?? [])
             }
+            .padding(Metrics.tight(margin))
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .widgetURL(Links.open)
         } else if let c = counts, c.total > 0 {
-            // Everything is sorted: the same photos as Recently Sorted, under "All sorted".
             if let recent = c.recent, !recent.isEmpty {
                 RecentView(counts: c, large: large, allSorted: true, thumbnails: thumbnails, linked: linked, now: now)
             } else {
                 SortingView(counts: c, now: now)
             }
         } else {
-            Empty(counts: counts).widgetURL(Links.open)
+            Empty(counts: counts).padding(margin).widgetURL(Links.open)
         }
     }
 
-    @ViewBuilder private func gallery(_ next: [Counts.Next], count: Int, columns: Int) -> some View {
+    private func detail(_ c: Counts) -> Text {
+        let left = Text("\(c.left) left")
+        guard let note = Note(c, now: now) else { return left }
+        return left + Text(" · ") + note.text
+    }
+
+    @ViewBuilder private func gallery(_ next: [Counts.Next]) -> some View {
         if next.isEmpty {
-            Text("Open Fuji Cull to see what's next").font(.caption).foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
-            let items = Array(next.prefix(count))
-            let rows = (items.count + columns - 1) / columns
-            Grid(horizontalSpacing: 8, verticalSpacing: 8) {
-                ForEach(0..<rows, id: \.self) { r in
-                    GridRow {
-                        ForEach(0..<columns, id: \.self) { c in
-                            let i = r * columns + c
-                            if i < items.count { tile(items[i]) } else { Color.clear }
-                        }
-                    }
+            Message(symbol: "photo.on.rectangle", title: "Nothing to Show Yet", detail: "Open Fuji Cull to see what's next")
+        } else if large {
+            VStack(spacing: Metrics.gap) {
+                PhotoRow(items: [next[0]], thumbnails: thumbnails, linked: linked)
+                if next.count > 1 {
+                    PhotoRow(items: Array(next.dropFirst().prefix(3)), thumbnails: thumbnails, linked: linked)
+                        .frame(height: 104)
                 }
             }
-        }
-    }
-
-    @ViewBuilder private func tile(_ item: Counts.Next) -> some View {
-        if linked { Link(destination: Links.photo(item.id)) { tileImage(item) } } else { tileImage(item) }
-    }
-
-    private func tileImage(_ item: Counts.Next) -> some View {
-        Group {
-            Color.clear
-                .aspectRatio(1, contentMode: .fit)
-                .overlay {
-                    if let image = thumbnails(item.file) {
-                        photo(image)
-                    } else {
-                        Rectangle().fill(.quaternary)
-                    }
-                }
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        }
-    }
-
-    @ViewBuilder private func photo(_ image: NSImage) -> some View {
-        if #available(macOS 15.0, *) {
-            Image(nsImage: image).resizable().widgetAccentedRenderingMode(.fullColor).scaledToFill()
         } else {
-            Image(nsImage: image).resizable().scaledToFill()
+            PhotoRow(items: Array(next.prefix(3)), thumbnails: thumbnails, linked: linked)
         }
     }
 }
 
+// MARK: - Recently Sorted
 
-/// Recently Sorted: the newest photos decided on, each marked as kept, set aside to edit or to remove. Large has one
-/// big photo and three more, medium four. With `allSorted` it is Next Up's picture of a finished job.
+/// The newest photos decided on, each with its mark: kept, to edit or to remove. Medium: three across. Large: a two by
+/// two contact sheet. With `allSorted` it is Next Up's picture of a finished job.
 struct RecentView: View {
     let counts: Counts?
     var large = false
@@ -282,92 +401,45 @@ struct RecentView: View {
     var thumbnails: (String) -> NSImage? = { _ in nil }
     var linked = true
     var now: Date = .now
+    @Environment(\.cullMargin) private var margin
 
     var body: some View {
-        if let c = counts, c.total > 0, let recent = c.recent, !recent.isEmpty {
-            VStack(alignment: .leading, spacing: 10) {
+        if let c = counts, c.total > 0 {
+            VStack(alignment: .leading, spacing: 8) {
                 header(c)
-                if large { largeGallery(Array(recent.prefix(4))) } else { row(Array(recent.prefix(4))) }
-                if large {
-                    Spacer(minLength: 0)
-                    Text("Click a photo to open it in Fuji Cull").font(.caption).foregroundStyle(.secondary)
-                }
+                gallery(c.recent ?? [])
             }
+            .padding(Metrics.tight(margin))
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .widgetURL(Links.open)
-        } else if let c = counts, c.total > 0 {
-            VStack(spacing: 4) {
-                Image(systemName: "checkmark.circle").font(.title).foregroundStyle(.secondary)
-                Text("Photos you sort appear here").font(.headline).multilineTextAlignment(.center)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity).widgetURL(Links.open)
         } else {
-            Empty(counts: counts).widgetURL(Links.open)
+            Empty(counts: counts).padding(margin).widgetURL(Links.open)
         }
     }
 
     private func header(_ c: Counts) -> some View {
-        HStack(spacing: 10) {
-            if allSorted {
-                Image(systemName: "checkmark.circle.fill").font(.system(size: 26)).foregroundStyle(.green)
-            }
-            VStack(alignment: .leading, spacing: 1) {
-                Text(allSorted ? "All sorted" : "Recently Sorted").font(.headline)
-                if c.isStale(at: now), let d = c.updatedDate {
-                    Text("Updated ").font(.caption).foregroundStyle(.secondary)
-                        + Text(d, format: .relative(presentation: .named)).font(.caption).foregroundStyle(.secondary)
-                } else {
-                    Text(summary(c)).font(.caption).foregroundStyle(.secondary)
+        let n = c.decided ?? c.sorted
+        var detail = Text("\(n) sorted")
+        if let edit = c.toEdit, edit > 0 { detail = detail + Text(" · \(edit) to edit") }
+        if let note = Note(c, now: now) { detail = Text("\(n) sorted · ") + note.text }
+        return allSorted
+            ? Header(title: "All Sorted", symbol: "checkmark.circle.fill", tint: .green, detail: detail)
+            : Header(title: "Recently Sorted", detail: detail)
+    }
+
+    @ViewBuilder private func gallery(_ recent: [Counts.Next]) -> some View {
+        if recent.isEmpty {
+            Message(symbol: "star", title: "Nothing Sorted Yet", detail: "Photos you sort appear here")
+        } else if large {
+            let items = Array(recent.prefix(4))
+            VStack(spacing: Metrics.gap) {
+                PhotoRow(items: Array(items.prefix(2)), thumbnails: thumbnails, marks: true, linked: linked)
+                if items.count > 2 {
+                    PhotoRow(items: Array(items.dropFirst(2)), thumbnails: thumbnails, marks: true, linked: linked)
                 }
             }
-            Spacer(minLength: 0)
-        }
-    }
-
-    private func summary(_ c: Counts) -> String {
-        let n = c.decided ?? c.sorted
-        let edit = c.toEdit ?? 0
-        return edit > 0 ? "\(n) photos · \(edit) to edit" : "\(n) photos"
-    }
-
-    private func row(_ items: [Counts.Next]) -> some View {
-        HStack(spacing: 8) { ForEach(items, id: \.self) { tile($0, hero: false) } }
-    }
-
-    private func largeGallery(_ items: [Counts.Next]) -> some View {
-        VStack(spacing: 8) {
-            if let first = items.first {
-                tile(first, hero: true)
-                HStack(spacing: 8) { ForEach(Array(items.dropFirst()), id: \.self) { tile($0, hero: false) } }
-            }
-        }
-    }
-
-    @ViewBuilder private func tile(_ item: Counts.Next, hero: Bool) -> some View {
-        if linked { Link(destination: Links.photo(item.id)) { tileImage(item, hero: hero) } } else { tileImage(item, hero: hero) }
-    }
-
-    private func tileImage(_ item: Counts.Next, hero: Bool) -> some View {
-        Color.clear
-            .aspectRatio(hero ? 2 : 1, contentMode: .fit)
-            .overlay {
-                if let image = thumbnails(item.file) { photo(image) } else { Rectangle().fill(.quaternary) }
-            }
-            .overlay(alignment: .bottomTrailing) { badge(item.kind) }
-            .clipShape(RoundedRectangle(cornerRadius: hero ? 12 : 8, style: .continuous))
-    }
-
-    @ViewBuilder private func badge(_ kind: String?) -> some View {
-        let symbol = kind == "edit" ? "pencil" : kind == "remove" ? "trash" : "checkmark"
-        Image(systemName: symbol).font(.system(size: 9, weight: .bold)).foregroundStyle(.white)
-            .frame(width: 18, height: 18).background(.black.opacity(0.45), in: Circle()).padding(5)
-    }
-
-    @ViewBuilder private func photo(_ image: NSImage) -> some View {
-        if #available(macOS 15.0, *) {
-            Image(nsImage: image).resizable().widgetAccentedRenderingMode(.fullColor).scaledToFill()
         } else {
-            Image(nsImage: image).resizable().scaledToFill()
+            PhotoRow(items: Array(recent.prefix(3)), thumbnails: thumbnails, marks: true, linked: linked)
         }
     }
 }

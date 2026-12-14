@@ -81,12 +81,12 @@ final class WidgetCounts {
             func thumbs(_ items: [(String, URL, String)], prefix: String) -> [Out.Next] {
                 var shown: [Out.Next] = []
                 for (i, item) in items.enumerated() {
-                    // A new name per photo (WidgetKit caches by path); the first recent one is the large widget's
+                    // A new name per photo (WidgetKit caches by path); the first of each list is a large widget's
                     // big picture, so it is bigger.
                     let name = "\(prefix)\(i)-\(abs(item.0.hashValue)).jpg"
                     let file = dir.appendingPathComponent("thumbs/\(name)")
                     if needThumbs || !fm.fileExists(atPath: file.path) {
-                        guard Self.thumbnail(item.1, to: file, size: prefix == "r" && i == 0 ? 700 : 300) else { continue }
+                        guard Self.thumbnail(item.1, to: file, size: i == 0 ? 700 : 400) else { continue }
                     }
                     keep.insert(name)
                     shown.append(Out.Next(id: item.0, file: name, kind: item.2.isEmpty ? nil : item.2))

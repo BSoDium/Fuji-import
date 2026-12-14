@@ -76,9 +76,13 @@ struct WidgetFrame<Content: View>: View {
     @Environment(\.colorScheme) private var scheme
     @ViewBuilder let content: Content
     var body: some View {
-        content.padding(16).frame(width: width, height: height)
+        // No padding: the views keep to the margins themselves, as in the real widget (contentMarginsDisabled). The
+        // container shape is what ConcentricRectangle follows; 22 pt is close to the desktop widgets' corner.
+        content.frame(width: width, height: height)
+            .containerShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
             .background(RoundedRectangle(cornerRadius: 22, style: .continuous)
                 .fill(Color(white: scheme == .dark ? 0.17 : 0.96)))
+            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
             .shadow(color: .black.opacity(0.15), radius: 6, y: 2)
     }
 }
@@ -90,7 +94,7 @@ struct Sheet: View {
     var tinted = false
 
     var body: some View {
-        let thumbs: (String) -> NSImage? = { fakePhoto(Int($0.dropFirst().prefix(while: \.isNumber)) ?? 0) }
+        let thumbs: (String) -> NSImage? = { fakePhoto(Int($0.dropFirst().prefix(while: \.isNumber)) ?? 0, size: 600) }
         Group {
             switch kind {
             case .compact:
@@ -179,7 +183,10 @@ struct Preview {
                 render(Sheet(kind: .large, dark: dark), to: out.appendingPathComponent("widgets-large-\(mode).png"))
                 render(Sheet(kind: .recentLarge, dark: dark), to: out.appendingPathComponent("widgets-recent-large-\(mode).png"))
             }
+            // Desktop widgets turn monochrome (vibrant) when a window is in front; greyscale is close enough to judge.
             render(Sheet(kind: .compact, dark: false, tinted: true), to: out.appendingPathComponent("widgets-tinted-approx.png"))
+            render(Sheet(kind: .compact, dark: true, tinted: true), to: out.appendingPathComponent("widgets-tinted-approx-dark.png"))
+            render(Sheet(kind: .large, dark: true, tinted: true), to: out.appendingPathComponent("widgets-large-tinted-approx-dark.png"))
         case "write" where args.count == 2:
             guard let s = Scenario(rawValue: args[1]) else { print("unknown state \(args[1])"); exit(2) }
             try writePreview(s)
