@@ -4922,6 +4922,20 @@ struct ContentView: View {
         .listStyle(.sidebar)
     }
 
+    /// The photo in full screen, with the details panel beside it when that is on. The panel is part of this view, not
+    /// the window's inspector: the inspector (and so the grid's width) is the same before, during and after full screen.
+    private var loupeLayout: some View {
+        HStack(spacing: 0) {
+            LoupePane()
+            if model.loupePanelEmbedded {
+                Divider()
+                InfoPanel().frame(width: 290)
+                    .background(Color(nsColor: .windowBackgroundColor))
+            }
+        }
+        .transaction { $0.animation = nil }
+    }
+
     private var detail: some View {
         VStack(spacing: 0) {
             if countStyle == .bar, model.folder != nil, !model.loupe { FilterBar() }
@@ -4949,23 +4963,22 @@ struct ContentView: View {
                         .buttonStyle(.link)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if model.loupe {
-                // The panel in full screen is part of this view, not the window's inspector: the inspector (and so the
-                // grid's width) is the same before, during and after full screen.
-                HStack(spacing: 0) {
-                    LoupePane()
-                    if model.loupePanelEmbedded {
-                        Divider()
-                        InfoPanel().frame(width: 290)
-                            .background(Color(nsColor: .windowBackgroundColor))
-                    }
+            } else if !model.visible.isEmpty {
+                // The grid stays in the tree, hidden, while a photo is open: taken out and put back it would start at the
+                // top and scroll to the selection a frame later, which showed as a flash of the wrong rows on the way back.
+                ZStack {
+                    GridPane()
+                        .opacity(model.loupe ? 0 : 1)
+                        .allowsHitTesting(!model.loupe)
+                        .accessibilityHidden(model.loupe)
+                    if model.loupe { loupeLayout }
                 }
-                .transaction { $0.animation = nil }
-            } else if model.visible.isEmpty {
+                .transaction(value: model.loupe) { $0.animation = nil }
+            } else if model.loupe {
+                loupeLayout
+            } else {
                 ContentUnavailableView(emptyTitle, systemImage: model.filter.symbol, description: Text(emptyHint))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                GridPane()
             }
             // The footer never grows past the window (with the details panel open the grid scrolls, the footer
             // doesn't): the first of these that fits is shown, giving up the key help, then the short key help, then
@@ -5448,7 +5461,8 @@ enum RoundTrip {
             let d = sv.documentView?.frame.size ?? .zero
             // The content's height is left out: a lazy grid's is an estimate that moves as rows are realised, whether or
             // not anything was resized. Width and columns fix the size of every tile.
-            return String(format: "scroll view %.0fx%.0f, content %.0f wide, %d columns", sv.frame.width, sv.frame.height, d.width, model.columns)
+            // And where it is scrolled to: a grid rebuilt on the way back starts at the top for a frame or two.
+            return String(format: "scroll view %.0fx%.0f, content %.0f wide, %d columns, scrolled to %.0f", sv.frame.width, sv.frame.height, d.width, model.columns, sv.contentView.bounds.origin.y)
         }
         final class Seen: @unchecked Sendable { var list: [String] = []; var pre: [String] = []; var stable = 0; var waited = 0.0; var last = "" }
         let seen = Seen()
@@ -5470,6 +5484,9 @@ enum RoundTrip {
             }
             RunLoop.main.add(timer, forMode: .common)
         }
+        // Start from a photo well down the grid, so a grid that comes back at the top is seen.
+        let ids = model.shownIDs
+        if ids.count > 40 { model.selection = ids[ids.count * 2 / 3] }
         settle {
             seen.list = [probe()]
             model.loupe = true
