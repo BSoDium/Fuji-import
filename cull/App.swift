@@ -2723,20 +2723,73 @@ struct NewHeader: View {
     @EnvironmentObject var model: CullModel
     let count: Int
 
+    /// Prototype switch (defaults key newHeader): "a", "b", "c"; anything else is the header as merged.
+    private var variant: String { UserDefaults.standard.string(forKey: "newHeader") ?? "" }
+    @State private var hover = false
+
     var body: some View {
+        Group {
+            switch variant {
+            case "a": a
+            case "b": b
+            case "c": c
+            default: current
+            }
+        }
+        .padding(.horizontal, 2).padding(.top, variant.isEmpty ? 2 : 8)
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityLabel("New: \(count) photos imported since you last sorted")
+    }
+
+    private var countText: String { "\(count.formatted()) photo\(count == 1 ? "" : "s")" }
+    private func markAll(_ color: Color, _ font: Font = .callout) -> some View {
+        Button("Mark All as Sorted") { model.markAllSorted() }
+            .buttonStyle(.plain).foregroundStyle(color).font(font)
+            .help("You're done with these: they join the sorted photos, and only the next card's photos show as new")
+    }
+
+    /// A: a day header in every way (title3 semibold, primary); only the trailing button is in the accent colour.
+    private var a: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text("New").font(.title3.weight(.semibold)).foregroundStyle(.primary)
+            Text(countText).font(.callout).foregroundStyle(.secondary).monospacedDigit()
+            Spacer(minLength: 12)
+            markAll(Color.accentColor)
+        }
+    }
+
+    /// B: a day header, with the title in the accent colour (the one thing that says "new"); the button is quiet.
+    private var b: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text("New").font(.title3.weight(.semibold)).foregroundStyle(Color.accentColor)
+            Text(countText).font(.callout).foregroundStyle(.secondary).monospacedDigit()
+            Spacer(minLength: 12)
+            markAll(Color.secondary)
+        }
+    }
+
+    /// C: as B, but the button shows only while the pointer is over the header (as Mail's "Mark All as Read" does).
+    private var c: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text("New").font(.title3.weight(.semibold)).foregroundStyle(Color.accentColor)
+            Text("\(countText) since you last sorted").font(.callout).foregroundStyle(.secondary).monospacedDigit()
+            Spacer(minLength: 12)
+            markAll(Color.accentColor).opacity(hover || ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT_HOVER"] == "1" ? 1 : 0)
+        }
+        .contentShape(Rectangle())
+        .onHover { hover = $0 }
+        .animation(.easeOut(duration: 0.12), value: hover)
+    }
+
+    private var current: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text("New").font(.title2.weight(.bold)).foregroundStyle(Color.accentColor)
             Text("\(count.formatted()) photo\(count == 1 ? "" : "s") imported since you last sorted")
                 .font(.callout).foregroundStyle(.secondary)
             Spacer(minLength: 12)
-            Button("Mark All as Sorted") { model.markAllSorted() }
-                .buttonStyle(.plain).foregroundStyle(Color.accentColor).font(.callout)
-                .help("You're done with these: they join the sorted photos, and only the next card's photos show as new")
+            markAll(Color.accentColor)
         }
-        .padding(.horizontal, 2).padding(.top, 2)
-        .accessibilityElement(children: .contain)
-        .accessibilityAddTraits(.isHeader)
-        .accessibilityLabel("New: \(count) photos imported since you last sorted")
     }
 }
 

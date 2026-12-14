@@ -44,6 +44,11 @@ for look in light dark; do
     defaults write local.fuji-cull gridChips baked
     shot marked-baked "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_BENCH_MARKS=0.5
     defaults delete local.fuji-cull gridChips
+    for v in a b c; do   # New header prototypes (PR for the toned-down header)
+        defaults write local.fuji-cull newHeader "$v"
+        shot newheader-$v "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8
+    done
+    defaults delete local.fuji-cull newHeader
     shot details "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_INFO=1
     shot trash "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_TRASH=1
     shot denied "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_TRASH=denied
