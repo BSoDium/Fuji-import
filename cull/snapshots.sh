@@ -25,6 +25,7 @@ shot() {   # name appearance [ENV=VALUE ...]
     for _ in $(seq 1 90); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
     kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
     cat "$OUT/$name-$look.txt" 2>/dev/null | grep -E "wrote|could not|no " || echo "($name-$look: no report)"
+    cat "$OUT/$name-$look-scrub.txt" 2>/dev/null
 }
 
 # Make the demo library once (it takes a while on a CI runner), then start every run from a copy of it.

@@ -2561,6 +2561,12 @@ struct GridPane: View {
                         if let a = anchor(in: model.sections(cols: cols)) { proxy.scrollTo(a, anchor: .center) }
                     }
                 }
+                .onReceive(NotificationCenter.default.publisher(for: SelfSnapshot.scrub)) { n in
+                    // Snapshots only: scroll to the row that share of the way down the rows.
+                    guard let f = n.object as? Double else { return }
+                    let ids = sections.flatMap { $0.items.map(\.id) }
+                    if !ids.isEmpty { proxy.scrollTo(ids[min(ids.count - 1, Int(Double(ids.count) * f))], anchor: .top) }
+                }
                 .onAppear { model.columns = cols; if let a = anchor(in: sections) { proxy.scrollTo(a, anchor: .center) } }
                 .onChange(of: cols) { _, c in model.columns = c }
             }
@@ -5445,21 +5451,9 @@ enum SelfSnapshot {
             }
             // FUJI_CULL_SNAPSHOT_SCRUB=0.4 (demo only): the grid scrolled that share of the way down, with the scroll label showing.
             if let f = Double(env["FUJI_CULL_SNAPSHOT_SCRUB"] ?? "") {
-                func scrollViews(_ v: NSView) -> [NSScrollView] { ((v as? NSScrollView).map { [$0] } ?? []) + v.subviews.flatMap(scrollViews) }
-                if let content = window.contentView,
-                   let sv = scrollViews(content).max(by: { ($0.documentView?.frame.height ?? 0) < ($1.documentView?.frame.height ?? 0) }),
-                   let doc = sv.documentView {
-                    let range = max(0, doc.frame.height - sv.contentView.bounds.height)
-                    func jump() {
-                        let range = max(0, doc.frame.height - sv.contentView.bounds.height)
-                        sv.contentView.scroll(to: NSPoint(x: 0, y: range * f))
-                        sv.reflectScrolledClipView(sv.contentView)
-                    }
-                    _ = range
-                    // Twice: the lazy grid's height settles as its rows are built, so the first jump lands short.
-                    jump()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { jump() }
-                }
+                // By the grid's own scroll view (a jump made behind SwiftUI's back isn't seen by what reads its position).
+                NotificationCenter.default.post(name: scrub, object: f)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { NotificationCenter.default.post(name: scrub, object: f) }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
                     // What the label saw, to tell a label that didn't update from one that did.
                     if let s = ScrubState.current {
@@ -5474,6 +5468,7 @@ enum SelfSnapshot {
         }
     }
 
+    static let scrub = Notification.Name("FujiCullSnapshotScrub")
     static let trashDialog = Notification.Name("FujiCullSnapshotTrashDialog")
     static let details = Notification.Name("FujiCullSnapshotDetails")
     static let stacks = Notification.Name("FujiCullSnapshotStacks")
