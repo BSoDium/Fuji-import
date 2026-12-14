@@ -2436,8 +2436,7 @@ struct ScrubBadge: View {
                 .padding(.horizontal, 12)
                 .frame(height: ScrubBadge.height)
                 .scrubSurface()
-                .padding(.trailing, 22)
-                .offset(y: y - ScrubBadge.height / 2)       // centred on the thumb
+                .offset(x: -22, y: y - ScrubBadge.height / 2)       // centred on the thumb, clear of the scroll bar
                 .opacity(state.visible || state.pinned ? 1 : 0)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)      // the grid's own headings say where you are to VoiceOver
