@@ -44,6 +44,7 @@ for look in light dark; do
     defaults write local.fuji-cull gridChips baked
     shot marked-baked "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_BENCH_MARKS=0.5
     defaults delete local.fuji-cull gridChips
+    shot loupe-loading "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_LOUPE=loading
     shot details "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_INFO=1
     if [ "$look" = light ]; then
         shot roundtrip "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_ROUNDTRIP=1
