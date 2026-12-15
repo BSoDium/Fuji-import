@@ -24,7 +24,7 @@ shot() {   # name appearance [ENV=VALUE ...]
     local pid=$!
     for _ in $(seq 1 90); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
     kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
-    cat "$OUT/$name-$look.txt" 2>/dev/null | grep -E "wrote|could not|no " || echo "($name-$look: no report)"
+    cat "$OUT/$name-$look.txt" 2>/dev/null | grep -E "wrote|could not|no |roundtrip|settling" || echo "($name-$look: no report)"
     cat "$OUT/$name-$look-scrub.txt" 2>/dev/null
 }
 
@@ -46,7 +46,14 @@ for look in light dark; do
     shot marked-baked "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_BENCH_MARKS=0.5
     defaults delete local.fuji-cull gridChips
     shot scroll-label "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_SCRUB=0.45
+    shot loupe-loading "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_LOUPE=loading
     shot details "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_INFO=1
+    if [ "$look" = light ]; then
+        shot roundtrip "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_ROUNDTRIP=1
+        shot roundtrip-panel "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_INFO=1 FUJI_CULL_ROUNDTRIP=1
+    fi
+    shot loupe "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_LOUPE=burst
+    shot details-burst "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_INFO=1 FUJI_CULL_SNAPSHOT_STACK=closed
     shot trash "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_TRASH=1
     shot denied "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_TRASH=denied
     shot moving "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_TRASH=moving

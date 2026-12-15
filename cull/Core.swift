@@ -47,18 +47,24 @@ enum Mark: String, Codable, CaseIterable {
 
     var label: String {
         switch self {
-        case .pick: return "Pick"
+        case .pick: return "Keep Both"
         case .reject: return "Delete both"
         case .jpegOnly: return "Keep JPEG only"
         case .rawOnly: return "Keep RAW only"
         }
     }
     var removes: Bool { self != .pick }
+    /// Any kind of keeping: both files, only the JPEG, or only the RAW. Delete both is the one mark that keeps nothing.
+    var keeps: Bool { self != .reject }
 
-    /// The label for this photo: "Delete both" only where there are two files to delete.
+    /// The label for this photo: "Delete both" and "Keep Both" only where there are two files.
     func label(for p: Photo) -> String {
-        guard self == .reject, !p.hasPair else { return label }
-        return p.jpeg == nil ? "Delete RAW" : "Delete JPEG"
+        guard !p.hasPair else { return label }
+        switch self {
+        case .reject: return p.jpeg == nil ? "Delete RAW" : "Delete JPEG"
+        case .pick: return "Keep"       // "Keep Both" only where there are two files
+        default: return label
+        }
     }
 }
 
@@ -341,6 +347,21 @@ final class Session {
         }
     }
 
+    /// Gives Keep Both to each of `ids` that has no mark, as a step of no undo: for photos on To Edit that were never
+    /// marked (To Edit is a flag on a kept photo). Keeping removes nothing, so no Trash mark is ever set here. Returns
+    /// the photos that got the mark.
+    @discardableResult
+    func adoptKeeps(_ ids: [String]) -> [String] {
+        var done: [String] = []
+        for id in ids where marks[id] == nil {
+            guard let p = photo(id) else { continue }
+            marks[id] = .pick
+            signatures[id] = p.signature
+            done.append(id)
+        }
+        return done
+    }
+
     /// Sets or clears a mark. Returns false (and changes nothing) if the mark doesn't apply to this photo.
     @discardableResult
     func setMark(_ mark: Mark?, for id: String) -> Bool {
@@ -514,10 +535,11 @@ final class Session {
 
 /// To Edit follows some marks by itself: a photo to delete can't be edited, a RAW kept alone is there to be developed.
 enum EditFollow {
-    /// Whether the photo is on To Edit after `target` replaces `previous`, and whether the mark put it there (`auto`):
-    /// Delete both takes it off; Keep RAW only adds it; the RAW mark going takes off only what it added itself.
+    /// Whether the photo is on To Edit after `target` replaces `previous`, and whether the mark put it there (`auto`).
+    /// To Edit is a flag on a kept photo, so a mark that keeps nothing (Delete both) or no mark at all takes it off;
+    /// Keep RAW only adds it; the RAW mark going takes off only what it added itself.
     static func after(target: Mark?, previous: Mark?, editing: Bool, auto: Bool) -> (edit: Bool, auto: Bool) {
-        if target == .reject, editing { return (false, false) }
+        if target == nil || target == .reject { return (false, false) }
         if target == .rawOnly, !editing { return (true, true) }
         if target != .rawOnly, previous == .rawOnly, auto, editing { return (false, false) }
         return (editing, auto)
@@ -525,6 +547,19 @@ enum EditFollow {
 }
 
 /// A selection of several grid entries, and what a mark or E does to all of it. Pure: the app's model applies it.
+/// What a key of the mark group means, apart from its modifiers: "." (Photos' Favorite) is Keep whatever Shift says,
+/// since on some layouts (AZERTY) a full stop needs Shift; only K and P (its old name) with Shift keep one frame of a burst.
+enum KeepKey {
+    enum Action: Equatable { case keep, keepOnlyThisFrame }
+    static func action(characters: String, shift: Bool) -> Action? {
+        switch characters.lowercased() {
+        case "k", "p": return shift ? .keepOnlyThisFrame : .keep
+        case ".": return .keep
+        default: return nil
+        }
+    }
+}
+
 enum Bulk {
     /// The photos a selection stands for, in grid order: each selected entry's photos, a closed stack's being all its
     /// shown frames (as selecting a stack in Photos or Finder takes everything in it). `selected` holds entry ids;
@@ -569,6 +604,34 @@ enum Bulk {
         var clears = false
 
         struct Change: Equatable { let id: String; let mark: Mark? }
+    }
+
+    /// ⇧P on a frame of a burst: keep this frame, delete both files of every other frame. A frame the person decided
+    /// on by hand is left as it is: a pick, Keep JPEG only, Keep RAW only, or a photo on To Edit (the Trash sheet warns
+    /// about a RAW going from To Edit, and that has to keep meaning something). Frames already Delete both stay so.
+    struct KeepOne: Equatable {
+        /// What changes: the kept frame becomes a pick, each other frame Delete both.
+        var changes: [Plan.Change] = []
+        /// The other frames that end up marked Delete both (already or now).
+        var removing: [String] = []
+        /// The other frames left alone because of an earlier choice.
+        var left: [String] = []
+    }
+
+    static func keepOne(_ keep: String, in frames: [String], marks: [String: Mark], toEdit: Set<String> = []) -> KeepOne {
+        var r = KeepOne()
+        if marks[keep] != .pick { r.changes.append(Plan.Change(id: keep, mark: .pick)) }
+        for id in frames where id != keep {
+            switch marks[id] {
+            case .pick?, .jpegOnly?, .rawOnly?: r.left.append(id)
+            case .reject?: r.removing.append(id)
+            case nil:
+                if toEdit.contains(id) { r.left.append(id); continue }
+                r.changes.append(Plan.Change(id: id, mark: .reject))
+                r.removing.append(id)
+            }
+        }
+        return r
     }
 
     /// What a mark key does to the selection's photos. As for one photo, the same key again clears it: when every
@@ -688,25 +751,25 @@ struct TrashLog {
 
 // MARK: - Sorted and new
 
-/// Which photos of a folder were sorted in an earlier pass, and which of the new ones were already looked at in this
-/// one. A photo is new until a pass that looked at it ends (a finished move to the Trash, or Mark All as Sorted), so
-/// the photos of the next card stand apart from the ones already gone through.
+/// Which photos of a folder were sorted in an earlier pass. A photo is new until a pass that decided on it ends (a
+/// finished move to the Trash, or Mark All as Sorted), so the photos of the next card stand apart from the ones
+/// already gone through. Deciding means a mark (Keep Both, Delete both, Keep JPEG or RAW only) or To Edit; looking at a
+/// photo and moving on is not a decision. (Older files also list the photos looked at: that list is no longer read.)
 struct ReviewState: Codable, Equatable {
     /// Sorted in an earlier pass.
     var sorted: Set<String> = []
-    /// New photos looked at (selected, or under a closed stack that was selected) in this pass.
-    var seen: Set<String> = []
     /// Photos to edit later (E), in the To Edit view; a photo is edited once an edit file sits next to it.
     var toEdit: Set<String> = []
 
-    init(sorted: Set<String> = [], seen: Set<String> = [], toEdit: Set<String> = []) {
-        self.sorted = sorted; self.seen = seen; self.toEdit = toEdit
+    init(sorted: Set<String> = [], toEdit: Set<String> = []) {
+        self.sorted = sorted; self.toEdit = toEdit
     }
+
+    private enum CodingKeys: String, CodingKey { case sorted, toEdit }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         sorted = try c.decodeIfPresent(Set<String>.self, forKey: .sorted) ?? []
-        seen = try c.decodeIfPresent(Set<String>.self, forKey: .seen) ?? []
         toEdit = try c.decodeIfPresent(Set<String>.self, forKey: .toEdit) ?? []
     }
 }
@@ -775,11 +838,11 @@ enum Review {
         return last
     }
 
-    /// The end of a pass: what was looked at or marked joins the sorted photos; photos no longer in the folder are
-    /// forgotten. New photos nobody looked at stay new.
+    /// The end of a pass: what was decided on (marked, or put on To Edit) joins the sorted photos; photos no longer
+    /// in the folder are forgotten. New photos nobody decided on stay new, however often they were looked at.
     static func finish(_ s: ReviewState, photos: [String], marked: Set<String>) -> ReviewState {
         let present = Set(photos)
-        return ReviewState(sorted: s.sorted.union(s.seen).union(marked).intersection(present), seen: [],
+        return ReviewState(sorted: s.sorted.union(marked).union(s.toEdit).intersection(present),
                            toEdit: s.toEdit.intersection(present))
     }
 
@@ -789,12 +852,12 @@ enum Review {
     /// Edited: an edit file with the photo's name sits next to it (DSCF1234.afphoto beside DSCF1234.JPG).
     static func isEdited(_ p: Photo) -> Bool { p.others.contains { editTypes.contains($0.pathExtension.lowercased()) } }
 
-    /// How far the new photos are gone through: looked at or marked, of all new ones.
+    /// How far the new photos are gone through: decided on (marked, or on To Edit), of all new ones.
     static func progress(photos: [String], state s: ReviewState, marks: [String: Mark]) -> (done: Int, total: Int) {
         var done = 0, total = 0
         for id in photos where !s.sorted.contains(id) {
             total += 1
-            if s.seen.contains(id) || marks[id] != nil { done += 1 }
+            if marks[id] != nil || s.toEdit.contains(id) { done += 1 }
         }
         return (done, total)
     }
