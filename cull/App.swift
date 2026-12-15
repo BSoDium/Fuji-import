@@ -127,6 +127,8 @@ struct PreviewImage: View {
     var onBackdrop: ((CGImage?) -> Void)? = nil
     @State private var image: CGImage?
     @State private var failed = false
+    /// Slow enough that a spinner is worth showing: a tile that fills in within 200 ms never shows one.
+    @State private var waited = false
 
     var body: some View {
         // Already decoded (scrolling back): drawn at once rather than a frame later from the task.
@@ -142,11 +144,15 @@ struct PreviewImage: View {
                 }.foregroundStyle(.secondary)
             } else if failed {
                 Image(systemName: "exclamationmark.triangle").foregroundStyle(.secondary)
-            } else {
-                ProgressView().controlSize(.small)
+            } else if waited {
+                ProgressView().controlSize(.small).transition(.opacity)
             }
         }
+        .animation(.easeOut(duration: 0.15), value: waited)
         .task(id: "\(url?.path ?? "")#\(maxPixels)") {
+            waited = false
+            let grace = Task { try? await Task.sleep(nanoseconds: 200_000_000); if !Task.isCancelled { waited = true } }
+            defer { grace.cancel() }
             image = nil; failed = false
             onBackdrop?(nil)        // until this photo's: the tile falls back on one already made for it
             guard let url else { return }
@@ -358,6 +364,12 @@ final class CullModel: ObservableObject {
     private static let remembersInfo = ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT"] == nil
     /// The details panel in the full-screen view: open by default (the loupe has the room, and it holds what the chips
     /// over the photo used to say), and kept as you leave it, separately from the grid's.
+    /// Full screen changes the panel without the slide, as every other change there is instant; the grid keeps it.
+    func toggleDetails() {
+        var t = Transaction(animation: nil)
+        t.disablesAnimations = loupe
+        withTransaction(t) { infoOpen.toggle() }
+    }
     @Published var showLoupeInfo = !remembersInfo || (UserDefaults.standard.object(forKey: "showLoupeInfo") as? Bool ?? true) {
         didSet { if Self.remembersInfo { UserDefaults.standard.set(showLoupeInfo, forKey: "showLoupeInfo") } }
     }
@@ -3318,6 +3330,11 @@ struct LoupePane: View {
     @State private var loading = false
     /// Loading for long enough that a spinner is worth showing.
     @State private var slowLoad = false
+    /// The photo whose grid thumbnail stands in until its own preview is decoded (it is shown at once, so a step
+    /// with the arrow keys never leaves the previous photo, or a black pane, on screen).
+    @State private var stand: String?
+    /// Snapshot runs only: keeps the spinner on, so it can be drawn.
+    private static let holdSpinner = ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT_LOUPE"] == "loading"
 
     // A photo is judged on a dark surround whatever the system appearance, as in a darkroom or Lightroom's loupe:
     // a light surround makes a photo look darker than it is. The grid and the window follow the system.
@@ -3326,7 +3343,7 @@ struct LoupePane: View {
     @ViewBuilder private var pane: some View {
         if let p = model.selected {
             VStack(spacing: 0) {
-                ZoomView(image: model.loupeShownID == p.id || !slowLoad ? shown : nil, actualSize: model.actualSize, center: model.zoomCenter,
+                ZoomView(image: model.loupeShownID == p.id || stand == p.id || !slowLoad ? shown : nil, actualSize: model.actualSize, center: model.zoomCenter,
                          recenter: model.recenter, focus: model.showFocus && model.loupeShownID == p.id ? model.focusPoint : nil,
                          onClick: { pt in model.toggleZoom(at: pt) },
                          onCenterChange: { pt in model.zoomCenter = pt })
@@ -3345,11 +3362,15 @@ struct LoupePane: View {
                     .scaleEffect(1.2, anchor: .topLeading).padding(14)
                 }
                 .overlay(alignment: .topTrailing) { if !model.infoOpen { modeLabel(p).padding(12) } }
-                // A load that takes a moment (a RAW still on Nextcloud) shows it is working, in the middle of the photo.
+                // A load that outlasts a short grace (so quick ones never flash it) shows it is working: the system's
+                // small indeterminate spinner on a glass disc, in the middle of the photo. It never takes input.
                 .overlay {
-                    if slowLoad && (model.loupeShownID != p.id || model.showRAW || p.jpeg == nil) {
-                        ProgressView().controlSize(.regular)
-                            .padding(14).glassChip(in: Circle())
+                    if (slowLoad && (model.loupeShownID != p.id || model.showRAW || p.jpeg == nil)) || Self.holdSpinner {
+                        ProgressView().controlSize(.small)
+                            .frame(width: 16, height: 16)
+                            .padding(10).glassChip(in: Circle())
+                            .allowsHitTesting(false)
+                            .accessibilityLabel("Loading")
                             .transition(.opacity)
                     }
                 }
@@ -3410,7 +3431,16 @@ struct LoupePane: View {
     private func load(_ p: Photo) async {
         loading = true
         defer { loading = false; slowLoad = false }
-        Task { try? await Task.sleep(nanoseconds: 400_000_000); if loading { slowLoad = true } }
+        // The grid's thumbnail, if there is one, at once: the photo you stepped to is on screen in the first frame,
+        // soft until its preview arrives, and nothing to wait in front of.
+        if model.loupeShownID != p.id, let u = p.previewURL ?? p.raw,
+           Previews.shared.cached(u, maxPixels: 2048) == nil,
+           let t = Previews.shared.cached(u, maxPixels: 720) {
+            let size = CGSize(width: t.width, height: t.height)
+            shown = LoupeImage(image: t, fullSize: size, isFull: false, isRAW: false)
+            stand = p.id
+        }
+        Task { try? await Task.sleep(nanoseconds: 200_000_000); if loading { slowLoad = true } }
         await loadImage(p)
         // Nothing could be shown (a RAW macOS can't develop, say): the pane is black for this photo, and it counts as
         // looked at, so it can still be marked.
@@ -5040,7 +5070,7 @@ struct ContentView: View {
                              : "Move the \(n) photo\(n == 1 ? "" : "s") marked for removal to the Trash (⌘⌫)")
             }
             ToolbarItem(id: "details", placement: .automatic) {
-                Button { model.infoOpen.toggle() } label: { Label("Details", systemImage: "info.circle") }
+                Button { model.toggleDetails() } label: { Label("Details", systemImage: "info.circle") }
                     .help("Shooting details and file state (I)")
             }
         }
@@ -5205,7 +5235,7 @@ struct ContentView: View {
             case "e": model.toggleEdit()
             case "f": if model.loupe { model.zoomToFocus() } else { model.loupe = true; model.zoomToFocus() }
             case "g": model.showFocus.toggle()
-            case "i": model.infoOpen.toggle()
+            case "i": model.toggleDetails()
             case "z": if model.loupe { model.toggleZoom() } else { model.loupe = true; model.actualSize = true }
             case "s": withAnimation(Motion.stack) { model.toggleStack() }
             default: return .ignored
@@ -5285,7 +5315,7 @@ struct FujiCullApp: App {
                 Divider()
                 Button("Add to or Remove from To Edit") { model.toggleEdit() }
                 Button("Open in Affinity") { model.openInAffinity() }
-                Button(model.infoOpen ? "Hide Details" : "Show Details") { model.infoOpen.toggle() }.keyboardShortcut("i")
+                Button(model.infoOpen ? "Hide Details" : "Show Details") { model.toggleDetails() }.keyboardShortcut("i")
                 Button("Show in Finder") { model.showInFinder() }.keyboardShortcut("r", modifiers: [.command, .shift])
                 Divider()
                 Button("Mark All as Sorted") { model.markAllSorted() }.disabled(model.folder == nil)
@@ -5628,6 +5658,8 @@ enum SelfSnapshot {
                 }
             }
             if env["FUJI_CULL_SNAPSHOT_LOUPE"] == "burst" { CullModel.current?.snapshotLoupeBurst() }
+            // "loading" (demo only): the loupe with its spinner held on, over the photo's grid thumbnail.
+            if env["FUJI_CULL_SNAPSHOT_LOUPE"] == "loading" { CullModel.current?.loupe = true }
             if let b = env["FUJI_CULL_SNAPSHOT_BULK"] { CullModel.current?.snapshotBulk(b) }
             var report = "window: \(Int(window.frame.width))x\(Int(window.frame.height)) title: \(window.title) subtitle: \(window.subtitle)"
                 + " screen: \(NSScreen.main.map { "\(Int($0.frame.width))x\(Int($0.frame.height))" } ?? "none")\n"
