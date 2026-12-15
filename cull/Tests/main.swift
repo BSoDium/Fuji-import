@@ -1024,6 +1024,45 @@ test("cloud drives: CloudStorage providers and iCloud Drive count, other folders
     check(CloudDrive.name("\(h)/Pictures") == nil, "no name outside")
 }
 
+test("scroll label: day, month or year by how long the library is") {
+    let cal = Calendar(identifier: .gregorian)
+    let now = cal.date(from: DateComponents(year: 2026, month: 12, day: 14))!
+    func d(_ y: Int, _ m: Int, _ day: Int) -> Date { cal.date(from: DateComponents(year: y, month: m, day: day))! }
+    let en = Locale(identifier: "en_US")
+    check(ScrubLabel.grain(from: d(2026, 12, 1), to: d(2026, 12, 14)) == .day, "two weeks: days")
+    check(ScrubLabel.grain(from: d(2026, 6, 1), to: d(2026, 12, 14)) == .month, "half a year: months")
+    check(ScrubLabel.grain(from: d(2020, 1, 1), to: d(2026, 12, 14)) == .year, "six years: years")
+    check(ScrubLabel.text(d(2026, 12, 3), grain: .day, now: now, calendar: cal, locale: en) == "Dec 3", ScrubLabel.text(d(2026, 12, 3), grain: .day, now: now, calendar: cal, locale: en))
+    check(ScrubLabel.text(d(2025, 12, 3), grain: .day, now: now, calendar: cal, locale: en) == "Dec 3, 2025", "an older day names its year")
+    check(ScrubLabel.text(d(2026, 3, 9), grain: .month, now: now, calendar: cal, locale: en) == "Mar 2026", ScrubLabel.text(d(2026, 3, 9), grain: .month, now: now, calendar: cal, locale: en))
+    check(ScrubLabel.text(d(2021, 3, 9), grain: .year, now: now, calendar: cal, locale: en) == "2021", "year")
+}
+
+test("scroll index: the date at a share of the way down; headings take a neighbour's date") {
+    let cal = Calendar(identifier: .gregorian)
+    let now = cal.date(from: DateComponents(year: 2026, month: 12, day: 14))!
+    func d(_ day: Int) -> Date { cal.date(from: DateComponents(year: 2026, month: 12, day: day))! }
+    let en = Locale(identifier: "en_US")
+    let idx = ScrubIndex([(40, nil), (100, d(1)), (100, d(1)), (40, nil), (100, d(5)), (100, d(9))])
+    check(idx.date(at: 0) == d(1), "top: the heading takes the next row's date")
+    check(idx.date(at: 0.5) == d(5), "middle")
+    check(idx.date(at: 1) == d(9), "bottom")
+    check(idx.date(at: 7) == d(9) && idx.date(at: -3) == d(1), "outside 0...1 stays on the grid")
+    check(idx.label(at: 0.5, now: now, calendar: cal, locale: en) == "Dec 5", idx.label(at: 0.5, now: now, calendar: cal, locale: en) ?? "nil")
+    check(ScrubIndex([(100, d(2)), (100, d(2))]).label(at: 0.5, now: now, calendar: cal, locale: en) == nil, "one day: nothing to tell apart")
+    check(ScrubIndex([]).label(at: 0.5) == nil && ScrubIndex([(10, nil)]).label(at: 0.5) == nil, "no rows or dates")
+}
+
+test("scroll thumb: position follows the offset and stays inside the view") {
+    check(ScrollThumb.fraction(offset: 0, content: 4000, view: 800) == 0, "top")
+    check(ScrollThumb.fraction(offset: 3200, content: 4000, view: 800) == 1, "bottom")
+    check(ScrollThumb.fraction(offset: 9999, content: 4000, view: 800) == 1 && ScrollThumb.fraction(offset: -50, content: 4000, view: 800) == 0, "rubber band")
+    check(ScrollThumb.fraction(offset: 10, content: 500, view: 800) == 0, "nothing to scroll")
+    let top = ScrollThumb.center(offset: 0, content: 4000, view: 800), bottom = ScrollThumb.center(offset: 3200, content: 4000, view: 800)
+    check(abs(top - 80) < 0.01 && abs(bottom - 720) < 0.01, "ends: \(top) \(bottom)")
+    check(ScrollThumb.center(offset: 0, content: 400_000, view: 800) == 14, "minimum thumb length")
+}
+
 try? fm.removeItem(at: runRoot)
 print("\n\(passed) checks passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)
