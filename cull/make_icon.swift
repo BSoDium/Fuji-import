@@ -7,9 +7,12 @@
 // or later is installed, and macOS then draws it with Liquid Glass and its dark and tinted looks (dark colours are
 // set in AppIcon.icon/icon.json). The flat copy is for builds with only the Command Line Tools, which have no actool.
 //
-// The layers carry the drawing's own shapes. The one exception is the mountain's outline, a 15 pt stroke in the
-// drawing, turned into the filled shape of that stroke because icon layers are recoloured by their fill.
+// The system cuts the tile's rounded shape out of the full-bleed sky; the drawing only has to fill the square. The
+// mountain is the exception: as in Apple's own icons (Finder's face), it stops short of the tile's edge with rounded
+// corners, so it is trimmed here rather than in the drawing (see `frame`). The mountain's outline, a 15 pt stroke in
+// the drawing, is turned into the filled shape of that stroke because icon layers are recoloured by their fill.
 import AppKit
+import SwiftUI
 
 let source = URL(fileURLWithPath: "icon/fuji-cull-icon.svg")
 let document = try! XMLDocument(contentsOf: source, options: [])
@@ -61,19 +64,37 @@ func path(_ d: String) -> CGPath {
 
 let sky = element("Background"), sunGroup = element("Sun"), mountain = element("Mountain-fill")
 let snow = element("Snow"), outline = element("Mountain-outline")
-let sun = sunGroup.elements(forName: "ellipse")[0]
+let sun = sunGroup.elements(forName: "path")[0]
 
 let sunPath: CGPath = {
     let m = numbers(Substring(attribute(sunGroup, "transform").dropFirst("matrix".count)))
     var t = CGAffineTransform(a: m[0], b: m[1], c: m[2], d: m[3], tx: m[4], ty: m[5])
-    let v = ["cx", "cy", "rx", "ry"].map { CGFloat(Double(attribute(sun, $0))!) }
-    return CGPath(ellipseIn: CGRect(x: v[0] - v[2], y: v[1] - v[3], width: v[2] * 2, height: v[3] * 2), transform: &t)
+    return path(attribute(sun, "d")).copy(using: &t)!
 }()
+
+// Where the mountain may go: `margin` in from the canvas (which is the tile), with corners that run with the tile's
+// own, and `fillet` rounding where the slopes meet the sides.
+let margin: CGFloat = 76, corner: CGFloat = 170, fillet: CGFloat = 36
 // The drawing's stroke: round caps and joins (set on the <svg> element).
-let outlinePath = path(attribute(outline, "d"))
+let stroke = path(attribute(outline, "d"))
     .copy(strokingWithWidth: CGFloat(Double(style(outline, "stroke-width").dropLast(2))!),
           lineCap: .round, lineJoin: .round, miterLimit: 1.5)
     .normalized(using: .winding)
+let frame: CGPath = {
+    let inset = CGRect(x: 0, y: 0, width: 1024, height: 1024).insetBy(dx: margin, dy: margin)
+    let cut = path(attribute(mountain, "d")).union(stroke)
+        .intersection(Path(roundedRect: inset, cornerRadius: corner, style: .continuous).cgPath)
+    func ring(_ p: CGPath) -> CGPath {
+        p.copy(strokingWithWidth: fillet * 2, lineCap: .round, lineJoin: .round, miterLimit: 1.5).normalized(using: .winding)
+    }
+    let shrunk = cut.subtracting(ring(cut))
+    // Round the lower corners only: the summit stays as drawn.
+    let summit = cut.intersection(CGPath(rect: CGRect(x: 0, y: 0, width: 1024, height: 620), transform: nil))
+    return shrunk.union(ring(shrunk)).union(summit)
+}()
+let mountainPath = path(attribute(mountain, "d")).intersection(frame)
+let outlinePath = stroke.intersection(frame)
+let snowPath = path(attribute(snow, "d"))
 
 func data(_ p: CGPath) -> String {
     var d = ""
@@ -100,8 +121,8 @@ func writeLayers(to folder: URL) {
     func shape(_ id: String, _ e: XMLElement) -> String {
         "<path id=\"\(id)\" fill=\"\(style(e, "fill"))\" fill-rule=\"evenodd\" d=\"\(attribute(e, "d"))\"/>"
     }
-    write("sun", "<g id=\"Sun\" transform=\"\(attribute(sunGroup, "transform"))\"><ellipse cx=\"\(attribute(sun, "cx"))\" cy=\"\(attribute(sun, "cy"))\" rx=\"\(attribute(sun, "rx"))\" ry=\"\(attribute(sun, "ry"))\" fill=\"\(style(sun, "fill"))\"/></g>")
-    write("mountain", shape("Mountain", mountain))
+    write("sun", "<g id=\"Sun\" transform=\"\(attribute(sunGroup, "transform"))\">\(shape("Disc", sun))</g>")
+    write("mountain", "<path id=\"Mountain\" fill=\"\(style(mountain, "fill"))\" d=\"\(data(mountainPath))\"/>")
     write("snow", shape("Snow", snow))
     write("outline", "<path id=\"Outline\" fill=\"\(style(outline, "stroke"))\" d=\"\(data(outlinePath))\"/>")
 }
@@ -119,8 +140,8 @@ func draw(_ px: Int) -> Data {
     // Artwork coordinates (1024, y down) into the tile (y up).
     ctx.translateBy(x: tile.minX, y: tile.maxY)
     ctx.scaleBy(x: tile.width / 1024, y: -tile.height / 1024)
-    for (shape, fill) in [(sunPath, style(sun, "fill")), (path(attribute(mountain, "d")), style(mountain, "fill")),
-                          (path(attribute(snow, "d")), style(snow, "fill")), (outlinePath, style(outline, "stroke"))] {
+    for (shape, fill) in [(sunPath, style(sun, "fill")), (mountainPath, style(mountain, "fill")),
+                          (snowPath, style(snow, "fill")), (outlinePath, style(outline, "stroke"))] {
         ctx.addPath(shape)
         ctx.setFillColor(color(fill))
         ctx.fillPath()

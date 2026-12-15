@@ -54,6 +54,8 @@ enum Mark: String, Codable, CaseIterable {
         }
     }
     var removes: Bool { self != .pick }
+    /// Any kind of keeping: both files, only the JPEG, or only the RAW. Delete both is the one mark that keeps nothing.
+    var keeps: Bool { self != .reject }
 
     /// The label for this photo: "Delete both" and "Keep Both" only where there are two files.
     func label(for p: Photo) -> String {
@@ -345,6 +347,21 @@ final class Session {
         }
     }
 
+    /// Gives Keep Both to each of `ids` that has no mark, as a step of no undo: for photos on To Edit that were never
+    /// marked (To Edit is a flag on a kept photo). Keeping removes nothing, so no Trash mark is ever set here. Returns
+    /// the photos that got the mark.
+    @discardableResult
+    func adoptKeeps(_ ids: [String]) -> [String] {
+        var done: [String] = []
+        for id in ids where marks[id] == nil {
+            guard let p = photo(id) else { continue }
+            marks[id] = .pick
+            signatures[id] = p.signature
+            done.append(id)
+        }
+        return done
+    }
+
     /// Sets or clears a mark. Returns false (and changes nothing) if the mark doesn't apply to this photo.
     @discardableResult
     func setMark(_ mark: Mark?, for id: String) -> Bool {
@@ -518,10 +535,11 @@ final class Session {
 
 /// To Edit follows some marks by itself: a photo to delete can't be edited, a RAW kept alone is there to be developed.
 enum EditFollow {
-    /// Whether the photo is on To Edit after `target` replaces `previous`, and whether the mark put it there (`auto`):
-    /// Delete both takes it off; Keep RAW only adds it; the RAW mark going takes off only what it added itself.
+    /// Whether the photo is on To Edit after `target` replaces `previous`, and whether the mark put it there (`auto`).
+    /// To Edit is a flag on a kept photo, so a mark that keeps nothing (Delete both) or no mark at all takes it off;
+    /// Keep RAW only adds it; the RAW mark going takes off only what it added itself.
     static func after(target: Mark?, previous: Mark?, editing: Bool, auto: Bool) -> (edit: Bool, auto: Bool) {
-        if target == .reject, editing { return (false, false) }
+        if target == nil || target == .reject { return (false, false) }
         if target == .rawOnly, !editing { return (true, true) }
         if target != .rawOnly, previous == .rawOnly, auto, editing { return (false, false) }
         return (editing, auto)
@@ -529,6 +547,19 @@ enum EditFollow {
 }
 
 /// A selection of several grid entries, and what a mark or E does to all of it. Pure: the app's model applies it.
+/// What a key of the mark group means, apart from its modifiers: "." (Photos' Favorite) is Keep whatever Shift says,
+/// since on some layouts (AZERTY) a full stop needs Shift; only K and P (its old name) with Shift keep one frame of a burst.
+enum KeepKey {
+    enum Action: Equatable { case keep, keepOnlyThisFrame }
+    static func action(characters: String, shift: Bool) -> Action? {
+        switch characters.lowercased() {
+        case "k", "p": return shift ? .keepOnlyThisFrame : .keep
+        case ".": return .keep
+        default: return nil
+        }
+    }
+}
+
 enum Bulk {
     /// The photos a selection stands for, in grid order: each selected entry's photos, a closed stack's being all its
     /// shown frames (as selecting a stack in Photos or Finder takes everything in it). `selected` holds entry ids;

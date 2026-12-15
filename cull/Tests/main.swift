@@ -945,7 +945,9 @@ test("To Edit follows a mark the same way for one photo and a batch") {
     check(EditFollow.after(target: .rawOnly, previous: nil, editing: false, auto: false) == (true, true), "RAW only adds it, as R's")
     check(EditFollow.after(target: .rawOnly, previous: nil, editing: true, auto: false) == (true, false), "already yours: stays yours")
     check(EditFollow.after(target: nil, previous: .rawOnly, editing: true, auto: true) == (false, false), "R going takes off what R added")
-    check(EditFollow.after(target: nil, previous: .rawOnly, editing: true, auto: false) == (true, false), "but not what you added")
+    check(EditFollow.after(target: nil, previous: .rawOnly, editing: true, auto: false) == (false, false), "clearing the mark takes To Edit off too: it is a flag on a kept photo")
+    check(EditFollow.after(target: nil, previous: .pick, editing: true, auto: false) == (false, false), "so does clearing Keep Both")
+    check(EditFollow.after(target: .jpegOnly, previous: .pick, editing: true, auto: false) == (true, false), "another keep leaves your To Edit")
     check(EditFollow.after(target: .pick, previous: nil, editing: false, auto: false) == (false, false), "pick: no change")
 }
 
@@ -975,6 +977,27 @@ test("keep one of a burst is one undo step in a session") {
     check(changed.count == 3 && s.marks["b"] == .pick && s.marks["a"] == .reject && s.marks["c"] == .reject, "\(s.marks)")
     _ = s.undo(trasher: FakeTrash())
     check(s.marks.isEmpty, "one undo takes all three back: \(s.marks)")
+}
+
+test("only Delete both keeps nothing; adopting To Edit photos gives Keep Both, never a Trash mark, no undo step") {
+    check(Mark.pick.keeps && Mark.jpegOnly.keeps && Mark.rawOnly.keeps && !Mark.reject.keeps, "keeps")
+    let d = tempDir()
+    for n in ["A", "B", "C"] { touch(d, "\(n).JPG"); touch(d, "\(n).RAF") }
+    let s = try session(d)
+    s.setMark(.reject, for: "c")
+    let done = s.adoptKeeps(["a", "c", "gone"])
+    check(done == ["a"] && s.marks["a"] == .pick && s.marks["c"] == .reject && s.marks["b"] == nil, "only the unmarked one: \(s.marks)")
+    _ = s.undo(trasher: FakeTrash())
+    check(s.marks["c"] == nil && s.marks["a"] == .pick, "the one undo step is the Delete both, not the adoption: \(s.marks)")
+    check(s.saved.values.contains { $0.mark == .pick }, "saved with the others")
+    check(!s.plan().items.contains { $0.photoID == "a" }, "Keep Both moves nothing")
+}
+
+test("keep keys: a full stop keeps whatever Shift says (AZERTY), only Shift-K and Shift-P keep one frame") {
+    check(KeepKey.action(characters: "k", shift: false) == .keep && KeepKey.action(characters: "p", shift: false) == .keep, "K, P keep")
+    check(KeepKey.action(characters: "K", shift: true) == .keepOnlyThisFrame && KeepKey.action(characters: "P", shift: true) == .keepOnlyThisFrame, "⇧K, ⇧P")
+    check(KeepKey.action(characters: ".", shift: false) == .keep && KeepKey.action(characters: ".", shift: true) == .keep, "a full stop is always a plain keep")
+    check(KeepKey.action(characters: "x", shift: false) == nil, "other keys are not this group's")
 }
 
 test("status names: a few, then how many more") {

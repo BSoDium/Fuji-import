@@ -134,6 +134,8 @@ struct PreviewImage: View {
     var onBackdrop: ((CGImage?) -> Void)? = nil
     @State private var image: CGImage?
     @State private var failed = false
+    /// Slow enough that a spinner is worth showing: a tile that fills in within 200 ms never shows one.
+    @State private var waited = false
 
     var body: some View {
         // Already decoded (scrolling back): drawn at once rather than a frame later from the task.
@@ -149,11 +151,15 @@ struct PreviewImage: View {
                 }.foregroundStyle(.secondary)
             } else if failed {
                 Image(systemName: "exclamationmark.triangle").foregroundStyle(.secondary)
-            } else {
-                ProgressView().controlSize(.small)
+            } else if waited {
+                ProgressView().controlSize(.small).transition(.opacity)
             }
         }
+        .animation(.easeOut(duration: 0.15), value: waited)
         .task(id: "\(url?.path ?? "")#\(maxPixels)") {
+            waited = false
+            let grace = Task { try? await Task.sleep(nanoseconds: 200_000_000); if !Task.isCancelled { waited = true } }
+            defer { grace.cancel() }
             image = nil; failed = false
             onBackdrop?(nil)        // until this photo's: the tile falls back on one already made for it
             guard let url else { return }
@@ -365,14 +371,28 @@ final class CullModel: ObservableObject {
     private static let remembersInfo = ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT"] == nil
     /// The details panel in the full-screen view: open by default (the loupe has the room, and it holds what the chips
     /// over the photo used to say), and kept as you leave it, separately from the grid's.
+    /// Full screen changes the panel without the slide, as every other change there is instant; the grid keeps it.
+    func toggleDetails() {
+        var t = Transaction(animation: nil)
+        t.disablesAnimations = loupe
+        withTransaction(t) { infoOpen.toggle() }
+    }
     @Published var showLoupeInfo = !remembersInfo || (UserDefaults.standard.object(forKey: "showLoupeInfo") as? Bool ?? true) {
         didSet { if Self.remembersInfo { UserDefaults.standard.set(showLoupeInfo, forKey: "showLoupeInfo") } }
     }
     /// Whether the details panel is showing now, in whichever view is up. I and the Details button toggle this one.
+    /// In the grid it is the window's inspector. In full screen the inspector is left exactly as the grid had it (so
+    /// nothing around the grid resizes on the way in or out), and when it is closed the loupe draws its own panel
+    /// beside the photo, which comes and goes with the loupe itself.
     var infoOpen: Bool {
-        get { loupe ? showLoupeInfo : showInfo }
-        set { if loupe { showLoupeInfo = newValue } else { showInfo = newValue } }
+        get { loupe ? (showInfo || showLoupeInfo) : showInfo }
+        set {
+            if !loupe { showInfo = newValue; return }
+            if newValue { if !showInfo { showLoupeInfo = true } } else { showInfo = false; showLoupeInfo = false }
+        }
     }
+    /// The loupe's own panel is the one showing (the inspector is closed).
+    var loupePanelEmbedded: Bool { loupe && showLoupeInfo && !showInfo }
     @Published var showInfo = remembersInfo && UserDefaults.standard.bool(forKey: "showInfo") {
         didSet {
             guard showInfo != oldValue else { return }
@@ -479,6 +499,8 @@ final class CullModel: ObservableObject {
     }
     /// Snapshot runs share the installed app's settings: what they switch for a picture isn't kept.
     nonisolated static let keepsSettings = ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT"] == nil
+    /// The grid's width while the details panel is closed (see GridPane), kept across full screen.
+    @Published var gridSettledWidth: CGFloat = 0
     @Published var status = ""
     /// The last arrow key was an auto-repeat (a key held down): the grid then follows the selection without animating
     /// each step, which would lag behind a fast run of them. Not published: only read when the selection changes.
@@ -547,7 +569,7 @@ final class CullModel: ObservableObject {
         switch filter {
         case .all: value = photos
         case .unmarked: value = photos.filter { marks[$0.id] == nil }
-        case .picks: value = photos.filter { marks[$0.id] == .pick }
+        case .picks: value = photos.filter { marks[$0.id]?.keeps == true }
         case .removing: value = photos.filter { marks[$0.id]?.removes == true }
         case .toEdit: value = photos.filter { toEdit.contains($0.id) }
         }
@@ -694,7 +716,7 @@ final class CullModel: ObservableObject {
     func count(_ f: Filter) -> Int {
         if let c = countsCache, c.rev == layoutRevision { return c.value[f] ?? 0 }
         var picks = 0, removing = 0
-        for m in marks.values { if m == .pick { picks += 1 } else if m.removes { removing += 1 } }
+        for m in marks.values { if m.keeps { picks += 1 }; if m.removes { removing += 1 } }    // Keep JPEG only is in both
         let editing = photos.reduce(0) { $0 + (toEdit.contains($1.id) ? 1 : 0) }
         let value: [Filter: Int] = [.all: photos.count, .unmarked: photos.count - marks.count, .picks: picks, .removing: removing,
                                     .toEdit: editing]
@@ -751,6 +773,19 @@ final class CullModel: ObservableObject {
             sortedIDs = Review.baseline(photos: photos, marks: marks, lastMove: Review.lastMove(in: trashLog, folder: f))
             saveReview()
         }
+        if let s = session, adoptOrphanEdits(s) > 0 { syncMarks() }
+    }
+
+    /// To Edit is a flag on a kept photo. A photo on it with no mark (from before that rule, or a mark cleared because
+    /// its files changed) gets Keep Both, which moves nothing; one marked Delete both comes off it. Returns how many
+    /// photos were kept. Never sets a mark that removes a file, never clears a mark.
+    @discardableResult
+    private func adoptOrphanEdits(_ s: Session) -> Int {
+        guard !toEdit.isEmpty else { return 0 }
+        let kept = s.adoptKeeps(toEdit.filter { s.marks[$0] == nil }.sorted())
+        let deleted = toEdit.filter { s.marks[$0] == .reject }
+        if !deleted.isEmpty { toEdit.subtract(deleted); autoEdit.subtract(deleted); saveReview() }
+        return kept.count
     }
 
     private func saveReview() {
@@ -758,11 +793,11 @@ final class CullModel: ObservableObject {
         ReviewSaver.shared.save(ReviewState(sorted: sortedIDs, toEdit: toEdit), for: f, in: reviewStore)
     }
 
-    /// E: adds the selected photo to the photos to edit later, or takes it off. Separate from the marks, so a pick can
-    /// also be one to edit.
+    /// E: sets the selected photo aside to edit, or takes it off. To Edit is a flag on a kept photo: on a photo with
+    /// no mark, E keeps it (Keep Both) as well, and ⌘Z takes both back; Delete both can't be edited.
     func toggleEdit() {
         if bulk { editSelection(); return }
-        guard let sel = selection, let p = photo(sel), !trashBusy else { return }
+        guard let sel = selection, let p = photo(sel), !trashBusy, let s = session else { return }
         if marks[sel] == .reject {
             status = "\(p.stem) is marked \(Mark.reject.label(for: p)), so it can't be edited. Press U to clear the mark first."
             NSSound.beep()
@@ -771,13 +806,19 @@ final class CullModel: ObservableObject {
         autoEdit.remove(sel)      // yours now: a later R / U leaves it alone
         if toEdit.contains(sel) {
             toEdit.remove(sel)
-            status = "\(p.stem) taken off the photos to edit."
+            status = "\(p.stem) taken off To Edit."
         } else {
+            var kept = ""
+            if marks[sel] == nil, s.setMark(.pick, for: sel) {
+                editBeforeMark[sel, default: []].append((false, false))     // one per undo step
+                syncMarks()
+                kept = " and kept"
+            }
             toEdit.insert(sel)
-            status = "\(p.stem) added to the photos to edit (\(count(.toEdit)) in To Edit, ⌘5)."
+            status = "\(p.stem) added to To Edit\(kept) (\(count(.toEdit)) in To Edit, ⌘5)."
         }
         saveReview()
-        if filter == .toEdit { keepSelectionVisible() }
+        if filter == .toEdit || filter == .unmarked { keepSelectionVisible() }
     }
 
     /// The photos to edit, and how many of them have an edit file next to them already.
@@ -875,6 +916,7 @@ final class CullModel: ObservableObject {
     /// Takes the session's photos and marks after a listing, a move or an undo, and saves the marks.
     private func sync() {
         guard let s = session else { return }
+        _ = adoptOrphanEdits(s)
         keepingCover {
             photos = s.photos
             marks = s.marks
@@ -919,6 +961,12 @@ final class CullModel: ObservableObject {
         if loupe { move(by); return }
         multi = []; anchor = nil      // a plain arrow selects one photo again, as in the Finder
         if let next = step(by, rows: true) { selection = next }
+    }
+
+    /// Home and End: the first or the last photo shown.
+    func jump(toStart: Bool) {
+        multi = []; anchor = nil
+        if let id = toStart ? navigationIDs.first : navigationIDs.last { selection = id }
     }
 
     func move(_ delta: Int) {
@@ -1268,7 +1316,7 @@ final class CullModel: ObservableObject {
         guard s.setMark(target, for: p.id) else {
             // J or R on a photo that is already only one file: there is no other half to delete, so nothing to mark.
             let only = p.jpeg == nil ? "RAW" : "JPEG"
-            status = "\(p.stem) is only a \(only), so there is no other file to remove. P keeps it, X deletes it."
+            status = "\(p.stem) is only a \(only), so there is no other file to remove. K keeps it, X deletes it."
             return
         }
         // A deleted photo can't be edited; a RAW kept alone is there to be developed, so it joins To Edit, and leaves
@@ -1340,7 +1388,7 @@ final class CullModel: ObservableObject {
         }
         if editing != toEdit { toEdit = editing; saveReview() }
         let n = plan.removing.count
-        var line = "Kept \(p.stem). \(n) other frame\(n == 1 ? "" : "s") of the burst marked Delete both"
+        var line = "Kept \(p.stem). \(n) other frame\(n == 1 ? " is" : "s are") of the burst marked Delete both"
         if !plan.left.isEmpty {
             line += ". Left as they were (kept, kept as one file or on To Edit): " + Bulk.names(plan.left.compactMap { photo($0)?.stem })
         }
@@ -1456,13 +1504,22 @@ final class CullModel: ObservableObject {
         let ids = bulk ? selectedPhotoIDs : (selectedEntry?.photos ?? [])
         guard !ids.isEmpty else { return }
         let r = Bulk.edit(photos: ids, marks: marks, toEdit: toEdit)
+        // To Edit is a flag on a kept photo: those with no mark are kept (Keep Both) as one undo step.
+        var keptNow = 0
+        if let s = session {
+            let changed = s.setMarks(r.add.filter { marks[$0] == nil }.map { (id: $0, mark: Mark.pick) })
+            for id in changed { editBeforeMark[id, default: []].append((false, false)) }
+            keptNow = changed.count
+            if !changed.isEmpty { syncMarks() }
+        }
         var editing = toEdit
         editing.formUnion(r.add); editing.subtract(r.remove)
         autoEdit.subtract(r.add); autoEdit.subtract(r.remove)      // yours now: a later R / U leaves them alone
         if editing != toEdit { toEdit = editing }
         var line: String
         if !r.add.isEmpty {
-            line = "\(r.add.count.formatted()) photo\(r.add.count == 1 ? "" : "s") added to To Edit (\(count(.toEdit)) in To Edit, ⌘5)"
+            line = "\(r.add.count.formatted()) photo\(r.add.count == 1 ? "" : "s") added to To Edit"
+                + (keptNow > 0 ? ", \(keptNow.formatted()) of them kept too" : "") + " (\(count(.toEdit)) in To Edit, ⌘5)"
         } else if !r.remove.isEmpty {
             line = "\(r.remove.count.formatted()) photo\(r.remove.count == 1 ? "" : "s") taken off To Edit"
         } else {
@@ -2461,7 +2518,9 @@ struct GridPane: View {
     private let tile: CGFloat = 210, gap: CGFloat = 10
     /// The grid's width while the details panel is closed. As in the Finder, opening the panel doesn't reflow the
     /// grid: it keeps this width and the area scrolls sideways instead.
-    @State private var settledWidth: CGFloat = 0
+    /// Kept by the model, not here, so it survives the grid being taken out for full screen and put back (which
+    /// would otherwise reflow it to the narrower width while the panel is open).
+    private var settledWidth: CGFloat { get { model.gridSettledWidth } nonmutating set { model.gridSettledWidth = newValue } }
     /// Where the tiles on screen are, for a drag that selects what it covers.
     @State private var tileFrames = TileFrames()
     /// The selection rectangle being dragged, in the grid's own coordinates, and what was selected when it started.
@@ -2529,7 +2588,9 @@ struct GridPane: View {
                 // A new scroll view when sideways scrolling comes or goes: changing the axes of the same one kept its
                 // sideways offset, so after Fit Photos to Window the grid sat shifted right, half under the panel.
                 .id(sideways)
-                .onAppear { if settledWidth == 0 { settledWidth = geo.size.width } }   // not again on each new scroll view
+                .onAppear {   // not again on each new scroll view
+                    if settledWidth == 0 || (!model.showInfo && !model.panelClosing) { settledWidth = geo.size.width }
+                }
                 .onChange(of: geo.size.width) { _, w in if !model.showInfo && !model.panelClosing { settledWidth = w } }
                 .onChange(of: model.panelClosing) { _, closing in
                     if !closing && !model.showInfo { settledWidth = geo.size.width }   // slid out: the width it ended at
@@ -3326,6 +3387,11 @@ struct LoupePane: View {
     @State private var loading = false
     /// Loading for long enough that a spinner is worth showing.
     @State private var slowLoad = false
+    /// The photo whose grid thumbnail stands in until its own preview is decoded (it is shown at once, so a step
+    /// with the arrow keys never leaves the previous photo, or a black pane, on screen).
+    @State private var stand: String?
+    /// Snapshot runs only: keeps the spinner on, so it can be drawn.
+    private static let holdSpinner = ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT_LOUPE"] == "loading"
 
     // A photo is judged on a dark surround whatever the system appearance, as in a darkroom or Lightroom's loupe:
     // a light surround makes a photo look darker than it is. The grid and the window follow the system.
@@ -3334,14 +3400,14 @@ struct LoupePane: View {
     @ViewBuilder private var pane: some View {
         if let p = model.selected {
             VStack(spacing: 0) {
-                ZoomView(image: model.loupeShownID == p.id || !slowLoad ? shown : nil, actualSize: model.actualSize, center: model.zoomCenter,
+                ZoomView(image: model.loupeShownID == p.id || stand == p.id || !slowLoad ? shown : nil, actualSize: model.actualSize, center: model.zoomCenter,
                          recenter: model.recenter, focus: model.showFocus && model.loupeShownID == p.id ? model.focusPoint : nil,
                          onClick: { pt in model.toggleZoom(at: pt) },
                          onCenterChange: { pt in model.zoomCenter = pt })
                 .overlay(alignment: .topLeading) {
                     // With the details panel open, the mark, To Edit and what is shown are in the panel.
                     HStack(spacing: 4) {
-                      if !model.showLoupeInfo {
+                      if !model.infoOpen {
                         if let m = model.marks[p.id] { MarkLabel(mark: m, photo: p) }
                         if model.toEdit.contains(p.id) {
                             let done = Review.isEdited(p)
@@ -3352,12 +3418,16 @@ struct LoupePane: View {
                     }
                     .scaleEffect(1.2, anchor: .topLeading).padding(14)
                 }
-                .overlay(alignment: .topTrailing) { if !model.showLoupeInfo { modeLabel(p).padding(12) } }
-                // A load that takes a moment (a RAW still on Nextcloud) shows it is working, in the middle of the photo.
+                .overlay(alignment: .topTrailing) { if !model.infoOpen { modeLabel(p).padding(12) } }
+                // A load that outlasts a short grace (so quick ones never flash it) shows it is working: the system's
+                // small indeterminate spinner on a glass disc, in the middle of the photo. It never takes input.
                 .overlay {
-                    if slowLoad && (model.loupeShownID != p.id || model.showRAW || p.jpeg == nil) {
-                        ProgressView().controlSize(.regular)
-                            .padding(14).glassChip(in: Circle())
+                    if (slowLoad && (model.loupeShownID != p.id || model.showRAW || p.jpeg == nil)) || Self.holdSpinner {
+                        ProgressView().controlSize(.small)
+                            .frame(width: 16, height: 16)
+                            .padding(10).glassChip(in: Circle())
+                            .allowsHitTesting(false)
+                            .accessibilityLabel("Loading")
                             .transition(.opacity)
                     }
                 }
@@ -3418,7 +3488,16 @@ struct LoupePane: View {
     private func load(_ p: Photo) async {
         loading = true
         defer { loading = false; slowLoad = false }
-        Task { try? await Task.sleep(nanoseconds: 400_000_000); if loading { slowLoad = true } }
+        // The grid's thumbnail, if there is one, at once: the photo you stepped to is on screen in the first frame,
+        // soft until its preview arrives, and nothing to wait in front of.
+        if model.loupeShownID != p.id, let u = p.previewURL ?? p.raw,
+           Previews.shared.cached(u, maxPixels: 2048) == nil,
+           let t = Previews.shared.cached(u, maxPixels: 720) {
+            let size = CGSize(width: t.width, height: t.height)
+            shown = LoupeImage(image: t, fullSize: size, isFull: false, isRAW: false)
+            stand = p.id
+        }
+        Task { try? await Task.sleep(nanoseconds: 200_000_000); if loading { slowLoad = true } }
         await loadImage(p)
         // Nothing could be shown (a RAW macOS can't develop, say): the pane is black for this photo, and it counts as
         // looked at, so it can still be marked.
@@ -3832,8 +3911,8 @@ struct InfoPanel: View {
         }
     }
 
-    /// Full screen only: what the photo is drawn from and how, with the keys that change it. It replaces the chip that
-    /// floated over the photo's corner.
+    /// Full screen only, at the top of the panel: what the photo is drawn from and how, with the keys that change it. It
+    /// replaces the chip that floated over the photo's corner.
     @ViewBuilder private func viewRows(_ p: Photo) -> some View {
         let hasBoth = p.jpeg != nil && p.raw != nil
         let source = model.showRAW && p.raw != nil ? "RAW" : (p.jpeg != nil ? "JPEG" : "RAW")
@@ -3870,7 +3949,7 @@ struct InfoPanel: View {
             ActionRow(icon: .app(Self.finderIcon), title: "Show in Finder", key: "⇧⌘R") { model.showInFinder() }
             ActionRow(icon: .symbol("slider.horizontal.3"),
                       title: "To Edit", key: "E", checked: !model.bulk && model.toEdit.contains(p.id),
-                      tip: "Sets the photo aside to edit later (⌘5 lists them).") { model.toggleEdit() }
+                      tip: "Keeps the photo and sets it aside to edit later (⌘5 lists them).") { model.toggleEdit() }
                 .disabled(model.bulk || model.marks[p.id] == .reject)
             }
             .padding(.horizontal, -ActionRow.inset)
@@ -3885,6 +3964,16 @@ struct InfoPanel: View {
                         .textSelection(.enabled)
                         .accessibilityAddTraits(.isHeader)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                    // Full screen: what you do with the photo comes first (mark it, how it is drawn, open it), the facts
+                    // after. In the grid the facts come first and the same rows follow them.
+                    if model.loupe {
+                        markRows(p)
+                        Divider().opacity(0.5)
+                        viewRows(p)
+                        Divider().opacity(0.5)
+                        actionRows(p)
+                        if !sections.isEmpty { Divider().opacity(0.5) }
+                    }
                     ForEach(sections) { s in
                         VStack(alignment: .leading, spacing: 7) {
                             // Headings in sentence case and the label colour, as the inspectors of macOS 26 and 27
@@ -3916,14 +4005,12 @@ struct InfoPanel: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         if s.id != sections.last?.id { Divider().opacity(0.5) }
                     }
-                    // What can be done with the photo comes after what is known about it.
-                    if !sections.isEmpty { Divider().opacity(0.5) }
-                    markRows(p)
-                    Divider().opacity(0.5)
-                    actionRows(p)
-                    if model.loupe {
+                    if !model.loupe {
+                        // What can be done with the photo comes after what is known about it.
+                        if !sections.isEmpty { Divider().opacity(0.5) }
+                        markRows(p)
                         Divider().opacity(0.5)
-                        viewRows(p)
+                        actionRows(p)
                     }
                 } else {
                     ContentUnavailableView("No Photo Selected", systemImage: "photo",
@@ -4500,13 +4587,14 @@ struct TrashPermissionSheet: View {
 /// Shortcuts (⌘/), so the footer itself only needs the few keys used all the time.
 enum KeyList {
     static let groups: [(title: String, keys: [(String, String)])] = [
-        ("Mark", [("K", "Keep both files"), ("X", "Delete JPEG and RAW"), ("J", "Keep the JPEG only"), ("R", "Keep the RAW only"), ("U", "Clear the mark"),
+        ("Mark", [("K  .", "Keep both files"), ("X  ⌫", "Delete JPEG and RAW"), ("J", "Keep the JPEG only"), ("R", "Keep the RAW only"), ("U", "Clear the mark"),
                   ("⇧K", "Keep this frame, delete the rest of its burst"),
-                  ("E", "Add to or remove from To Edit")]),
+                  ("E", "Keep it and add to To Edit, or take it off")]),
         ("Select", [("⌘A", "Select all"), ("⇧ ←  →  ↑  ↓", "Select more"), ("⌘-click, ⇧-click", "Add a photo, or a run"),
                     ("Drag", "Select what the rectangle covers"), ("Esc", "Select one photo again")]),
-        ("Look", [("Space", "Look closer"), ("S", "Open or close a stack"), ("I", "Details"), ("←  →  ↑  ↓", "Move"),
-                  ("Z", "Actual size (in full screen)"), ("F", "Focus point (in full screen)"), ("Tab", "Developed RAW (in full screen)"),
+        ("Look", [("Space", "Look closer"), ("S", "Open or close a stack"), ("I  ⌘I", "Details"), ("←  →  ↑  ↓", "Move"),
+                  ("Home  End", "First, last photo"),
+                  ("Z", "Actual size (in full screen)"), ("⌘=  ⌘−  ⌘0", "Zoom in, out, to fit (full screen)"), ("F", "Focus point (in full screen)"), ("Tab", "Developed RAW (in full screen)"),
                   ("Esc", "Back to the grid")]),
         ("Files", [("A", "Open in Affinity"), ("⇧⌘R", "Show in Finder"), ("⌘⌫", "Move marked photos to the Trash"), ("⌘Z", "Undo")]),
         ("Filters", [("⌘1 – ⌘5", "All, Unmarked, Kept, To Remove, To Edit")]),
@@ -4531,7 +4619,7 @@ struct WelcomeSheet: View {
               text: "A photo counts as sorted once you decide on it. K keeps both files, X deletes both, J keeps only the JPEG and R only the RAW. U clears the mark. Moving on without a mark leaves it undecided. Select several (⌘-click, Shift-click, drag or ⌘A) to mark them at once.",
               keys: ["K", "X", "J", "R", "U"]),
         .init(symbol: "slider.horizontal.3", title: "Set aside the ones to edit",
-              text: "E adds a photo to To Edit, so you can find it again later. A opens it in Affinity. Keeping only the RAW puts it in To Edit for you.",
+              text: "E keeps a photo and sets it aside in To Edit, so you can find it again later. A opens it in Affinity. Keeping only the RAW puts it in To Edit for you.",
               keys: ["E", "A"]),
         .init(symbol: "trash", title: "Clean up when you're done",
               text: "Nothing is deleted while you mark. When you are finished, Move to Trash (top right, or ⌘⌫) shows you exactly what will go, and ⌘Z brings it back.",
@@ -4700,6 +4788,7 @@ struct FilterBar: View {
         HStack(spacing: 12) {
             FilterTabs()
             Spacer(minLength: 12)
+            sortMenu
             viewMenu
         }
         .font(.callout)
@@ -4709,13 +4798,26 @@ struct FilterBar: View {
         .overlay(alignment: .bottom) { Divider() }
     }
 
-    private var viewMenu: some View {
+    /// Sorting is its own button, left of View: it is the choice made most often, and a different kind of choice from
+    /// what View sets (how the photos are grouped and set apart).
+    private var sortMenu: some View {
         Menu {
             Picker("Sort", selection: Binding(get: { model.sortOrder }, set: { v in withAnimation(Motion.stack) { model.sortOrder = v } })) {
                 ForEach(SortOrder.allCases) { o in Text(o.title).tag(o) }
             }
             .pickerStyle(.inline)
-            Divider()
+        } label: {
+            ViewMenuLabel(title: "Sort", symbol: "arrow.up.arrow.down")
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Sort the photos: \(model.sortOrder.title)")
+    }
+
+    private var viewMenu: some View {
+        Menu {
             Toggle("Group by Day", isOn: Binding(get: { model.groupByDay }, set: { v in withAnimation(Motion.stack) { model.groupByDay = v } }))
             Toggle("Stack Bursts", isOn: Binding(get: { model.stackBursts }, set: { v in withAnimation(Motion.stack) { model.stackBursts = v } }))
             Divider()
@@ -4741,9 +4843,11 @@ struct FilterBar: View {
 
 /// The View menu's label: plain, with a soft capsule under the pointer, and no padding of its own beyond the capsule.
 struct ViewMenuLabel: View {
+    var title = "View"
+    var symbol = "rectangle.grid.2x2"
     @State private var hover = false
     var body: some View {
-        BarLabel("View", symbol: "rectangle.grid.2x2")
+        BarLabel(title, symbol: symbol)
             .padding(.horizontal, 8).padding(.vertical, 4)
             .background(Capsule().fill(Color.primary.opacity(hover ? 0.08 : 0)))
             .contentShape(Capsule())
@@ -4905,6 +5009,20 @@ struct ContentView: View {
         .listStyle(.sidebar)
     }
 
+    /// The photo in full screen, with the details panel beside it when that is on. The panel is part of this view, not
+    /// the window's inspector: the inspector (and so the grid's width) is the same before, during and after full screen.
+    private var loupeLayout: some View {
+        HStack(spacing: 0) {
+            LoupePane()
+            if model.loupePanelEmbedded {
+                Divider()
+                InfoPanel().frame(width: 290)
+                    .background(Color(nsColor: .windowBackgroundColor))
+            }
+        }
+        .transaction { $0.animation = nil }
+    }
+
     private var detail: some View {
         VStack(spacing: 0) {
             if countStyle == .bar, model.folder != nil, !model.loupe { FilterBar() }
@@ -4932,13 +5050,22 @@ struct ContentView: View {
                         .buttonStyle(.link)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if !model.visible.isEmpty {
+                // The grid stays in the tree, hidden, while a photo is open: taken out and put back it would start at the
+                // top and scroll to the selection a frame later, which showed as a flash of the wrong rows on the way back.
+                ZStack {
+                    GridPane()
+                        .opacity(model.loupe ? 0 : 1)
+                        .allowsHitTesting(!model.loupe)
+                        .accessibilityHidden(model.loupe)
+                    if model.loupe { loupeLayout }
+                }
+                .transaction(value: model.loupe) { $0.animation = nil }
             } else if model.loupe {
-                LoupePane()
-            } else if model.visible.isEmpty {
+                loupeLayout
+            } else {
                 ContentUnavailableView(emptyTitle, systemImage: model.filter.symbol, description: Text(emptyHint))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                GridPane()
             }
             // The footer never grows past the window (with the details panel open the grid scrolls, the footer
             // doesn't): the first of these that fits is shown, giving up the key help, then the short key help, then
@@ -4956,7 +5083,7 @@ struct ContentView: View {
         }
         .background(Palette.grid)
         .frame(minWidth: 360)   // the grid column's own minimum; with the details panel open it scrolls rather than reflows
-        .inspector(isPresented: Binding(get: { model.infoOpen }, set: { model.infoOpen = $0 })) {
+        .inspector(isPresented: $model.showInfo) {
             InfoPanel().inspectorColumnWidth(min: 240, ideal: 290, max: 380)
         }
         .onReceive(Timer.publish(every: 15, on: .main, in: .common).autoconnect()) { _ in model.refreshCloud() }
@@ -5000,7 +5127,7 @@ struct ContentView: View {
                              : "Move the \(n) photo\(n == 1 ? "" : "s") marked for removal to the Trash (⌘⌫)")
             }
             ToolbarItem(id: "details", placement: .automatic) {
-                Button { model.infoOpen.toggle() } label: { Label("Details", systemImage: "info.circle") }
+                Button { model.toggleDetails() } label: { Label("Details", systemImage: "info.circle") }
                     .help("Shooting details and file state (I)")
             }
         }
@@ -5121,13 +5248,14 @@ struct ContentView: View {
         case .unmarked: return "Every photo has a mark."
         case .picks: return "Press K on a photo you want to keep."
         case .removing: return "Press X, J or R on a photo to mark what to remove."
-        case .toEdit: return "Press E on a photo you want to edit later. It counts as edited once an Affinity file with its name sits next to it."
+        case .toEdit: return "Press E on a photo you want to edit. It keeps the photo, and counts as edited once an Affinity file with its name sits next to it."
         }
     }
 
     private func handle(_ press: KeyPress) -> KeyPress.Result {
         // Holding an arrow key keeps moving, at the system's key repeat rate, as in the Finder. Every other key acts
         // once per press: a held P would mark and clear the same photo again and again, a held ⌘⌫ would ask twice.
+        if model.trashStep != nil { return .handled }       // the Trash sheet is up: no key marks or moves under it
         let isRepeat = press.phase.contains(.repeat)
         model.arrowRepeating = isRepeat
         if isRepeat, ![KeyEquivalent.leftArrow, .rightArrow, .upArrow, .downArrow].contains(press.key) { return .handled }
@@ -5138,6 +5266,13 @@ struct ContentView: View {
         // Shift-arrows grow the selection from where it started, as in the Finder.
         let extend = press.modifiers.contains(.shift)
         switch press.key {
+        // As in Photos: Delete marks the photo for deletion (here only a mark, undone by ⌘Z; ⌘⌫ moves it), and Home and
+        // End go to the first and last photo, as in any scrolling list.
+        case .delete, .deleteForward:
+            // Not a toggle, unlike X: a second press on a photo already marked must not clear the mark.
+            if model.selection.flatMap({ model.marks[$0] }) != .reject || model.bulk { model.mark(.reject) }
+        case .home: model.jump(toStart: true)
+        case .end: model.jump(toStart: false)
         case .leftArrow: if extend { model.extend(-1, rows: false) } else { model.move(-1) }
         case .rightArrow: if extend { model.extend(1, rows: false) } else { model.move(1) }
         case .upArrow: if extend { model.extend(-1, rows: true) } else { model.moveRow(-1) }
@@ -5149,8 +5284,11 @@ struct ContentView: View {
         case .tab where model.loupe: model.toggleRAW()
         default:
             switch press.characters.lowercased() {
-            case "k", "p":      // P, the key's old name (Pick), still works
-                if press.modifiers.contains(.shift) { model.keepOnlyThisFrame() } else { model.mark(.pick) }
+            case "k", "p", ".":      // P, the key's old name (Pick), still works; "." is Photos' Favorite
+                switch KeepKey.action(characters: press.characters, shift: press.modifiers.contains(.shift)) {
+                case .keepOnlyThisFrame?: model.keepOnlyThisFrame()
+                default: model.mark(.pick)
+                }
             case "x": model.mark(.reject)
             case "j": model.mark(.jpegOnly)
             case "r": model.mark(.rawOnly)
@@ -5159,7 +5297,7 @@ struct ContentView: View {
             case "e": model.toggleEdit()
             case "f": if model.loupe { model.zoomToFocus() } else { model.loupe = true; model.zoomToFocus() }
             case "g": model.showFocus.toggle()
-            case "i": model.infoOpen.toggle()
+            case "i": model.toggleDetails()
             case "z": if model.loupe { model.toggleZoom() } else { model.loupe = true; model.actualSize = true }
             case "s": withAnimation(Motion.stack) { model.toggleStack() }
             default: return .ignored
@@ -5208,6 +5346,9 @@ struct FujiCullApp: App {
                 }
                 Divider()
                 Button("Fit Photos to Window") { model.refit += 1 }.keyboardShortcut("k", modifiers: [.command, .option])
+                Button("Zoom In") { if !model.actualSize { model.toggleZoom() } }.keyboardShortcut("=").disabled(!model.loupe)
+                Button("Zoom Out") { if model.actualSize { model.toggleZoom() } }.keyboardShortcut("-").disabled(!model.loupe)
+                Button("Zoom to Fit") { if model.actualSize { model.toggleZoom() } }.keyboardShortcut("0").disabled(!model.loupe)
                 Divider()
                 Picker("Sort", selection: Binding(get: { model.sortOrder }, set: { model.sortOrder = $0 })) {
                     ForEach(SortOrder.allCases) { o in Text(o.title).tag(o) }
@@ -5236,7 +5377,7 @@ struct FujiCullApp: App {
                 Divider()
                 Button("Add to or Remove from To Edit") { model.toggleEdit() }
                 Button("Open in Affinity") { model.openInAffinity() }
-                Button(model.infoOpen ? "Hide Details" : "Show Details") { model.infoOpen.toggle() }.keyboardShortcut("i")
+                Button(model.infoOpen ? "Hide Details" : "Show Details") { model.toggleDetails() }.keyboardShortcut("i")
                 Button("Show in Finder") { model.showInFinder() }.keyboardShortcut("r", modifiers: [.command, .shift])
                 Divider()
                 Button("Mark All as Sorted") { model.markAllSorted() }.disabled(model.folder == nil)
@@ -5398,6 +5539,69 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+/// For development: FUJI_CULL_ROUNDTRIP=1. Opens full screen, leaves it again, and samples the grid's scroll view (its
+/// frame, its document's size, the column count) every 30 ms from before to a second after leaving. The grid is
+/// identical throughout, or the report says FAIL with what it saw.
+@MainActor
+enum RoundTrip {
+    static func run(window: NSWindow, model: CullModel, done: @escaping (String) -> Void) {
+        func scrollViews(_ v: NSView) -> [NSScrollView] { ((v as? NSScrollView).map { [$0] } ?? []) + v.subviews.flatMap(scrollViews) }
+        func probe() -> String {
+            guard let content = window.contentView,
+                  let sv = scrollViews(content).max(by: { ($0.documentView?.frame.height ?? 0) < ($1.documentView?.frame.height ?? 0) })
+            else { return "no grid" }
+            let d = sv.documentView?.frame.size ?? .zero
+            // The content's height is left out: a lazy grid's is an estimate that moves as rows are realised, whether or
+            // not anything was resized. Width and columns fix the size of every tile.
+            // And where it is scrolled to: a grid rebuilt on the way back starts at the top for a frame or two.
+            return String(format: "scroll view %.0fx%.0f, content %.0f wide, %d columns, scrolled to %.0f", sv.frame.width, sv.frame.height, d.width, model.columns, sv.contentView.bounds.origin.y)
+        }
+        final class Seen: @unchecked Sendable { var list: [String] = []; var pre: [String] = []; var stable = 0; var waited = 0.0; var last = "" }
+        let seen = Seen()
+        let panel = model.showInfo ? "panel open in the grid" : "panel closed in the grid"
+        // First let the grid settle (photos measured, stacks formed, a panel opened by the run slid out): the baseline
+        // is the first state that stays the same for a second.
+        func settle(_ next: @escaping @MainActor () -> Void) {
+            let timer = Timer(timeInterval: 0.2, repeats: true) { t in
+                MainActor.assumeIsolated {
+                    let p = probe()
+                    if p != seen.last { seen.pre.append(p) }
+                    seen.stable = p == seen.last ? seen.stable + 1 : 0
+                    seen.last = p
+                    seen.waited += 0.2
+                    guard seen.stable >= 10 || seen.waited >= 14 else { return }
+                    t.invalidate()
+                    next()
+                }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+        }
+        // Start from a photo well down the grid, so a grid that comes back at the top is seen.
+        let ids = model.shownIDs
+        if ids.count > 40 { model.selection = ids[ids.count * 2 / 3] }
+        settle {
+            seen.list = [probe()]
+            model.loupe = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                model.loupe = false
+                let start = CACurrentMediaTime()
+                let timer = Timer(timeInterval: 0.03, repeats: true) { t in
+                    MainActor.assumeIsolated {
+                        let p = probe()
+                        if p != seen.list.last { seen.list.append(p) }
+                        guard CACurrentMediaTime() - start >= 1.5 else { return }
+                        t.invalidate()
+                        let same = Set(seen.list).count == 1
+                        done("roundtrip (\(panel)): \(same ? "PASS, grid identical before, during and after: " : "FAIL, the grid changed: ")"
+                             + seen.list.joined(separator: " -> ") + "\n  settling beforehand: " + seen.pre.joined(separator: " -> ") + "\n")
+                    }
+                }
+                RunLoop.main.add(timer, forMode: .common)
+            }
+        }
+    }
+}
+
 /// For development: FUJI_CULL_SCROLL_BENCH=8 (with FUJI_CULL_SNAPSHOT) scrolls the grid down and back up at
 /// FUJI_CULL_SCROLL_SPEED points a second (a fast fling, 12000 unless asked) for that many seconds, stepping it from
 /// a 120 Hz timer, and reports how late the main thread let the steps run: what a fast scroll feels like as hitches.
@@ -5516,6 +5720,8 @@ enum SelfSnapshot {
                 }
             }
             if env["FUJI_CULL_SNAPSHOT_LOUPE"] == "burst" { CullModel.current?.snapshotLoupeBurst() }
+            // "loading" (demo only): the loupe with its spinner held on, over the photo's grid thumbnail.
+            if env["FUJI_CULL_SNAPSHOT_LOUPE"] == "loading" { CullModel.current?.loupe = true }
             if let b = env["FUJI_CULL_SNAPSHOT_BULK"] { CullModel.current?.snapshotBulk(b) }
             var report = "window: \(Int(window.frame.width))x\(Int(window.frame.height)) title: \(window.title) subtitle: \(window.subtitle)"
                 + " screen: \(NSScreen.main.map { "\(Int($0.frame.width))x\(Int($0.frame.height))" } ?? "none")\n"
@@ -5609,6 +5815,14 @@ enum SelfSnapshot {
             if let n = Int(env["FUJI_CULL_MARK_BENCH"] ?? ""), let model = CullModel.current {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                     MarkBench.run(model: model, count: n) { r in report += r; done() }
+                }
+                return
+            }
+            // FUJI_CULL_ROUNDTRIP=1 (demo, with FUJI_CULL_SNAPSHOT): into full screen and back, sampling the grid's size
+            // every 30 ms, to show it is the same before, during and after (the panel must not resize it).
+            if env["FUJI_CULL_ROUNDTRIP"] == "1", let model = CullModel.current {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    RoundTrip.run(window: window, model: model) { r in report += r; done() }
                 }
                 return
             }

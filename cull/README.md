@@ -35,17 +35,19 @@ Photos that came in since you last sorted are **new**. By default they come firs
 | Z or click | Large view: fit ↔ 100% (one photo pixel per screen pixel). Drag or scroll to pan, pinch to zoom. The spot is kept when you move to the next photo, to compare a burst |
 | F / G | Large view: 100% at the camera's focus point, or at the sharpest area if the photo has none recorded (other makes, converted JPEGs), saying so / hide or show the focus point frame |
 | Tab | Large view: the RAW, developed by macOS (downloads the RAF; neutral colours, no film simulation) ↔ the JPEG |
-| K | Keep Both: decided, keep it. Moves nothing; it tells "I want this" apart from "not decided yet" (Unmarked) and lists the photo under Kept. (P, its old name, still works) |
+| K or . | Keep Both: decided, keep it. Moves nothing; it tells "I want this" apart from "not decided yet" (Unmarked) and lists the photo under Kept (every keep variant is listed there). P, its old name, still works; "." is Photos' Favorite |
 | ⇧K | On a frame of a burst: keep it and mark every other frame of the burst Delete both (frames you kept, kept as one file, or put on To Edit stay). One ⌘Z takes it back |
-| X | Delete both JPEG and RAW |
+| X or ⌫ | Delete both JPEG and RAW (a mark only, as in Photos; ⌘⌫ is what moves it) |
 | J | Keep the JPEG only (removes the RAF) |
 | R | Keep the RAW only (removes the JPEG) |
 | U or 0 | Clear the mark (pressing the same key again also clears it) |
 | A | Open in Affinity (the RAF, or the JPEG if there's no RAF) |
-| E | Add to or take off To Edit (to find the photo again later) |
+| E | To Edit: a flag on a kept photo. On a photo with no mark it keeps it (Keep Both) too, and one ⌘Z takes both back. Delete both takes it off, and so does clearing the mark |
 | ⌘⌫ | Move everything marked to the Trash, after a summary that lists the files |
 | ⌘Z | Undo the last mark, or put back the files of the last ⌘⌫ (until you quit: undo isn't kept between launches) |
 | I or ⌘I | Details panel: exposure, lens, focal length, ISO, date, focus point, and each file's size and Nextcloud state |
+| Home / End | First / last photo |
+| ⌘= ⌘− ⌘0 | Large view: zoom in (100%) / out / to fit |
 | ⌘R / ⇧⌘R | Reload the folder / Show in Finder |
 
 The details panel (I) also lists the marks, A, ⇧⌘R and E as buttons with their keys, so each key is explained next to the photo it acts on. Holding an arrow key keeps moving.
