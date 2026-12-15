@@ -3037,18 +3037,28 @@ struct SortProgress: View {
 }
 
 /// The progress in the window's toolbar, left of Move to Trash: sorted new photos, or edited photos in To Edit.
+///
+/// With the details panel open the toolbar's trailing items sit over the panel, and the panel's edge would run through
+/// this item (a bare bar and text, with no glass of its own to hide it). So it steps aside and the footer shows it
+/// instead (`inFooter`), leaving Move to Trash and Details alone over the panel, as Apple's inspector windows do.
 struct ToolbarProgress: View {
     @EnvironmentObject var model: CullModel
+    var inFooter = false
 
     var body: some View {
-        // The same place in the grid and in full screen.
-        if model.filter == .toEdit {
+        if inFooter != model.showInfo {
+            EmptyView()
+        } else if model.filter == .toEdit {
             let e = model.editProgress
             Text("\(e.done.formatted()) of \(e.total.formatted()) edited").monospacedDigit()
                 .font(.subheadline).foregroundStyle(.secondary).padding(.horizontal, 4)
                 .help("A photo counts as edited once an Affinity, TIFF or PSD file with its name sits next to it")
         } else {
-            SortProgress(width: 130, stacked: true).fixedSize().padding(.horizontal, 4)
+            if inFooter {
+                SortProgress(width: 90).fixedSize()
+            } else {
+                SortProgress(width: 130, stacked: true).fixedSize().padding(.horizontal, 4)
+            }
         }
     }
 }
@@ -5337,6 +5347,7 @@ struct ContentView: View {
     /// small), so a long message truncates instead of costing the key help; once a layout is chosen it takes the rest.
     private func footer(counts: Bool, keys: KeyHelpSize?) -> some View {
         HStack(spacing: 12) {
+            ToolbarProgress(inFooter: true)
             if countStyle == .footer {
                 if counts { FilterCounts().fixedSize() } else { FilterCounts(onlyShown: true).fixedSize() }
             }
