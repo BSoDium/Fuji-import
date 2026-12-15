@@ -2358,5 +2358,25 @@ class OldAppHelper(unittest.TestCase):
         self.assertFalse((t / "home").exists())
 
 
+class WidgetNote(Importer):
+    """Fuji Keep's widget is told how many files came in; the note never gets in the way of an import."""
+
+    def note(self):
+        return json.loads((self.t / "FujiCull/Widget/imported.json").read_text())
+
+    def test_counts_add_up_and_nothing_is_written_for_zero(self):
+        self.f.HOME_DIR = self.t / "FujiImport"
+        self.f.widget_hint(0)
+        self.assertFalse((self.t / "FujiCull").exists())
+        self.f.widget_hint(3)
+        self.f.widget_hint(2)
+        self.assertEqual(self.note()["files"], 5)
+
+    def test_a_folder_that_cannot_be_written_is_ignored(self):
+        self.f.HOME_DIR = self.t / "FujiImport"
+        (self.t / "FujiCull").write_text("a file where the folder should be")
+        self.f.widget_hint(1)       # must not raise
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

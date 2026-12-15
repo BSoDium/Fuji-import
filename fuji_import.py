@@ -1370,6 +1370,7 @@ def import_card(card, rec, folder, cfg):
                 tmp.unlink()
     backup_state(cfg)
     log(f"{name}: {copied} copied, {len(placed) - copied} already there → {folder}")
+    widget_hint(copied)
     if failed:
         notify(f"⚠️ Don't format your {name}", f"{files(len(failed))} couldn't be copied "
                f"({', '.join(failed[:3])}{'…' if len(failed) > 3 else ''}). Insert the card again to retry.",
@@ -1380,6 +1381,23 @@ def import_card(card, rec, folder, cfg):
                f"uploading to {drive_of(cfg)}.", "progress", rec, review)
     rec["copied"] = copied
     return (placed, keys), not failed
+
+
+def widget_hint(copied):
+    """Tell Fuji Keep's desktop widget how many files were just copied, so it can say so while the app is closed.
+    Only a convenience: any failure is ignored, and nothing about safety depends on it."""
+    if not copied:
+        return
+    try:
+        path = HOME_DIR.parent / "FujiCull/Widget/imported.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            files = int(json.loads(path.read_text()).get("files", 0))
+        except (OSError, ValueError, AttributeError):
+            files = 0
+        path.write_text(json.dumps({"files": files + copied, "at": time.time()}))
+    except Exception as e:
+        log(f"widget note not written: {e}")
 
 
 # ---------------------------------------------------------------- upload confirmation

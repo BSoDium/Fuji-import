@@ -38,6 +38,11 @@ cat > "$APP/Contents/Info.plist" <<'INFO'
   <key>CFBundleVersion</key><string>1</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <!-- fujicull://photo/ID: what a click in the Next Up widget opens. -->
+  <key>CFBundleURLTypes</key><array><dict>
+    <key>CFBundleURLName</key><string>Fuji Keep</string>
+    <key>CFBundleURLSchemes</key><array><string>fujicull</string></array>
+  </dict></array>
 </dict></plist>
 INFO
 # The layered icon (AppIcon.icon, from Icon Composer) needs actool, which comes with Xcode 26 or later. With it,
