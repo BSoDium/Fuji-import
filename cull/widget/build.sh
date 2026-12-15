@@ -36,4 +36,7 @@ swiftc -O -target "$TARGET" -parse-as-library -application-extension -module-nam
     -Xlinker -e -Xlinker _NSExtensionMain CountsView.swift Widget.swift -o "$APPEX/Contents/MacOS/FujiCullWidget"
 sign() { codesign --force --timestamp=none -s "$1" --entitlements widget.entitlements "$APPEX"; }
 sign "${SIGN_IDENTITY:--}" 2>/dev/null || sign -
+# A widget process left over from the previous build is asked to draw with the new files and gets an empty tile
+# ("Bundle version did not match"). Stopping it makes macOS start the new one.
+pkill -x FujiCullWidget 2>/dev/null || true
 echo "widget added"

@@ -68,6 +68,10 @@ jobs:
               snap "$RUNNER_TEMP/shots/before/import-settings-light.png" "$bin" settings
           fi
           ls "$RUNNER_TEMP/shots/after" "$RUNNER_TEMP/shots/before" 2>/dev/null | grep import || echo "no Fuji Import picture"
+      - name: Widget states, drawn by themselves (made-up photos and numbers)
+        run: |
+          swiftc -O -parse-as-library cull/widget/CountsView.swift cull/widget/Preview.swift -o "$RUNNER_TEMP/widget-preview"
+          "$RUNNER_TEMP/widget-preview" render "$RUNNER_TEMP/shots/after/widgets"
       - name: Pictures in the log too (JPEG, base64 in chunks), for reviewers who can't download artifacts
         run: |
           cd "$RUNNER_TEMP/shots"

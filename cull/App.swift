@@ -765,6 +765,13 @@ final class CullModel: ObservableObject {
         autoSelecting = false
     }
 
+    /// A click on a photo in the Next Up widget: show it, whatever the filter, inside its stack if it is in one.
+    func openFromWidget(_ id: String) {
+        guard photos.contains(where: { $0.id == id }), !trashBusy else { return }
+        if filter != .all { filter = .all }
+        selection = entries.first { $0.photos.contains(id) }?.id ?? id
+    }
+
     // MARK: New and sorted
 
     private func loadReview() {
@@ -5667,6 +5674,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// `open -a "Fuji Cull" FOLDER`, as Fuji Import's Review Photos button does: opens FOLDER as Open Folder… would
     /// (ignored while files move to the Trash). At launch, after the folder the app would have opened by itself.
     func application(_ sender: NSApplication, open urls: [URL]) {
+        // fujicull://photo/ID, from a click on a photo in the Next Up widget; fujicull://open only brings the app up.
+        if let link = urls.first(where: { $0.scheme == "fujicull" }) {
+            MainActor.assumeIsolated {
+                NSApp.activate(ignoringOtherApps: true)
+                if link.host == "photo" { CullModel.current?.openFromWidget(String(link.path.dropFirst())) }
+            }
+            return
+        }
         guard let folder = urls.first(where: { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true })
         else { return }
         MainActor.assumeIsolated {
