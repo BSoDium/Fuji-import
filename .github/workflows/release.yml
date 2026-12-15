@@ -4,12 +4,12 @@
 # Downloads:
 #   Fuji-Import-<version>.zip  the installer: "Install Fuji Import.command" plus the source it builds on the user's Mac
 #                              (the importer needs the Python of Apple's Command Line Tools there anyway)
-#   Fuji-Cull-<version>.zip    the Fuji Cull app, built here (Apple silicon), only when cull/ is in the commit
+#   Fuji-Keep-<version>.zip    the Fuji Keep app, built here (Apple silicon), only when cull/ is in the commit
 #   SHA256SUMS.txt             checksums of the above
 #
-# Signing: without the secrets below, Fuji Cull is signed "ad-hoc" (no Apple identity), so macOS asks the user to
+# Signing: without the secrets below, Fuji Keep is signed "ad-hoc" (no Apple identity), so macOS asks the user to
 # allow it once in System Settings > Privacy & Security > Open Anyway (the README explains this). With a paid Apple
-# Developer account, add these repository secrets and Fuji Cull is signed with Developer ID and notarized instead,
+# Developer account, add these repository secrets and Fuji Keep is signed with Developer ID and notarized instead,
 # so it opens without that step (not tried yet: check the first notarized download on a second Mac):
 #   MACOS_CERT_P12_BASE64   a "Developer ID Application" certificate with its key, exported as .p12, base64-encoded
 #   MACOS_CERT_PASSWORD     the .p12's password
@@ -35,7 +35,7 @@ concurrency:
 
 jobs:
   release:
-    runs-on: macos-26   # Fuji Cull uses macOS 26 APIs, so it needs the macOS 26 SDK
+    runs-on: macos-26   # Fuji Keep uses macOS 26 APIs, so it needs the macOS 26 SDK
     timeout-minutes: 40
     env:
       HAS_SIGNING: ${{ secrets.MACOS_CERT_P12_BASE64 != '' && secrets.NOTARY_KEY_P8_BASE64 != '' }}
@@ -81,22 +81,22 @@ jobs:
           chmod +x "$d"/*.command "$d"/*.sh "$d/fuji_import.py"
           ditto -c -k --keepParent "$d" "dist/Fuji-Import-$VERSION.zip"
 
-      - name: Is Fuji Cull in this commit?
+      - name: Is Fuji Keep in this commit?
         id: cull
-        run: '[ -f cull/build.sh ] && echo present=true >> "$GITHUB_OUTPUT" || echo "No cull/ here: no Fuji Cull download."'
+        run: '[ -f cull/build.sh ] && echo present=true >> "$GITHUB_OUTPUT" || echo "No cull/ here: no Fuji Keep download."'
 
-      - name: Build and test Fuji Cull
+      - name: Build and test Fuji Keep
         if: steps.cull.outputs.present == 'true'
         run: |
           cull/build.sh test
           cull/build.sh
-          app="cull/build/Fuji Cull.app"
+          app="cull/build/Fuji Keep.app"
           /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$app/Contents/Info.plist"
           /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${{ github.run_number }}" "$app/Contents/Info.plist"
           cull/widget/build.sh "$app"      # again, so the widget carries the release's version
           codesign --force -s - "$app"     # Info.plist changed: sign again (ad-hoc; replaced below when secrets exist)
 
-      - name: Sign with Developer ID and notarize Fuji Cull
+      - name: Sign with Developer ID and notarize Fuji Keep
         if: steps.cull.outputs.present == 'true' && env.HAS_SIGNING == 'true'
         env:
           CERT: ${{ secrets.MACOS_CERT_P12_BASE64 }}
@@ -115,7 +115,7 @@ jobs:
           security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
           identity=$(security find-identity -v -p codesigning "$kc" | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -n 1)
           [ -n "$identity" ] || { echo "No Developer ID Application identity in the certificate"; exit 1; }
-          app="cull/build/Fuji Cull.app"
+          app="cull/build/Fuji Keep.app"
           codesign --force --options runtime --timestamp -s "$identity" \
               --entitlements cull/widget/widget.entitlements "$app/Contents/PlugIns/FujiCullWidget.appex"
           codesign --force --options runtime --timestamp -s "$identity" "$app"
@@ -127,11 +127,11 @@ jobs:
           rm -f "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/notary.p8"
           security delete-keychain "$kc"
 
-      - name: Package Fuji Cull
+      - name: Package Fuji Keep
         if: steps.cull.outputs.present == 'true'
         run: |
-          codesign --verify --deep --strict "cull/build/Fuji Cull.app"
-          ditto -c -k --keepParent "cull/build/Fuji Cull.app" "dist/Fuji-Cull-$VERSION.zip"
+          codesign --verify --deep --strict "cull/build/Fuji Keep.app"
+          ditto -c -k --keepParent "cull/build/Fuji Keep.app" "dist/Fuji-Keep-$VERSION.zip"
 
       - name: Create the draft release
         env:
@@ -140,12 +140,12 @@ jobs:
         run: |
           cd dist && shasum -a 256 *.zip > SHA256SUMS.txt && cat SHA256SUMS.txt && cd ..
           if [ "$HAS_SIGNING" = true ] && [ "$CULL" = true ]; then
-            signed="Fuji Cull is signed with an Apple Developer ID and notarized by Apple. The installer is not: the first time, macOS blocks it until you click Open Anyway in System Settings ▸ Privacy & Security, or run one Terminal command ([how](https://github.com/${GITHUB_REPOSITORY}#opening-a-downloaded-app-or-installer))."
+            signed="Fuji Keep is signed with an Apple Developer ID and notarized by Apple. The installer is not: the first time, macOS blocks it until you click Open Anyway in System Settings ▸ Privacy & Security, or run one Terminal command ([how](https://github.com/${GITHUB_REPOSITORY}#opening-a-downloaded-app-or-installer))."
           else
-            signed="Fuji Cull and the installer are not registered with Apple: the first time, macOS blocks them until you click Open Anyway in System Settings ▸ Privacy & Security, or run one Terminal command ([how](https://github.com/${GITHUB_REPOSITORY}#opening-a-downloaded-app-or-installer))."
+            signed="Fuji Keep and the installer are not registered with Apple: the first time, macOS blocks them until you click Open Anyway in System Settings ▸ Privacy & Security, or run one Terminal command ([how](https://github.com/${GITHUB_REPOSITORY}#opening-a-downloaded-app-or-installer))."
           fi
-          cull_line="- **Fuji-Cull-$VERSION.zip**: the Fuji Cull app (preview; macOS 14 or later, Apple silicon). Unzip it and drag Fuji Cull into Applications."
-          [ "$CULL" = true ] || cull_line="- Fuji Cull is not in this release yet."
+          cull_line="- **Fuji-Keep-$VERSION.zip**: the Fuji Keep app (preview; macOS 14 or later, Apple silicon). Unzip it and drag Fuji Keep into Applications."
+          [ "$CULL" = true ] || cull_line="- Fuji Keep is not in this release yet."
           cat > "$RUNNER_TEMP/notes.md" <<EOF
           ## Downloads
 

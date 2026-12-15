@@ -63,8 +63,9 @@ CARD_BUSES = {"Secure Digital"} | set(filter(None, os.environ.get("FUJI_IMPORT_C
 # reason (the folder moved) keeps whatever the file has for them, so a change made meanwhile is never undone.
 SETTINGS = ("eject_when_done", "eject_when_copied", "after_import")
 EJECT_CHOICES = {"copied": (True, True), "safe": (True, False), "never": (False, True)}
-AFTER_IMPORT = ("button", "open", "none")   # Review Photos button (default), open Fuji Cull at once, or nothing
-CULL_APP = "Fuji Cull"
+AFTER_IMPORT = ("button", "open", "none")   # Review Photos button (default), open Fuji Keep at once, or nothing
+CULL_APP = "Fuji Keep"
+CULL_BUNDLE_ID = "local.fuji-cull"   # unchanged by the rename, and what finds the app whatever its file is called
 
 
 class CardGone(Exception):
@@ -90,7 +91,7 @@ def notify(headline, detail="", kind="start", card=None, actions=()):
     kind: start (banner), progress (silent update), safe (banner + sound), problem (an alert that stays until it is
     closed, because a missed problem must not lead to a formatted card; the card's notification is only updated
     quietly, so the problem is not shown twice).
-    actions: buttons, as "review=<folder>" (Review Photos, opens Fuji Cull there) or "eject=<card id>" (Eject Card).
+    actions: buttons, as "review=<folder>" (Review Photos, opens Fuji Keep there) or "eject=<card id>" (Eject Card).
     An older Fuji Import.app ignores them; the plain fallback has none."""
     problem = kind == "problem"
     log(("PROBLEM: " if problem else "") + headline + (f". {detail}" if detail else "")
@@ -978,7 +979,7 @@ def when(t):
 
 
 def card_actions(rec, cfg, result=None):
-    """Buttons on a card's notification. Review Photos once photos from it were copied (opens Fuji Cull on the
+    """Buttons on a card's notification. Review Photos once photos from it were copied (opens Fuji Keep on the
     folder; "after_import": "open" opens it at once instead, "none" offers nothing). Eject Card while the card is
     still in because ejecting is left to the person: the button ejects it, and never makes it safe to format."""
     acts = []
@@ -1189,7 +1190,7 @@ def refresh_cards(cfg, quiet=False):
     return data
 
 
-# ---------------------------------------------------------------- cards with no photos, Eject Card, Fuji Cull
+# ---------------------------------------------------------------- cards with no photos, Eject Card, Fuji Keep
 
 def card_like(vol, info):
     """A card in a reader (or a camera), as opposed to a USB stick that happens to be FAT: it has a DCIM folder, or
@@ -1315,11 +1316,11 @@ def eject_asked(cid, cfg):
 
 
 def open_cull(folder):
-    """after_import "open": Fuji Cull comes up on the folder the photos were just copied to."""
+    """after_import "open": Fuji Keep comes up on the folder the photos were just copied to."""
     log(f"Opening {CULL_APP} on {folder}")
     if QUIET:
         return
-    r = subprocess.run(["open", "-a", CULL_APP, str(folder)], capture_output=True, text=True)
+    r = subprocess.run(["open", "-b", CULL_BUNDLE_ID, str(folder)], capture_output=True, text=True)
     if r.returncode:
         log(f"Could not open {CULL_APP}: {(r.stderr or r.stdout).strip()}")
 
@@ -1383,7 +1384,7 @@ def import_card(card, rec, folder, cfg):
 
 
 def widget_hint(copied):
-    """Tell Fuji Cull's desktop widget how many files were just copied, so it can say so while the app is closed.
+    """Tell Fuji Keep's desktop widget how many files were just copied, so it can say so while the app is closed.
     Only a convenience: any failure is ignored, and nothing about safety depends on it."""
     if not copied:
         return

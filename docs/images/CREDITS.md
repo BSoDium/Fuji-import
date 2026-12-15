@@ -1,6 +1,6 @@
 # Photo credits
 
-The screenshots in this folder show Fuji Cull's demo library (Help ▸ Open Demo Library) filled with free sample photos from [Pexels](https://www.pexels.com), used under the [Pexels License](https://www.pexels.com/license/) (free to use, attribution not required, but given here with thanks). The photos themselves are not part of this repository, and none of them are the maintainer's own.
+The screenshots in this folder show Fuji Keep's demo library (Help ▸ Open Demo Library) filled with free sample photos from [Pexels](https://www.pexels.com), used under the [Pexels License](https://www.pexels.com/license/) (free to use, attribution not required, but given here with thanks). The photos themselves are not part of this repository, and none of them are the maintainer's own.
 
 The app's window, icons and text are this project's own, under its [MIT License](../../LICENSE). File names (DSCF…) and camera details in the screenshots are made up by the demo.
 

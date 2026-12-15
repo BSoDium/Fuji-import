@@ -241,7 +241,7 @@ private struct Empty: View {
     let counts: Counts?
     var body: some View {
         if counts == nil {
-            Message(symbol: "photo.on.rectangle.angled", title: "Open Fuji Cull", detail: "to count your photos")
+            Message(symbol: "photo.on.rectangle.angled", title: "Open Fuji Keep", detail: "to count your photos")
         } else {
             Message(symbol: "photo", title: "No Photos to Sort")
         }
@@ -371,7 +371,7 @@ struct NextUpView: View {
 
     @ViewBuilder private func gallery(_ next: [Counts.Next]) -> some View {
         if next.isEmpty {
-            Message(symbol: "photo.on.rectangle", title: "Nothing to Show Yet", detail: "Open Fuji Cull to see what's next")
+            Message(symbol: "photo.on.rectangle", title: "Nothing to Show Yet", detail: "Open Fuji Keep to see what's next")
         } else if large {
             VStack(spacing: Metrics.gap) {
                 PhotoRow(items: [next[0]], thumbnails: thumbnails, linked: linked)

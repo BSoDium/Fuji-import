@@ -1,4 +1,4 @@
-// Fuji Cull's icon, from the hand-drawn source in icon/fuji-cull-icon.svg (exported from icon/fuji-cull-icon.af
+// Fuji Keep's icon, from the hand-drawn source in icon/fuji-cull-icon.svg (exported from icon/fuji-cull-icon.af
 // with Affinity's "SVG (for export)"). Run from this folder:
 //   swift make_icon.swift <out.iconset>               draw the flat fallback icon (build.sh does this)
 //   swift make_icon.swift --layers AppIcon.icon/Assets    rewrite the Icon Composer layers after editing the drawing

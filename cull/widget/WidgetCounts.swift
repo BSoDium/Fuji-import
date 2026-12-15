@@ -1,5 +1,5 @@
 // The app's side of the desktop widget: writes how many photos are sorted and left to sort, and asks macOS to redraw.
-// Compiled into Fuji Cull; the widget itself is Widget.swift. See README.md.
+// Compiled into Fuji Keep; the widget itself is Widget.swift. See README.md.
 import AppKit
 import Combine
 import ImageIO

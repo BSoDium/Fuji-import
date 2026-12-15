@@ -45,12 +45,12 @@ jobs:
         run: tests/run.sh
 
   cull-macos:
-    name: Fuji Cull build and core tests (macOS)
+    name: Fuji Keep build and core tests (macOS)
     runs-on: macos-26   # the app uses macOS 26 APIs (Liquid Glass), so it needs the macOS 26 SDK
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
-      - name: Is Fuji Cull in this commit?
+      - name: Is Fuji Keep in this commit?
         id: cull
         run: '[ -f cull/build.sh ] && echo present=true >> "$GITHUB_OUTPUT" || echo "No cull/ here: skipped."'
       - name: Tool versions

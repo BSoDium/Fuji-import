@@ -1,4 +1,4 @@
-// Fuji Cull's desktop widgets, from what the app last wrote (WidgetCounts.swift): Sorting (a ring and the counts)
+// Fuji Keep's desktop widgets, from what the app last wrote (WidgetCounts.swift): Sorting (a ring and the counts)
 // and Next Up (the next photos to look at).
 import SwiftUI
 import WidgetKit

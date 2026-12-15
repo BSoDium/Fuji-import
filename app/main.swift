@@ -7,8 +7,8 @@
 //                                    show or update a notification. A notification with the same ID replaces the
 //                                    previous one, so each card keeps a single, up-to-date notification.
 //                                    KIND: start (banner), progress (silent update), safe / problem (banner + sound).
-//                                    review=FOLDER: a Review Photos button, which opens Fuji Cull on FOLDER (only if
-//                                    Fuji Cull is installed). eject=CARD: an Eject Card button (fuji_import.py --eject).
+//                                    review=FOLDER: a Review Photos button, which opens Fuji Keep on FOLDER (only if
+//                                    Fuji Keep is installed). eject=CARD: an Eject Card button (fuji_import.py --eject).
 //                                    Exit 2: notifications not allowed.
 //   Fuji Import alert TITLE BODY     a warning alert in Fuji Import's own name and icon, for a problem that must not be
 //                                    missed (a notification can be). Exit 0 once it is closed.
@@ -69,7 +69,7 @@ func notify() -> Never {
         let parts = a.split(separator: "=", maxSplits: 1).map(String.init)
         if parts.count == 2, ["review", "eject"].contains(parts[0]) { info[parts[0]] = parts[1] }
     }
-    if cullURL == nil { info["review"] = nil }      // no Fuji Cull here: no button that can't work
+    if cullURL == nil { info["review"] = nil }      // no Fuji Keep here: no button that can't work
     let done = DispatchSemaphore(value: 0)
     var status: Int32 = 0
     center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
@@ -260,7 +260,7 @@ final class SettingsCloser: NSObject, NSWindowDelegate {
 func showSettings(looking: Bool) {
     let ejects = [("copied", "When copied to this Mac"), ("safe", "When safe to format"),
                   ("never", "Never")]
-    let afters = [("button", "Show Review Photos button"), ("open", "Open Fuji Cull"),
+    let afters = [("button", "Show Review Photos button"), ("open", "Open Fuji Keep"),
                   ("none", "Do nothing")]
     let current = importerOutput(["--settings"])
         .flatMap { (try? JSONSerialization.jsonObject(with: Data($0.utf8))) as? [String: String] }
@@ -334,8 +334,8 @@ func showSettings(looking: Bool) {
     after.isEnabled = hasCull
     if current != nil {             // an importer without settings: the heading alone
         views += [row("Eject cards", eject, note: "Ejected doesn't mean safe to format. Wait for the notification."),
-                  row("After import", after, note: hasCull ? "Sort new photos in Fuji Cull while they upload."
-                                                           : "Fuji Cull isn't installed.")]
+                  row("After import", after, note: hasCull ? "Sort new photos in Fuji Keep while they upload."
+                                                           : "Fuji Keep isn't installed.")]
     }
     views.append(footer)
     let content = NSStackView(views: views)

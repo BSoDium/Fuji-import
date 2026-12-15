@@ -4,14 +4,14 @@
 
 <p align="center">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/cull-grid-dark.jpg">
-  <img src="docs/images/cull-grid-light.jpg" alt="Fuji Cull window: a grid of photos, some marked Keep JPEG only, Keep RAW only or Delete both, with filters along the top and a Move 482 to Trash button" width="900">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/keep-grid-dark.jpg">
+  <img src="docs/images/keep-grid-light.jpg" alt="Fuji Keep window: a grid of photos, some marked Pick, To Edit or Delete both, with filters along the top and a Move 479 to Trash button" width="900">
 </picture>
 </p>
 
 - 📥 **Imports on its own.** Insert an SD card and new photos are copied to your Nextcloud folder, each one checked against the card.
 - ✅ **Tells you when it's safe.** One notification per card follows the upload and says "safe to format" only once every photo is on the server.
-- 🗂️ **Helps you keep the best.** The companion app, [Fuji Cull](#fuji-cull-preview) (above), shows each JPEG and RAW as one photo: keep both, one, or neither with a single key, then move the rest to the Trash.
+- 🗂️ **Helps you keep the best.** The companion app, [Fuji Keep](#fuji-keep-preview) (above), shows each JPEG and RAW as one photo: keep both, one, or neither with a single key, then move the rest to the Trash.
 
 <p align="center">
 <a href="https://github.com/BSoDium/Fuji-import/releases/latest"><b>⬇&nbsp;Download for Mac</b></a>&nbsp;&nbsp;·&nbsp;&nbsp;free&nbsp;&nbsp;·&nbsp;&nbsp;<a href="#install">How to install</a>
@@ -48,7 +48,7 @@ You can delete the downloaded folder afterwards. To update later, download the n
 
 ### Opening a downloaded app or installer
 
-**Why macOS blocks it:** Fuji Import and Fuji Cull are free and aren't signed by Apple, because that needs a paid Apple developer account, which this hobby project doesn't have. So macOS can't tell who made them and blocks each one the first time you open it, with a message like:
+**Why macOS blocks it:** Fuji Import and Fuji Keep are free and aren't signed by Apple, because that needs a paid Apple developer account, which this hobby project doesn't have. So macOS can't tell who made them and blocks each one the first time you open it, with a message like:
 
 > **"Install Fuji Import" Not Opened**
 > Apple could not verify "Install Fuji Import" is free of malware that may harm your Mac or compromise your privacy.
@@ -60,7 +60,7 @@ Click **Done**, not *Move to Trash* (*Move to Bin*). Then use **one** of the two
 Works on macOS 15 Sequoia, macOS 26 Tahoe and macOS 27.
 
 1. Open **Apple menu ▸ System Settings ▸ Privacy & Security**.
-2. Scroll down to **Security**. You'll see *"Install Fuji Import" was blocked to protect your Mac* (or *"Fuji Cull" was blocked…*). Click **Open Anyway** next to it.
+2. Scroll down to **Security**. You'll see *"Install Fuji Import" was blocked to protect your Mac* (or *"Fuji Keep" was blocked…*). Click **Open Anyway** next to it.
    The button only shows for about an hour after you tried to open the file. If it isn't there, double-click the file again, click **Done**, and come back.
 3. macOS asks once more. Click **Open Anyway**, then enter your Mac password (or use Touch ID).
 
@@ -79,10 +79,10 @@ This removes the "downloaded from the internet" mark that macOS puts on these fi
    xattr -dr com.apple.quarantine ~/Downloads/"Fuji Import"
    ```
 
-   For Fuji Cull, once it's in Applications:
+   For Fuji Keep, once it's in Applications:
 
    ```sh
-   xattr -dr com.apple.quarantine "/Applications/Fuji Cull.app"
+   xattr -dr com.apple.quarantine "/Applications/Fuji Keep.app"
    ```
 
    Folder somewhere else? Type `xattr -dr com.apple.quarantine ` (with the space at the end), drag the folder or app from the Finder into the Terminal window, and press Return.
@@ -107,11 +107,11 @@ Headlines are short and lead with the verdict, because a banner shows its title 
 
 Only "safe to format" and problems make a sound. If you close the lid or lose the connection, Fuji Import carries on where it left off.
 
-Once photos are copied, the notification has a **Review Photos** button, which opens [Fuji Cull](#fuji-cull-preview) on them (when it is installed) so you can sort them while they upload. A card left in because you eject cards yourself gets an **Eject Card** button. When the button ejects the card, its notification quietly updates to say so (still "Don't format" until it is safe to format), without a second banner; only a card that couldn't be ejected is told about again. Ejecting a card never makes it safe to format: wait for "safe to format".
+Once photos are copied, the notification has a **Review Photos** button, which opens [Fuji Keep](#fuji-keep-preview) on them (when it is installed) so you can sort them while they upload. A card left in because you eject cards yourself gets an **Eject Card** button. When the button ejects the card, its notification quietly updates to say so (still "Don't format" until it is safe to format), without a second banner; only a card that couldn't be ejected is told about again. Ejecting a card never makes it safe to format: wait for "safe to format".
 
 **To check where things stand,** open **Fuji Import** from Spotlight or `Applications` in your home folder. It imports any card that's in, and tells you whether uploads are finished.
 
-**To change when cards are ejected** (as soon as they are copied, only once safe to format, or never), **or what happens once photos are copied** (a Review Photos button, Fuji Cull opening by itself, or nothing), open **Fuji Import**: its window has both choices.
+**To change when cards are ejected** (as soon as they are copied, only once safe to format, or never), **or what happens once photos are copied** (a Review Photos button, Fuji Keep opening by itself, or nothing), open **Fuji Import**: its window has both choices.
 
 ### Formatting the right card
 
@@ -123,11 +123,13 @@ On the X-T4: playback shows the slot and the photo number (`101-1122`) at the to
 
 If you take new photos on a card, it is no longer safe to format until those are imported and uploaded too.
 
-## Fuji Cull (preview)
+## Fuji Keep (preview)
 
-Fuji Cull is a separate app for going through the photos Fuji Import brought in. It shows each JPEG and RAW pair as one photo, and lets you keep both, only the JPEG, only the RAW, or neither, with one key each. Marked photos only go to the Trash when you say so, after a summary, and ⌘Z puts them back.
+Fuji Keep is a separate app for going through the photos Fuji Import brought in. It shows each JPEG and RAW pair as one photo, and lets you keep both, only the JPEG, only the RAW, or neither, with one key each. Marked photos only go to the Trash when you say so, after a summary, and ⌘Z puts them back.
 
 It never deletes a photo that hasn't finished uploading, so it can't undo a "safe to format".
+
+*Fuji Keep used to be called Fuji Cull. Your marks and settings carry over. If you still have **Fuji Cull.app** in Applications, drag it to the Trash once Fuji Keep is in.*
 
 *The grid at the top of this page: each tile shows whether its JPEG and RAW will be kept, bursts fold into stacks (the small number on a tile), and the bar at the top right shows how many new photos you've sorted.*
 
@@ -136,8 +138,8 @@ It never deletes a photo that hasn't finished uploading, so it can't undo a "saf
 <td width="50%">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/cull-full-screen-dark.jpg">
-  <img src="docs/images/cull-full-screen-light.jpg" alt="A single photo shown large, with its file name and RAW label below">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/keep-full-screen-dark.jpg">
+  <img src="docs/images/keep-full-screen-light.jpg" alt="A single photo shown large, with its file name and RAW label below">
 </picture>
 
 *Space shows one photo large. Z zooms to 100% to check focus, Tab switches between the JPEG and the RAW.*
@@ -146,8 +148,8 @@ It never deletes a photo that hasn't finished uploading, so it can't undo a "saf
 <td width="50%">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/cull-trash-dark.jpg">
-  <img src="docs/images/cull-trash-light.jpg" alt="The Move to Trash summary: how many photos lose both files, their RAW or their JPEG, with thumbnails and Cancel and Move to Trash buttons">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/keep-trash-dark.jpg">
+  <img src="docs/images/keep-trash-light.jpg" alt="The Move to Trash summary: how many photos lose both files, their RAW or their JPEG, with thumbnails and Cancel and Move to Trash buttons">
 </picture>
 
 *Nothing is deleted until you say so. Move to Trash first shows exactly what will go, and ⌘Z puts it back.*
@@ -157,19 +159,19 @@ It never deletes a photo that hasn't finished uploading, so it can't undo a "saf
 </table>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/cull-welcome-dark.jpg">
-  <img src="docs/images/cull-welcome-light.jpg" alt="The welcome sheet explaining the keys: look through photos, decide on each one, set aside the ones to edit, clean up when done" width="720">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/keep-welcome-dark.jpg">
+  <img src="docs/images/keep-welcome-light.jpg" alt="The welcome sheet explaining the keys: look through photos, decide on each one, set aside the ones to edit, clean up when done" width="720">
 </picture>
 
-*The first time you open it, Fuji Cull explains its handful of keys.*
+*The first time you open it, Fuji Keep explains its handful of keys.*
 
 <sub>Screenshots of the demo library, with free sample photos from Pexels ([credits](docs/images/CREDITS.md)). Your own photos never leave your Mac or Nextcloud.</sub>
 
-Fuji Cull is still a preview: it needs macOS 14 or later and a Mac with Apple silicon (M1 or later). To try it, download **Fuji-Cull-….zip** from the [latest release](https://github.com/BSoDium/Fuji-import/releases/latest), drag **Fuji Cull** into Applications, and open it as described in [Opening a downloaded app](#opening-a-downloaded-app-or-installer) (System Settings, or the Fuji Cull line for Terminal). If a release has no Fuji Cull download, it isn't ready yet.
+Fuji Keep is still a preview: it needs macOS 14 or later and a Mac with Apple silicon (M1 or later). To try it, download **Fuji-Keep-….zip** from the [latest release](https://github.com/BSoDium/Fuji-import/releases/latest) (releases before 1.2 call it **Fuji-Cull-….zip**, and the app inside is named Fuji Cull), drag **Fuji Keep** into Applications, and open it as described in [Opening a downloaded app](#opening-a-downloaded-app-or-installer) (System Settings, or the Fuji Keep line for Terminal). If a release has no Fuji Keep download, it isn't ready yet.
 
-**Desktop widget.** Fuji Cull comes with a widget showing how many photos are left to sort. Open the app once, then right-click the desktop, choose **Edit Widgets** and search "Fuji". The numbers update while Fuji Cull is open.
+**Desktop widget.** Fuji Keep comes with a widget showing how many photos are left to sort. Open the app once, then right-click the desktop, choose **Edit Widgets** and search "Fuji". The numbers update while Fuji Keep is open.
 
-Fuji Cull isn't set up by the Fuji Import installer. More about it, and its keyboard keys, in [cull/README.md](cull/README.md).
+Fuji Keep isn't set up by the Fuji Import installer. More about it, and its keyboard keys, in [cull/README.md](cull/README.md).
 
 **Try it on a copy first.** *Help ▸ Open Demo Library* opens a library of made-up photos to practise on, without touching yours.
 
@@ -186,6 +188,6 @@ Double-click **Uninstall Fuji Import** in the downloaded folder. Your photos, an
 
 ## License and trademarks
 
-Fuji Import and Fuji Cull are free software under the [MIT License](LICENSE). They come with no warranty: keep a second copy of photos that matter.
+Fuji Import and Fuji Keep are free software under the [MIT License](LICENSE). They come with no warranty: keep a second copy of photos that matter.
 
 This is an independent hobby project. It is **not made, endorsed or supported by FUJIFILM Corporation** or by Nextcloud GmbH. Fujifilm, X-T4 and Nextcloud are trademarks of their owners and are used here only to say what the software works with. The app icons are original artwork, not Fujifilm's logo.

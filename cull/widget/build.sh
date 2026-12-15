@@ -1,5 +1,5 @@
 #!/bin/bash
-# widget/build.sh "path/to/Fuji Cull.app": builds the widget and puts it in the app's PlugIns, with the app's version.
+# widget/build.sh "path/to/Fuji Keep.app": builds the widget and puts it in the app's PlugIns, with the app's version.
 # Run it before signing the app. It signs the widget ad-hoc unless SIGN_IDENTITY names another identity.
 set -euo pipefail
 APP="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
@@ -18,8 +18,8 @@ cat > "$APPEX/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>CFBundleIdentifier</key><string>$ID.widget</string>
-  <key>CFBundleName</key><string>Fuji Cull</string>
-  <key>CFBundleDisplayName</key><string>Fuji Cull</string>
+  <key>CFBundleName</key><string>Fuji Keep</string>
+  <key>CFBundleDisplayName</key><string>Fuji Keep</string>
   <key>CFBundleExecutable</key><string>FujiCullWidget</string>
   <key>CFBundlePackageType</key><string>XPC!</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>

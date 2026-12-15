@@ -1,4 +1,4 @@
-# Before/after screenshots of Fuji Cull (and the Fuji Import alert) for a pull request that changes them, on macOS 27
+# Before/after screenshots of Fuji Keep (and the Fuji Import alert) for a pull request that changes them, on macOS 27
 # with the Xcode 27 SDK. Demo library only: generated photos, nothing real. The pictures are an artifact of the run.
 name: Screenshots
 
@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   screenshots:
-    name: Fuji Cull screenshots (macOS 27)
+    name: Fuji Keep screenshots (macOS 27)
     runs-on: xcode-27
     timeout-minutes: 45
     steps:
@@ -35,10 +35,11 @@ jobs:
           git worktree add "$RUNNER_TEMP/before" "${{ github.event.pull_request.base.sha }}"
           "$RUNNER_TEMP/before/cull/build.sh"
       - name: Screenshots, after
-        run: cull/snapshots.sh "cull/build/Fuji Cull.app" "$RUNNER_TEMP/shots/after" new
+        run: cull/snapshots.sh "cull/build/Fuji Keep.app" "$RUNNER_TEMP/shots/after" new
       - name: Screenshots, before
         if: github.event_name == 'pull_request'
-        run: cull/snapshots.sh "$RUNNER_TEMP/before/cull/build/Fuji Cull.app" "$RUNNER_TEMP/shots/before"
+        # the base branch may still call its app Fuji Cull
+        run: cull/snapshots.sh "$(ls -d "$RUNNER_TEMP"/before/cull/build/*.app | head -n 1)" "$RUNNER_TEMP/shots/before"
       - name: Fuji Import alert, drawn by itself
         run: |
           # A throwaway bundle in the runner's temp folder, laid out as install.sh makes it, so the alert has its icon.
