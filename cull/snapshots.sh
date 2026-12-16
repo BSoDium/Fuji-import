@@ -48,6 +48,10 @@ for look in light dark; do
     shot scroll-label "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_SCRUB=0.45
     shot loupe-loading "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_LOUPE=loading
     shot details "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_INFO=1
+    # Narrow windows: the toolbar, filter bar and status bar when the width runs out (with and without Details).
+    shot narrow "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_BENCH_MARKS=0.5 FUJI_CULL_SNAPSHOT_WIDTH=820
+    shot details-narrow "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_BENCH_MARKS=0.5 FUJI_CULL_SNAPSHOT_INFO=1 FUJI_CULL_SNAPSHOT_WIDTH=980
+    shot selected "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_BULK=select
     if [ "$look" = light ]; then
         shot roundtrip "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_ROUNDTRIP=1
         shot roundtrip-panel "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_INFO=1 FUJI_CULL_ROUNDTRIP=1
@@ -60,6 +64,7 @@ for look in light dark; do
     if [ "$HOOKS" = new ]; then
         shot welcome "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_WELCOME=1
         shot settings "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_SETTINGS=1
+        shot keys "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_KEYS=1
     fi
 done
 

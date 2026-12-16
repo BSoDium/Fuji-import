@@ -414,7 +414,7 @@ final class CullModel: ObservableObject {
     /// on every frame of the animation (and the grid is laid out once, not thirty times).
     @Published private(set) var panelClosing = false
     private var panelClosingRun = 0
-    /// The keyboard shortcuts popover (footer button, Help ▸ Keyboard Shortcuts).
+    /// The keyboard shortcuts sheet (Help ▸ Keyboard Shortcuts, ⌘/).
     @Published var showKeys = false
     /// The welcome sheet: shown once at first launch, and from Help ▸ Welcome to Fuji Keep.
     @Published var showWelcome = false
@@ -4248,6 +4248,69 @@ struct ProgressToolbarItem: CustomizableToolbarContent {
     }
 }
 
+/// A gap between two groups of toolbar items, so each group gets its own glass capsule on macOS 26 and later.
+struct GroupGap: CustomizableToolbarContent {
+    let id: String
+
+    var body: some CustomizableToolbarContent {
+        if #available(macOS 26, *) {
+            ToolbarSpacer(.fixed)
+        } else {
+            ToolbarItem(id: id, placement: .automatic) { Color.clear.frame(width: 4, height: 1) }
+                .customizationBehavior(.disabled)
+        }
+    }
+}
+
+/// The window's status bar, as the Finder's: one quiet line about what the window holds. On the leading side what the
+/// grid shows ("1,500 photos over 5 days · 46 stacks"), or how many are selected; on the trailing side what the last
+/// action did, or what went wrong, which a long message truncates rather than wrapping. No key hints: they are in
+/// Help ▸ Keyboard Shortcuts (⌘/) and the welcome, and the status bar is about the photos.
+struct StatusBar: View {
+    @EnvironmentObject var model: CullModel
+    let shownLine: String?
+    /// The older "counts in the footer" layout (defaults filterStyle footer): the filters' counts lead the line.
+    var showsCounts = false
+
+    var body: some View {
+        HStack(spacing: 16) {
+            if showsCounts { FilterCounts().fixedSize() }
+            if let sel = model.selectionLine {
+                // Several photos selected, as the Finder's "3 of 24 selected": in the accent colour, as it is a mode
+                // (marks now go on all of them).
+                Label(sel, systemImage: "checkmark.circle.fill")
+                    .labelStyle(StatusLabelStyle())
+                    .fontWeight(.medium)
+                    .foregroundStyle(.tint)
+                    .fixedSize()
+                    .help("Marks, E and the context menu act on every selected photo. Esc selects one photo again.")
+            } else if !showsCounts, let shownLine {
+                Text(shownLine).foregroundStyle(.secondary).fixedSize()
+            }
+            Text(model.status)
+                .foregroundStyle(.primary)
+                .truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .help(model.status)
+        }
+        .font(.subheadline.monospacedDigit())
+        .lineLimit(1)
+        .padding(.horizontal, 12)
+        .frame(height: 26)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .clipped()
+        .background(Palette.footer)
+        .overlay(alignment: .top) { Divider() }
+    }
+}
+
+/// An icon and text a little closer than Label's default, as status text sets them.
+struct StatusLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 4) { configuration.icon; configuration.title }
+    }
+}
+
 struct SyncTitleItem: CustomizableToolbarContent {
     let folder: URL?
     let summary: SyncSummary
@@ -4841,7 +4904,11 @@ struct WelcomeSheet: View {
             // button (Return).
             HStack(alignment: .center, spacing: 20) {
                 Spacer(minLength: 0)
-                Button("Show All Keyboard Shortcuts") { dismiss(); model.showKeys = true }
+                Button("Show All Keyboard Shortcuts") {
+                    dismiss()
+                    // After the welcome has gone: a window shows one sheet at a time.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { model.showKeys = true }
+                }
                     .buttonStyle(.link)
                     .font(.callout)
                 Button { dismiss() } label: { Text("Get Started").frame(minWidth: 140) }
@@ -4890,37 +4957,31 @@ struct KeyCap: View {
     }
 }
 
-/// The footer's key help: only the keys used all the time, then a keyboard button with the rest. `compact` leaves
-/// just the button, for when the details panel leaves too little width.
-struct KeyHelp: View {
-    @EnvironmentObject var model: CullModel
-    var loupe = false
-    var compact = false
-    private var keys: [(String, String)] {
-        if compact { return [] }
-        // Z toggles, so its label says what it does next, not what is showing (the status line says that).
-        return loupe ? [("K", "keep"), ("X", "delete both"), ("Z", model.actualSize ? "zoom out" : "zoom in"), ("Esc", "grid")]
-                     : [("K", "keep"), ("X", "delete both"), ("E", "to edit"), ("Space", "look closer")]
-    }
-    var body: some View {
-        HStack(spacing: 14) {
-            ForEach(keys, id: \.0) { k, v in KeyCap(key: k, title: v) }
-            Button { model.showKeys.toggle() } label: {
-                Image(systemName: "keyboard").imageScale(.small)
-            }
-            .buttonStyle(.plain)
-            .help("All keyboard shortcuts (⌘/)")
-            .accessibilityLabel("Keyboard shortcuts")
-            .popover(isPresented: $model.showKeys, arrowEdge: .top) { ShortcutsPopover() }
-        }
-        .foregroundStyle(.secondary)
-    }
-}
+/// Help ▸ Keyboard Shortcuts (⌘/): every key, in two columns so the sheet fits a laptop's window, with Done to close
+/// it as Apple's own sheets do. The status bar no longer lists keys: what it says is about the photos.
+struct ShortcutsSheet: View {
+    @Environment(\.dismiss) private var dismiss
 
-struct ShortcutsPopover: View {
     var body: some View {
+        VStack(alignment: .leading, spacing: SheetMetrics.spacing) {
+            Text("Keyboard Shortcuts").font(.title3.weight(.semibold))
+            HStack(alignment: .top, spacing: 32) {
+                column(KeyList.groups.prefix(2))
+                column(KeyList.groups.dropFirst(2))
+            }
+            HStack {
+                Spacer()
+                Button("Done") { dismiss() }
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(SheetMetrics.padding)
+        .fixedSize()
+    }
+
+    private func column(_ groups: ArraySlice<(title: String, keys: [(String, String)])>) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            ForEach(KeyList.groups, id: \.title) { g in
+            ForEach(Array(groups), id: \.title) { g in
                 VStack(alignment: .leading, spacing: 6) {
                     Text(g.title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
                         .accessibilityAddTraits(.isHeader)
@@ -4928,8 +4989,6 @@ struct ShortcutsPopover: View {
                 }
             }
         }
-        .padding(16)
-        .fixedSize()
     }
 }
 
@@ -4939,47 +4998,47 @@ struct ShortcutsPopover: View {
 /// in a source list with grey counts, as Mail and Notes count a mailbox's or folder's items.
 enum CountStyle: String { case bar, footer, segments, sidebar }
 
-/// The bar over the grid. On the left, which photos are shown: one segmented control, since All, Unmarked, Kept
-/// and To Remove are one choice out of four, each segment with its count (a row of separate buttons next to the
-/// Days and Stacks switches read as more of the same kind). On the
-/// right, how the grid is laid out, in one View menu, as the Finder's View Options and Photos' View menu: those are
-/// set once, not switched while sorting, so they don't need a button each.
+/// The scope bar under the toolbar, as the Finder's search scope bar and Mail's mailbox bar: which photos the grid
+/// shows, and nothing else. One row of the system's accessory-bar buttons, one per filter, each with its count; the one
+/// being shown is drawn pressed in, as the system draws a chosen scope. How the grid is sorted and grouped is set from
+/// the toolbar's Sort and View menus, where the Finder keeps its own view options.
 struct FilterBar: View {
-    @EnvironmentObject var model: CullModel
-
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 0) {
             FilterTabs()
-            Spacer(minLength: 12)
-            sortMenu
-            viewMenu
+            Spacer(minLength: 0)
         }
-        .font(.callout)
+        .controlSize(.regular)
         .lineLimit(1)
-        .padding(.horizontal, 10).padding(.vertical, 6)
+        .padding(.horizontal, 10).padding(.vertical, 5)
         .frame(maxWidth: .infinity, alignment: .leading)
         .overlay(alignment: .bottom) { Divider() }
     }
+}
 
-    /// Sorting is its own button, left of View: it is the choice made most often, and a different kind of choice from
-    /// what View sets (how the photos are grouped and set apart).
-    private var sortMenu: some View {
+/// How the grid is sorted, in the toolbar: a pull-down with the orders as a checked list, as the Finder's sort button.
+struct SortMenu: View {
+    @EnvironmentObject var model: CullModel
+
+    var body: some View {
         Menu {
-            Picker("Sort", selection: Binding(get: { model.sortOrder }, set: { v in withAnimation(Motion.stack) { model.sortOrder = v } })) {
+            Picker("Sort By", selection: Binding(get: { model.sortOrder }, set: { v in withAnimation(Motion.stack) { model.sortOrder = v } })) {
                 ForEach(SortOrder.allCases) { o in Text(o.title).tag(o) }
             }
             .pickerStyle(.inline)
         } label: {
-            ViewMenuLabel(title: "Sort", symbol: "arrow.up.arrow.down")
+            Label("Sort", systemImage: "arrow.up.arrow.down")
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help("Sort the photos: \(model.sortOrder.title)")
+        .help("Sort By: \(model.sortOrder.title)")
     }
+}
 
-    private var viewMenu: some View {
+/// How the grid is laid out, in the toolbar: set once rather than switched while sorting, so one pull-down holds them
+/// all, as the Finder's View and Group items.
+struct ViewOptionsMenu: View {
+    @EnvironmentObject var model: CullModel
+
+    var body: some View {
         Menu {
             Toggle("Group by Day", isOn: Binding(get: { model.groupByDay }, set: { v in withAnimation(Motion.stack) { model.groupByDay = v } }))
             Toggle("Stack Bursts", isOn: Binding(get: { model.stackBursts }, set: { v in withAnimation(Motion.stack) { model.stackBursts = v } }))
@@ -4991,55 +5050,9 @@ struct FilterBar: View {
             Toggle("Show Sorted Earlier", isOn: Binding(get: { model.showSorted }, set: { v in withAnimation(Motion.stack) { model.showSorted = v } }))
                 .disabled(model.newStyle != .sections)
         } label: {
-            ViewMenuLabel()
+            Label("View", systemImage: "square.grid.2x2")
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        // The label's own padding hangs out into the bar's, so the word View ends as far from the window's edge as the
-        // tabs begin from the other edge.
-        .padding(.trailing, -8)
         .help("Group by day, stack bursts, and how new photos are set apart")
-    }
-}
-
-/// The View menu's label: plain, with a soft capsule under the pointer, and no padding of its own beyond the capsule.
-struct ViewMenuLabel: View {
-    var title = "View"
-    var symbol = "rectangle.grid.2x2"
-    @State private var hover = false
-    var body: some View {
-        BarLabel(title, symbol: symbol)
-            .padding(.horizontal, 8).padding(.vertical, 4)
-            .background(Capsule().fill(Color.primary.opacity(hover ? 0.08 : 0)))
-            .contentShape(Capsule())
-            .onHover { hover = $0 }
-    }
-}
-
-/// One button label of the filter bar. Every label is the same height whatever its symbol (SF Symbols differ in
-/// height: the calendar is shorter than the stack, which made Days and Stacks different heights), and symbols sit in
-/// a box of one width, so the buttons line up as one row.
-struct BarLabel: View {
-    let title: String
-    var symbol: String? = nil
-    var count: Int? = nil
-    init(_ title: String, symbol: String? = nil, count: Int? = nil) {
-        self.title = title; self.symbol = symbol; self.count = count
-    }
-
-    var body: some View {
-        HStack(spacing: 5) {
-            if let symbol {
-                Image(systemName: symbol)
-                    .imageScale(.medium)
-                    .frame(width: 16, height: 16)
-            }
-            Text(title)
-            if let count { Text(count.formatted()).foregroundStyle(.secondary).monospacedDigit() }
-        }
-        .frame(height: 16)
     }
 }
 
@@ -5061,34 +5074,27 @@ struct FilterCounts: View {
     }
 }
 
-/// The filter control itself: AppKit's segmented control, so it is the system's own toolbar control, with every
-/// segment as wide as the widest label plus 14 pt a side, as Photos gives Years / Months / Days / All Photos equal
-/// segments. SwiftUI's segmented Picker sizes each segment to its text with tight insets, which cramped
-/// "To Remove". The width is measured in the semibold the selected segment uses, so selecting never clips.
-/// The filters as tabs in the current macOS style: text with its count, the chosen one in a soft capsule, no frame
-/// and no dividers (the classic segmented control with its separators is the look of an older macOS).
+/// The filters as scope buttons: the system's accessory-bar style, which draws the chosen one pressed in and the rest
+/// as plain text that lights up under the pointer, the look of the Finder's and Mail's scope bars. Each says its
+/// name and its count; the count is quieter, in tabular digits so the row doesn't shift as photos are marked.
 struct FilterTabs: View {
     @EnvironmentObject var model: CullModel
 
     var body: some View {
         HStack(spacing: 2) {
             ForEach(Array(Filter.allCases.enumerated()), id: \.element) { i, f in
-                let chosen = model.filter == f
-                Button { model.filter = f } label: {
+                Toggle(isOn: Binding(get: { model.filter == f }, set: { if $0 { model.filter = f } })) {
                     HStack(spacing: 5) {
-                        Text(f.short).fontWeight(chosen ? .semibold : .regular)
+                        Text(f.short)
                         Text(model.count(f).formatted()).foregroundStyle(.secondary).monospacedDigit()
                     }
-                    .padding(.horizontal, 11).padding(.vertical, 4)
-                    .background(Capsule().fill(Color.primary.opacity(chosen ? 0.1 : 0)))
-                    .contentShape(Capsule())
                 }
-                .buttonStyle(.plain)
+                .toggleStyle(.button)
                 .help("Show \(f.phrase(model.count(f))) (⌘\(i + 1))")
                 .accessibilityLabel("\(f.rawValue), \(model.count(f))")
-                .accessibilityAddTraits(chosen ? [.isButton, .isSelected] : .isButton)
             }
         }
+        .buttonStyle(.accessoryBar)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Show")
     }
@@ -5230,19 +5236,7 @@ struct ContentView: View {
                 ContentUnavailableView(emptyTitle, systemImage: model.filter.symbol, description: Text(emptyHint))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            // The footer never grows past the window (with the details panel open the grid scrolls, the footer
-            // doesn't): the first of these that fits is shown, giving up the key help, then the short key help, then
-            // the other filters' counts. The status line always truncates rather than pushing anything out.
-            ViewThatFits(in: .horizontal) {
-                footer(counts: true, keys: .full)
-                footer(counts: true, keys: .compact)
-                footer(counts: true, keys: nil)
-                footer(counts: false, keys: nil)
-            }
-            .padding(.horizontal, 12).padding(.vertical, 7)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .clipped()
-            .background(Palette.footer)
+            StatusBar(shownLine: shownLine, showsCounts: countStyle == .footer)
         }
         .background(Palette.grid)
         .frame(minWidth: 360)   // the grid column's own minimum; with the details panel open it scrolls rather than reflows
@@ -5258,7 +5252,9 @@ struct ContentView: View {
         // Icon Only is the default, as in Apple's own apps on macOS 26; the person's choice is kept after that.
         // The id names where macOS keeps the toolbar's saved layout. The progress item was added after the first layout was
         // saved, and a saved layout leaves later items out (they sit in the overflow or hidden): a new id starts clean.
-        .toolbar(id: "cull.2") {
+        // The id names where macOS keeps the toolbar's saved layout; a saved layout leaves out items added later (Sort
+        // and View moved here from the filter bar), so a new id starts clean.
+        .toolbar(id: "cull.3") {
             // Folder button first, then the title, as the Finder puts its navigation buttons before the title.
             ToolbarItem(id: "folder", placement: .navigation) {
                 Button { model.chooseFolder() } label: { Label("Open Folder", systemImage: "folder") }
@@ -5271,10 +5267,18 @@ struct ContentView: View {
             }
             TrailingSpacer()
             // .automatic, not .primaryAction: on macOS the primary action sits at the leading edge, right after the title.
+            // Trailing, in the order the HIG gives a document window: what the window is doing (the progress), how the
+            // content is shown (Sort, View), the action on it (Move to Trash), then the inspector toggle at the edge.
+            ProgressToolbarItem(model: model)
+            ToolbarItem(id: "sort", placement: .automatic) {
+                SortMenu().environmentObject(model).disabled(model.folder == nil)
+            }
+            ToolbarItem(id: "view", placement: .automatic) {
+                ViewOptionsMenu().environmentObject(model).disabled(model.folder == nil)
+            }
+            GroupGap(id: "gap.view")
             // The one action that applies the marks, so it says what it does and how many, in words, rather than an
             // icon only: red once something is marked for removal, as a destructive default action is.
-            // How far the new photos are sorted (or edited, in To Edit): beside the action it leads to.
-            ProgressToolbarItem(model: model)
             ToolbarItem(id: "trash", placement: .automatic) {
                 let n = model.count(.removing)
                 Button { model.prepareTrash() } label: {
@@ -5289,9 +5293,14 @@ struct ContentView: View {
                 .help(n == 0 ? "Mark photos with X, J or R, then move them to the Trash here (⌘⌫)"
                              : "Move the \(n) photo\(n == 1 ? "" : "s") marked for removal to the Trash (⌘⌫)")
             }
+            GroupGap(id: "gap.trash")
+            // A toggle, so it shows pressed while the panel is open, as the Finder's and Mail's inspector buttons do.
             ToolbarItem(id: "details", placement: .automatic) {
-                Button { model.toggleDetails() } label: { Label("Details", systemImage: "info.circle") }
-                    .help("Shooting details and file state (I)")
+                Toggle(isOn: Binding(get: { model.infoOpen }, set: { if $0 != model.infoOpen { model.toggleDetails() } })) {
+                    Label("Details", systemImage: "info.circle")
+                }
+                .toggleStyle(.button)
+                .help("Shooting details and file state (I)")
             }
         }
         .background(ToolbarDefaults())
@@ -5323,6 +5332,7 @@ struct ContentView: View {
             TrashFlowSheet().environmentObject(model)
         }
         .sheet(isPresented: $model.showWelcome) { WelcomeSheet().environmentObject(model) }
+        .sheet(isPresented: $model.showKeys) { ShortcutsSheet() }
         .onAppear {
             if !SelfSnapshot.drawsItself, !UserDefaults.standard.bool(forKey: "welcomeSeen") {
                 UserDefaults.standard.set(true, forKey: "welcomeSeen")
@@ -5330,36 +5340,6 @@ struct ContentView: View {
             }
         }
         .modifier(TitleWithSyncState(folder: model.folder, fallback: subtitle))
-    }
-
-    private enum KeyHelpSize { case full, compact }
-
-    /// One layout of the footer. The status asks for little width when the layouts are compared (its ideal width is
-    /// small), so a long message truncates instead of costing the key help; once a layout is chosen it takes the rest.
-    private func footer(counts: Bool, keys: KeyHelpSize?) -> some View {
-        HStack(spacing: 12) {
-            if countStyle == .footer {
-                if counts { FilterCounts().fixedSize() } else { FilterCounts(onlyShown: true).fixedSize() }
-            }
-            if let sel = model.selectionLine {
-                // Several photos selected: how many, as the Finder's "3 of 24 selected", in the accent colour so it reads
-                // as a mode (marks now go on all of them).
-                Label(sel, systemImage: "checkmark.circle.fill")
-                    .font(.subheadline.weight(.medium).monospacedDigit())
-                    .foregroundStyle(.tint)
-                    .fixedSize()
-                    .help("Marks, E and the context menu act on every selected photo. Esc selects one photo again.")
-            } else if countStyle == .bar, counts, let line = shownLine {
-                // The counts are in the bar; the footer says what the grid holds, as the Finder's "24 items".
-                Text(line).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary).fixedSize()
-            }
-            Text(model.status).lineLimit(1).truncationMode(.tail).font(.subheadline)
-                .foregroundStyle(Color.primary.opacity(0.8))
-                .frame(minWidth: 0, idealWidth: keys == nil ? 0 : 60, maxWidth: .infinity, alignment: .leading)
-            if let keys, model.folder != nil {     // no photos yet: no keys to explain
-                KeyHelp(loupe: model.loupe, compact: keys == .compact).fixedSize()
-            }
-        }
     }
 
     /// The filters as one segmented control, as Photos switches Years / Months / Days / All Photos: one choice
@@ -5555,7 +5535,7 @@ struct FujiCullApp: App {
                 Button("Fuji Keep Help") { NSWorkspace.shared.open(AboutPanel.guide) }
                 Divider()
                 Button("Welcome to Fuji Keep") { model.showWelcome = true }
-                Button("Keyboard Shortcuts") { model.showKeys.toggle() }.keyboardShortcut("/", modifiers: .command)
+                Button("Keyboard Shortcuts") { model.showKeys = true }.keyboardShortcut("/", modifiers: .command)
                 Divider()
                 if model.isDemo {
                     Button("Leave Demo Library") { model.leaveDemo() }
@@ -5942,11 +5922,13 @@ enum SelfSnapshot {
                     return
                 }
                 // FUJI_CULL_SNAPSHOT_WELCOME=1: the welcome sheet over the window.
-                if env["FUJI_CULL_SNAPSHOT_WELCOME"] == "1" {
-                    CullModel.current?.showWelcome = true
+                // FUJI_CULL_SNAPSHOT_KEYS=1: the keyboard shortcuts sheet, the same way.
+                let keys = env["FUJI_CULL_SNAPSHOT_KEYS"] == "1"
+                if env["FUJI_CULL_SNAPSHOT_WELCOME"] == "1" || keys {
+                    if keys { CullModel.current?.showKeys = true } else { CullModel.current?.showWelcome = true }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                         // The sheet on its own: on a small screen (a CI runner's) the window shrinks under a tall sheet.
-                        let file = "\(base)-welcome.png"
+                        let file = "\(base)-\(keys ? "keys" : "welcome").png"
                         if let sheet = window.attachedSheet {
                             report += write(sheet, to: file) ? "wrote \(file) (\(lastMethod))\n" : "could not draw \(file)\n"
                         } else {
@@ -5975,7 +5957,7 @@ enum SelfSnapshot {
                 // A modal alert holds back terminate(_:); with the dialog still open, leave without it (nothing
                 // was moved, and marks are already saved).
                 if ["1", "denied", "moving", "checking"].contains(env["FUJI_CULL_SNAPSHOT_TRASH"] ?? "")
-                    || env["FUJI_CULL_SNAPSHOT_WELCOME"] == "1" { UserDefaults.standard.synchronize(); exit(0) }
+                    || env["FUJI_CULL_SNAPSHOT_WELCOME"] == "1" || env["FUJI_CULL_SNAPSHOT_KEYS"] == "1" { UserDefaults.standard.synchronize(); exit(0) }
                 NSApp.terminate(nil)
             }
             // FUJI_CULL_BENCH_MARKS=0.4 marks that share of the photos first (FUJI_CULL_HOME or the demo only).
