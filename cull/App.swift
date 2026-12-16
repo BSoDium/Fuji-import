@@ -3000,64 +3000,55 @@ struct DayHeader: View {
 
 // MARK: New and sorted photos
 
-/// How far the new photos are gone through: "112 of 300 sorted" and a slim bar. A photo counts once it is decided on
-/// (marked, or on To Edit); looking at it with the arrows doesn't fill the bar.
-struct SortProgress: View {
-    @EnvironmentObject var model: CullModel
-    var width: CGFloat = 90
-    /// The text under the bar, as one small block (the filter bar), instead of beside it (the full-screen info bar).
-    var stacked = false
+/// A small progress ring with two lines beside it, as the toolbar shows how far the sorting has got: the count in the
+/// primary line and what it counts under it, in the secondary style.
+struct RingProgress: View {
+    let done: Int
+    let total: Int
+    let caption: String
+
+    private var fraction: Double { total > 0 ? min(1, Double(done) / Double(total)) : 0 }
 
     var body: some View {
-        let p = model.sortProgress
-        if p.total > 0 {
-            let text = Text(p.done == p.total ? "All \(p.total.formatted()) new sorted" : "\(p.done.formatted()) of \(p.total.formatted()) new sorted")
-                .monospacedDigit().foregroundStyle(.secondary)
-            Group {
-                if stacked {
-                    VStack(alignment: .leading, spacing: 3) {
-                        ProgressView(value: Double(p.done), total: Double(p.total))
-                            .progressViewStyle(.linear).controlSize(.small)
-                        text.font(.subheadline).lineLimit(1)
-                    }
-                    .frame(width: width)
-                } else {
-                    HStack(spacing: 8) {
-                        ProgressView(value: Double(p.done), total: Double(p.total))
-                            .progressViewStyle(.linear).controlSize(.small).frame(width: width)
-                        text
-                    }
-                }
+        HStack(spacing: 8) {
+            ZStack {
+                Circle().stroke(.quaternary, lineWidth: 3.5)
+                Circle().trim(from: 0, to: max(0.001, fraction))
+                    .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
             }
-            .help("New photos you've decided on (Keep, delete, or To Edit), of all photos imported since you last sorted. Looking at a photo isn't a decision. They join the sorted ones when you move the marked photos to the Trash.")
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(p.done) of \(p.total) new photos sorted")
+            .frame(width: 24, height: 24)
+            .animation(.easeInOut(duration: 0.3), value: fraction)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(done == total ? "All \(total.formatted())" : "\(done.formatted()) of \(total.formatted())")
+                    .font(.subheadline.weight(.semibold)).monospacedDigit()
+                Text(caption).font(.caption).foregroundStyle(.secondary)
+            }
+            .lineLimit(1)
         }
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(done) of \(total) \(caption)")
     }
 }
 
 /// The progress in the window's toolbar, left of Move to Trash: sorted new photos, or edited photos in To Edit.
-///
-/// With the details panel open the toolbar's trailing items sit over the panel, and the panel's edge would run through
-/// this item (a bare bar and text, with no glass of its own to hide it). So it steps aside and the footer shows it
-/// instead (`inFooter`), leaving Move to Trash and Details alone over the panel, as Apple's inspector windows do.
 struct ToolbarProgress: View {
     @EnvironmentObject var model: CullModel
-    var inFooter = false
 
     var body: some View {
-        if inFooter != model.showInfo {
-            EmptyView()
-        } else if model.filter == .toEdit {
+        // The same place in the grid and in full screen.
+        if model.filter == .toEdit {
             let e = model.editProgress
-            Text("\(e.done.formatted()) of \(e.total.formatted()) edited").monospacedDigit()
-                .font(.subheadline).foregroundStyle(.secondary).padding(.horizontal, 4)
-                .help("A photo counts as edited once an Affinity, TIFF or PSD file with its name sits next to it")
+            RingProgress(done: e.done, total: e.total, caption: "edited")
+                .padding(.horizontal, 4)
+                .help("A photo counts once an Affinity, TIFF or PSD file with its name sits next to it")
         } else {
-            if inFooter {
-                SortProgress(width: 90).fixedSize()
-            } else {
-                SortProgress(width: 130, stacked: true).fixedSize().padding(.horizontal, 4)
+            let p = model.sortProgress
+            if p.total > 0 {
+                RingProgress(done: p.done, total: p.total, caption: "new sorted")
+                    .padding(.horizontal, 4)
+                    .help("New photos you've decided on (Keep, delete, or To Edit), of all photos imported since you last sorted. Looking at a photo isn't a decision. They join the sorted ones when you move the marked photos to the Trash.")
             }
         }
     }
@@ -5347,7 +5338,6 @@ struct ContentView: View {
     /// small), so a long message truncates instead of costing the key help; once a layout is chosen it takes the rest.
     private func footer(counts: Bool, keys: KeyHelpSize?) -> some View {
         HStack(spacing: 12) {
-            ToolbarProgress(inFooter: true)
             if countStyle == .footer {
                 if counts { FilterCounts().fixedSize() } else { FilterCounts(onlyShown: true).fixedSize() }
             }
