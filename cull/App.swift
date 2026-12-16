@@ -831,10 +831,15 @@ final class CullModel: ObservableObject {
     }
 
     /// The photos to edit, and how many of them have an edit file next to them already.
+    /// Worked out once per change, as the toolbar asks on every redraw (it went through every photo each time).
     var editProgress: (done: Int, total: Int) {
+        if let c = editCache, c.rev == layoutRevision { return c.value }
         let queued = photos.filter { toEdit.contains($0.id) }
-        return (queued.filter(Review.isEdited).count, queued.count)
+        let value = (queued.filter(Review.isEdited).count, queued.count)
+        editCache = (layoutRevision, value)
+        return value
     }
+    private var editCache: (rev: Int, value: (done: Int, total: Int))?
 
     /// Mark All as Sorted: every photo here joins the sorted ones; the next new photos are the next card's.
     func markAllSorted() {
@@ -3032,25 +3037,90 @@ struct RingProgress: View {
     }
 }
 
-/// The progress in the window's toolbar, left of Move to Trash: sorted new photos, or edited photos in To Edit.
+/// The progress in the window's toolbar, left of Sort and View: sorted new photos, or edited photos in To Edit. A click
+/// opens a popover with the numbers behind it, as the Finder's and Safari's progress items open theirs.
 struct ToolbarProgress: View {
     @EnvironmentObject var model: CullModel
+    @State private var showing = false
 
     var body: some View {
         // The same place in the grid and in full screen.
         if model.filter == .toEdit {
             let e = model.editProgress
-            RingProgress(done: e.done, total: e.total, caption: "edited")
-                .padding(.horizontal, 4)
-                .help("A photo counts once an Affinity, TIFF or PSD file with its name sits next to it")
+            button(RingProgress(done: e.done, total: e.total, caption: "edited"))
         } else {
             let p = model.sortProgress
-            if p.total > 0 {
-                RingProgress(done: p.done, total: p.total, caption: "new sorted")
-                    .padding(.horizontal, 4)
-                    .help("New photos you've decided on (Keep, delete, or To Edit), of all photos imported since you last sorted. Looking at a photo isn't a decision. They join the sorted ones when you move the marked photos to the Trash.")
+            if p.total > 0 { button(RingProgress(done: p.done, total: p.total, caption: "new sorted")) }
+        }
+    }
+
+    private func button(_ ring: RingProgress) -> some View {
+        Button { showing.toggle() } label: { ring.padding(.horizontal, 4).contentShape(Rectangle()) }
+            .buttonStyle(.plain)
+            .help("Show details")
+            .accessibilityHint("Shows the details")
+            .popover(isPresented: $showing, arrowEdge: .bottom) {
+                ProgressPopover(dismiss: { showing = false }).environmentObject(model)
+            }
+    }
+}
+
+/// What the toolbar's ring counts, in full: a heading with the fraction, a bar, one line on what counts, then the
+/// folder's marks, each a button that shows those photos. Laid out as a small inspector, 16 pt margins.
+struct ProgressPopover: View {
+    @EnvironmentObject var model: CullModel
+    let dismiss: () -> Void
+
+    var body: some View {
+        let editing = model.filter == .toEdit
+        let p = editing ? model.editProgress : model.sortProgress
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(editing ? "Editing" : "Sorting new photos").font(.headline)
+                Text(editing ? "\(p.done.formatted()) of \(p.total.formatted()) edited"
+                             : "\(p.done.formatted()) of \(p.total.formatted()) sorted, \((p.total - p.done).formatted()) to go")
+                    .monospacedDigit().foregroundStyle(.secondary)
+                ProgressView(value: Double(p.done), total: Double(max(1, p.total)))
+                    .progressViewStyle(.linear)
+            }
+            Text(editing
+                 ? "A photo counts as edited once an Affinity, TIFF or PSD file with its name sits next to it."
+                 : "New photos are the ones imported since you last sorted. A photo is sorted once you mark it Keep, delete or To Edit. Looking at it isn't enough.")
+                .font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Divider()
+            VStack(alignment: .leading, spacing: 2) {
+                Text("In this folder").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                    .padding(.bottom, 4)
+                ForEach([Filter.unmarked, .picks, .removing, .toEdit], id: \.self) { f in
+                    row(f)
+                }
+            }
+            if !editing, p.done < p.total {
+                HStack {
+                    Spacer()
+                    Button("Mark All as Sorted") { model.markAllSorted(); dismiss() }
+                        .help("Every photo here counts as sorted. Photos imported from now on show as new.")
+                }
             }
         }
+        .padding(16)
+        .frame(width: 300)
+    }
+
+    private func row(_ f: Filter) -> some View {
+        Button { model.filter = f; dismiss() } label: {
+            HStack(spacing: 8) {
+                Image(systemName: f.symbol).frame(width: 18).foregroundStyle(f == .removing ? Color.red : Color.secondary)
+                Text(f.rawValue)
+                Spacer(minLength: 8)
+                Text(model.count(f).formatted()).monospacedDigit().foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 3)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Show \(f.phrase(model.count(f)))")
     }
 }
 
@@ -3957,6 +4027,9 @@ struct ActionRow: View {
     var detail: String?
     let key: String
     var checked = false
+    /// A destructive choice (Delete JPEG and RAW): its checked fill is the system red, not the accent colour, as
+    /// destructive buttons and menu items are red.
+    var destructive = false
     var tip = ""
     let action: () -> Void
     @State private var hover = false
@@ -3981,7 +4054,7 @@ struct ActionRow: View {
             .padding(.horizontal, Self.inset).padding(.vertical, 3)
             .frame(minHeight: 28)
             .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(checked ? Color.accentColor : (hover && enabled ? Color.primary.opacity(0.08) : .clear)))
+                .fill(checked ? (destructive ? Color.red : Color.accentColor) : (hover && enabled ? Color.primary.opacity(0.08) : .clear)))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -4058,7 +4131,7 @@ struct InfoPanel: View {
                 let st = Self.style(m)
                 ActionRow(icon: .symbol(st.symbol), title: m.label(for: p).replacingOccurrences(of: "Delete both", with: "Delete JPEG and RAW"),
                           key: m == .pick ? "K" : m == .reject ? "X" : m == .jpegOnly ? "J" : "R",
-                          checked: !model.bulk && model.marks[p.id] == m, tip: st.tip) { model.mark(m) }
+                          checked: !model.bulk && model.marks[p.id] == m, destructive: m == .reject, tip: st.tip) { model.mark(m) }
                     .disabled(model.bulk || !Session.valid(m, for: p))
             }
             if let frames = model.burstFrames(of: p.id) {
@@ -4260,15 +4333,33 @@ struct TrashToolbarButton: View {
                          : "Move the \(n) photo\(n == 1 ? "" : "s") marked for removal to the Trash (⌘⌫)"
         let tint: Color = n == 0 ? .secondary : Color.red.opacity(0.72)     // red, but not shouting from the title bar
         Button { model.prepareTrash() } label: {
-            Label(title, systemImage: "trash")
-                .labelStyle(.titleAndIcon)
-                .monospacedDigit()
-                .padding(.horizontal, 5)    // room left of the icon and right of the text, inside the capsule
+            Label {
+                // The toolbar sizes an item once; a label that grows from "Move to Trash" to "Move 1 to Trash" was then
+                // cut short. So the label always takes the width of the widest count up to 999, drawn hidden under
+                // the real one: no truncation, and the buttons beside it don't shift as photos are marked.
+                ZStack {
+                    Text("Move \(Self.widest(n)) to Trash").hidden()
+                    Text(title)
+                }
+            } icon: {
+                Image(systemName: "trash")
+            }
+            .labelStyle(.titleAndIcon)
+            .monospacedDigit()
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, 5)    // room left of the icon and right of the text, inside the capsule
         }
         .buttonStyle(.borderedProminent)
         .tint(tint)
         .disabled(n == 0)
+        .fixedSize()
         .help(tip)
+    }
+
+    /// The widest number of as many digits as `n`, at least three ("888"), in tabular digits all the same width.
+    static func widest(_ n: Int) -> String {
+        (Int(String(repeating: "8", count: max(3, String(n).count))) ?? 888).formatted()
     }
 }
 
