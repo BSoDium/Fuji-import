@@ -4248,6 +4248,58 @@ struct ProgressToolbarItem: CustomizableToolbarContent {
     }
 }
 
+/// Move to Trash, the one action that applies the marks: it says what it does and how many, in words, rather than an
+/// icon only, and turns red once something is marked for removal, as a destructive default action is.
+struct TrashToolbarButton: View {
+    @EnvironmentObject var model: CullModel
+
+    var body: some View {
+        let n = model.count(.removing)
+        let title = n == 0 ? "Move to Trash" : "Move \(n.formatted()) to Trash"
+        let tip = n == 0 ? "Mark photos with X, J or R, then move them to the Trash here (⌘⌫)"
+                         : "Move the \(n) photo\(n == 1 ? "" : "s") marked for removal to the Trash (⌘⌫)"
+        let tint: Color = n == 0 ? .secondary : Color.red.opacity(0.72)     // red, but not shouting from the title bar
+        Button { model.prepareTrash() } label: {
+            Label(title, systemImage: "trash")
+                .labelStyle(.titleAndIcon)
+                .monospacedDigit()
+                .padding(.horizontal, 5)    // room left of the icon and right of the text, inside the capsule
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(tint)
+        .disabled(n == 0)
+        .help(tip)
+    }
+}
+
+/// The details panel's button: a toggle, so it shows pressed while the panel is open, as the Finder's and Mail's
+/// inspector buttons do.
+struct DetailsToolbarToggle: View {
+    @EnvironmentObject var model: CullModel
+
+    var body: some View {
+        let open = Binding<Bool>(get: { model.infoOpen }, set: { v in if v != model.infoOpen { model.toggleDetails() } })
+        Toggle(isOn: open) { Label("Details", systemImage: "info.circle") }
+            .toggleStyle(.button)
+            .help("Shooting details and file state (I)")
+    }
+}
+
+/// Sort and View, side by side in one group, then a gap before the action.
+struct ViewToolbarItems: CustomizableToolbarContent {
+    let model: CullModel
+
+    var body: some CustomizableToolbarContent {
+        ToolbarItem(id: "sort", placement: .automatic) {
+            SortMenu().environmentObject(model).disabled(model.folder == nil)
+        }
+        ToolbarItem(id: "view", placement: .automatic) {
+            ViewOptionsMenu().environmentObject(model).disabled(model.folder == nil)
+        }
+        GroupGap(id: "gap.view")
+    }
+}
+
 /// A gap between two groups of toolbar items, so each group gets its own glass capsule on macOS 26 and later.
 struct GroupGap: CustomizableToolbarContent {
     let id: String
@@ -5270,38 +5322,13 @@ struct ContentView: View {
             // Trailing, in the order the HIG gives a document window: what the window is doing (the progress), how the
             // content is shown (Sort, View), the action on it (Move to Trash), then the inspector toggle at the edge.
             ProgressToolbarItem(model: model)
-            ToolbarItem(id: "sort", placement: .automatic) {
-                SortMenu().environmentObject(model).disabled(model.folder == nil)
-            }
-            ToolbarItem(id: "view", placement: .automatic) {
-                ViewOptionsMenu().environmentObject(model).disabled(model.folder == nil)
-            }
-            GroupGap(id: "gap.view")
+            ViewToolbarItems(model: model)
             // The one action that applies the marks, so it says what it does and how many, in words, rather than an
             // icon only: red once something is marked for removal, as a destructive default action is.
-            ToolbarItem(id: "trash", placement: .automatic) {
-                let n = model.count(.removing)
-                Button { model.prepareTrash() } label: {
-                    Label(n == 0 ? "Move to Trash" : "Move \(n.formatted()) to Trash", systemImage: "trash")
-                        .labelStyle(.titleAndIcon)
-                        .monospacedDigit()
-                        .padding(.horizontal, 5)    // room left of the icon and right of the text, inside the capsule
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(n == 0 ? .secondary : Color.red.opacity(0.72))     // red, but not shouting from the title bar
-                .disabled(n == 0)
-                .help(n == 0 ? "Mark photos with X, J or R, then move them to the Trash here (⌘⌫)"
-                             : "Move the \(n) photo\(n == 1 ? "" : "s") marked for removal to the Trash (⌘⌫)")
-            }
+            ToolbarItem(id: "trash", placement: .automatic) { TrashToolbarButton().environmentObject(model) }
             GroupGap(id: "gap.trash")
             // A toggle, so it shows pressed while the panel is open, as the Finder's and Mail's inspector buttons do.
-            ToolbarItem(id: "details", placement: .automatic) {
-                Toggle(isOn: Binding(get: { model.infoOpen }, set: { if $0 != model.infoOpen { model.toggleDetails() } })) {
-                    Label("Details", systemImage: "info.circle")
-                }
-                .toggleStyle(.button)
-                .help("Shooting details and file state (I)")
-            }
+            ToolbarItem(id: "details", placement: .automatic) { DetailsToolbarToggle().environmentObject(model) }
         }
         .background(ToolbarDefaults())
         .focusable()
