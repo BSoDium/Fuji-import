@@ -257,8 +257,10 @@ struct VerdictIcon: View {
                 .scaledToFit()
                 .font(.system(size: 22, weight: twoLines ? .light : .regular))
                 .foregroundColor(color)
-                .padding(.top, twoLines ? 3 : 0)        // the headline's line box starts above its capitals
-                .padding(.bottom, twoLines ? 1 : 0)
+                // Centred on the two lines (the headline's line box starts above its capitals, hence the extra 2 pt
+                // on top), at about four fifths of their height.
+                .padding(.top, twoLines ? 6 : 0)
+                .padding(.bottom, twoLines ? 4 : 0)
         )
         .accessibilityHidden(true)      // the headline says it in words
     }
