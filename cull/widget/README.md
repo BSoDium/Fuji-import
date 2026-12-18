@@ -10,7 +10,7 @@ once, right-click the desktop, **Edit Widgets**, search "Fuji".
 - **Recently Sorted** (medium, large): the newest photos you decided on (marked or set aside to edit), each with a
   kept / edit / remove mark. Large has one big photo and three more.
 - All states: first run, no photos, all sorted, and "Open Fuji Keep to update" when the app hasn't run for a day.
-  Tinted desktops colour the ring and icons (`widgetAccentable`).
+  Tinted desktops colour the ring and icons (`widgetAccentable`) and draw the photos desaturated.
 
 How the data gets there:
 
