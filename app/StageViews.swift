@@ -40,8 +40,9 @@ struct ImportStage: Equatable {
         }
     }
 
-    /// The stage's symbol while it waits or runs; a done stage shows a check mark in its place.
-    var symbol: String { kind == .copy ? "internaldrive" : "icloud.and.arrow.up" }
+    /// The stage's symbol in its node while it waits or runs (down onto this Mac, up to the cloud); a done stage shows a
+    /// check mark in its place. The live activity's ring uses the same two.
+    var symbol: String { kind == .copy ? "arrow.down" : "arrow.up" }
 
     var fraction: Double? {
         guard progress == .active, let done = done, let total = total, total > 0 else { return nil }
@@ -67,75 +68,89 @@ struct ImportStage: Equatable {
     }
 }
 
-/// A thin progress bar: a capsule track with the done part filled. Drawn rather than a ProgressView so that it looks
-/// the same in the window, in the live activity and in pictures drawn offscreen.
-struct StageBar: View {
-    var fraction: Double
-    var tint: Color = .accentColor
-    var height: CGFloat = 4
+/// A stage's node in the stepper. One shape that morphs through three states, so nothing around it moves:
+///   waiting   an outlined grey ring with the stage's arrow
+///   active    the ring fills clockwise with the stage's progress, arrow tinted
+///   done      the ring closes and fills, and the arrow turns into a check mark
+/// Outlined while it waits or runs, filled only once done.
+struct StageNode: View {
+    var progress: ImportStage.Progress
+    var fraction: Double?
+    var symbol: String
+    var size: CGFloat = 22
+
     var body: some View {
-        GeometryReader { g in
-            ZStack(alignment: .leading) {
-                Capsule().fill(Color.primary.opacity(0.1))
-                Capsule().fill(tint)
-                    .frame(width: max(height, g.size.width * CGFloat(fraction)))
-                    .opacity(fraction > 0 ? 1 : 0)
-            }
+        let line = max(1.5, size / 11)
+        let done = progress == .done
+        let arc: Double = done ? 1 : progress == .active ? (fraction ?? 0) : 0
+        ZStack {
+            Circle()
+                .strokeBorder(progress == .waiting ? Color.secondary.opacity(0.35) : Color.accentColor.opacity(0.22), lineWidth: line)
+            Circle()
+                .inset(by: line / 2)
+                .trim(from: 0, to: CGFloat(arc))
+                .stroke(Color.accentColor, style: StrokeStyle(lineWidth: line, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+            Circle()
+                .fill(Color.accentColor)
+                .scaleEffect(done ? 1 : 0.5)
+                .opacity(done ? 1 : 0)
+            glyph(done ? "checkmark" : symbol)
+                .font(.system(size: size * 0.45, weight: .bold))
+                .foregroundColor(done ? .white : progress == .waiting ? .secondary : .accentColor)
         }
-        .frame(height: height)
+        .frame(width: size, height: size)
+    }
+
+    @ViewBuilder private func glyph(_ name: String) -> some View {
+        let image = Image(systemName: name)
+        #if compiler(>=5.9)     // the macOS 14 SDK
+        if #available(macOS 14, *) { image.contentTransition(.symbolEffect(.replace)) } else { image }
+        #else
+        image
+        #endif
     }
 }
 
-/// One stage as a row of a vertical stepper: its symbol (a check mark once done) in the leading column, joined to the
-/// next stage's by a line; its title and numbers; a bar while it runs.
+/// One stage as a row of a vertical stepper: its node in the leading column, joined to the next stage's by a line;
+/// its title and numbers on one line. Every row has the same height in every state: progress is drawn in the node,
+/// not in a bar under the row, so nothing shifts as a stage starts or ends.
 struct StageRow: View {
     var stage: ImportStage
     var last: Bool                  // no line down to a next stage
-    var column: CGFloat = 28        // width of the symbol column, so the symbols line up with a header's icon
-    var symbolSize: CGFloat = 15
+    var column: CGFloat = 28        // width of the node column, so the nodes line up with a header's icon
+    var node: CGFloat = 22
     var titleFont: Font = .system(size: 13, weight: .medium)
     var countFont: Font = .system(size: 12)
-    var gap: CGFloat = 12           // between this row and the next
+    var gap: CGFloat = 14           // between this row's node and the next one's
 
     private var active: Bool { stage.progress == .active }
-    private var waiting: Bool { stage.progress == .waiting }
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             VStack(spacing: 3) {
-                Image(systemName: stage.progress == .done ? "checkmark.circle.fill" : stage.symbol)
-                    .font(.system(size: symbolSize, weight: .medium))
-                    .foregroundColor(waiting ? Color.secondary.opacity(0.6) : .accentColor)
-                    .frame(width: column, height: symbolSize + 4)
+                StageNode(progress: stage.progress, fraction: stage.fraction, symbol: stage.symbol, size: node)
                 if !last {
-                    // The line to the next stage: solid once this one is done, faint while it is still running.
+                    // The line to the next stage: tinted once this one is done.
                     Capsule()
-                        .fill(stage.progress == .done ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.12))
-                        .frame(width: 2)
-                        .frame(maxHeight: .infinity)
+                        .fill(stage.progress == .done ? Color.accentColor.opacity(0.6) : Color.primary.opacity(0.12))
+                        .frame(width: 2, height: gap - 6)
                 }
             }
             .frame(width: column)
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .firstTextBaseline) {
-                    // The running stage stands out; one done or still to come steps back.
-                    Text(stage.title)
-                        .font(titleFont)
-                        .foregroundColor(active ? .primary : .secondary)
-                        .lineLimit(1)
-                    Spacer(minLength: 8)
-                    if let count = stage.count {
-                        countText(count)
-                    }
-                }
-                .frame(height: symbolSize + 4)
-                if let f = stage.fraction {
-                    StageBar(fraction: f)
+            HStack(alignment: .firstTextBaseline) {
+                // The running stage stands out; one done or still to come steps back.
+                Text(stage.title)
+                    .font(titleFont)
+                    .foregroundColor(active ? .primary : .secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                if let count = stage.count {
+                    countText(count)
                 }
             }
-            .padding(.bottom, last ? 0 : gap)
+            .frame(height: node)
         }
-        .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(stage.spoken)
     }
