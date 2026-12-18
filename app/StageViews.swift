@@ -240,7 +240,7 @@ struct VerdictIcon: View {
             case "safe": return ("checkmark.circle.fill", .green)
             case "uploaded": return ("arrow.up.circle.fill", .green)      // fully uploaded: not the check mark of "safe"
             case "problem": return ("exclamationmark.triangle.fill", .orange)
-            default: return ("sdcard", .secondary)
+            default: return ("sdcard.fill", .secondary)     // filled like the verdicts; grey until there is one
             }
         }()
         // The height of the lines it sits beside, taken from the same fonts; beside a headline alone, the size of a
@@ -255,12 +255,10 @@ struct VerdictIcon: View {
             Image(systemName: name)
                 .resizable()
                 .scaledToFit()
-                .font(.system(size: 22, weight: twoLines ? .light : .regular))
+                .font(.system(size: 22, weight: .regular))
                 .foregroundColor(color)
-                // Centred on the two lines (the headline's line box starts above its capitals, hence the extra 2 pt
-                // on top), at about four fifths of their height.
-                .padding(.top, twoLines ? 6 : 0)
-                .padding(.bottom, twoLines ? 4 : 0)
+                .padding(.top, twoLines ? 3 : 0)        // the headline's line box starts above its capitals
+                .padding(.bottom, twoLines ? 1 : 0)
         )
         .accessibilityHidden(true)      // the headline says it in words
     }
