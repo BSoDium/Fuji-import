@@ -1036,7 +1036,7 @@ class Eject(Importer):
     def setUp(self):
         super().setUp()
         self.notes = []
-        self.f.notify = lambda headline, detail="", kind="start", card=None, actions=(): self.notes.append((headline, detail))
+        self.f.notify = lambda headline, detail="", kind="start", card=None, actions=(), phase=None: self.notes.append((headline, detail))
         self.f.EJECT_WAIT = 0
         self.mount = self.card("EJ").parent.parent
         self.rec = {"id": "card-1", "mount": str(self.mount), "photos": 1, "last": "DSCF0001.JPG",
@@ -1527,7 +1527,7 @@ class NoPhotos(Importer):
         self.assertIn("No photos on your", self.log())
         self.assertIn("[eject]", self.log())
         kinds, real = [], self.f.notify
-        self.f.notify = lambda h, d="", kind="start", card=None, actions=(): (kinds.append((kind, list(actions))),
+        self.f.notify = lambda h, d="", kind="start", card=None, actions=(), phase=None: (kinds.append((kind, list(actions))),
                                                                               real(h, d, kind, card, actions))
         self.press_eject(f"no-photos-disk-NO NAME {0x1000:#x}")
         self.assertEqual(self.ejected(), [str(vol)])
@@ -1592,7 +1592,7 @@ class Buttons(CardsComeOut):
         self.f.EJECT_WAIT = 0
         real = self.f.notify
 
-        def notify(headline, detail="", kind="start", card=None, actions=()):
+        def notify(headline, detail="", kind="start", card=None, actions=(), phase=None):
             self.notes.append((headline, list(actions), kind, detail))
             real(headline, detail, kind, card, actions)
         self.f.notify = notify
@@ -1710,14 +1710,15 @@ class Settings(Importer):
 
     def test_defaults(self):
         self.config(eject_when_done=True)
-        self.assertEqual(json.loads(self.main_output("--settings")), {"eject": "copied", "after_import": "button"})
+        self.assertEqual(json.loads(self.main_output("--settings")), {"eject": "copied", "after_import": "button", "status_window": "show"})
 
     def test_set_and_read_back(self):
         self.main_output("--set", "eject=safe")
         self.main_output("--set", "after_import=open")
+        self.main_output("--set", "status_window=hide")
         cfg = self.f.load_config()
         self.assertEqual((cfg["eject_when_done"], cfg["eject_when_copied"], cfg["after_import"]), (True, False, "open"))
-        self.assertEqual(json.loads(self.main_output("--settings")), {"eject": "safe", "after_import": "open"})
+        self.assertEqual(json.loads(self.main_output("--settings")), {"eject": "safe", "after_import": "open", "status_window": "hide"})
         self.main_output("--set", "eject=never")
         self.assertIs(self.f.load_config()["eject_when_done"], False)
         self.assertIn("Setting changed: eject = never", self.log())
@@ -1747,7 +1748,7 @@ class BackupAlerts(Importer):
     def setUp(self):
         super().setUp()
         self.notes = []
-        self.f.notify = lambda headline, detail="", kind="start", card=None, actions=(): self.notes.append((headline, detail))
+        self.f.notify = lambda headline, detail="", kind="start", card=None, actions=(), phase=None: self.notes.append((headline, detail))
 
     def icloud(self):
         root = self.t / "Library/Mobile Documents/com~apple~CloudDocs"
@@ -2376,6 +2377,121 @@ class WidgetNote(Importer):
         self.f.HOME_DIR = self.t / "FujiImport"
         (self.t / "FujiCull").write_text("a file where the folder should be")
         self.f.widget_hint(1)       # must not raise
+
+
+class StatusFeed(CardsComeOut):
+    """status.json, which Fuji Import's window and live activity show: the notification's own words, a phase, and progress
+    numbers that only draw a ring. "safe" comes from the code that sends the safe notification, nothing else."""
+
+    def status(self):
+        cards = json.loads((self.home / "status.json").read_text())["cards"]
+        self.assertEqual(len(cards), 1, cards)
+        return next(iter(cards.values()))
+
+    def rec(self):
+        return next(iter(self.f.read_cards().values()))
+
+    def test_an_import_in_progress_says_uploading_with_its_numbers(self):
+        self.copied_card(3)
+        s = self.status()
+        self.assertEqual(s["phase"], "uploading")
+        self.assertTrue(s["title"].startswith("Don't format your"), s["title"])
+        self.assertIn(s["title"], self.log())     # the notification's own words
+        self.assertEqual((s["copied"], s["copy_total"], s["uploaded"], s["upload_total"]), (3, 3, 0, 3))
+
+    def test_safe_only_when_the_card_is_safe(self):
+        self.copied_card(3)
+        self.assertNotEqual(self.status()["phase"], "safe")
+        self.uploads("uploaded")
+        self.run_app("--check")
+        self.assertEqual(self.state(), "safe")
+        s = self.status()
+        self.assertEqual(s["phase"], "safe")
+        self.assertRegex(s["title"], "safe to format|fully uploaded")      # the card was ejected: "fully uploaded"
+
+    def test_numbers_never_make_a_card_safe(self):
+        self.copied_card(3)
+        before = self.status()["session"]
+        self.f.status_count(self.rec(), copied=3, copy_total=3, uploaded=3, upload_total=3)
+        self.f.status_left(self.rec(), 0)
+        s = self.status()
+        self.assertEqual((s["phase"], s["session"]), ("uploading", before))
+        self.assertEqual(self.state(), "uploading")
+
+    def test_only_the_safe_notifications_say_safe(self):
+        import ast
+        tree = ast.parse((REPO / "fuji_import.py").read_text())
+        found = set()
+        for fn in (n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)):
+            for call in (c for c in ast.walk(fn) if isinstance(c, ast.Call)):
+                name = getattr(call.func, "id", "")
+                args = [a.value for a in call.args if isinstance(a, ast.Constant)]
+                phases = [k.value.value for k in call.keywords if k.arg == "phase" and isinstance(k.value, ast.Constant)]
+                if (name == "notify" and "safe" in args) or "safe" in phases or (name == "status_set" and "safe" in args):
+                    found.add(fn.name)
+        self.assertEqual(found, {"announce_safe", "retry_eject"})
+
+    def test_a_card_put_in_again_ends_the_old_verdict(self):
+        self.safe_card(3)
+        old = self.status()
+        self.assertEqual(old["phase"], "safe")
+        self.reinsert()
+        seen = []
+        real = self.f.status_set
+        self.f.status_set = lambda rec, phase, *a: (seen.append(phase), real(rec, phase, *a))[1]
+        self.run_app()
+        self.assertEqual(seen[0], "inserted")       # the app ends the old live activity on this
+        self.assertNotEqual(self.status()["session"], old["session"])
+
+    def test_a_new_import_starts_from_zero(self):
+        self.copied_card(3)
+        folder = self.reinsert()
+        self.photo(folder, "DSCF0099.RAF")
+        self.run_app()
+        s = self.status()
+        self.assertEqual((s["copied"], s["copy_total"]), (1, 1))
+
+    def test_a_problem_is_a_problem_with_the_notifications_words(self):
+        self.copied_card(3)
+        self.f.notify("⚠️ Check before formatting your 32 GB card", "2 files were moved.", "problem", self.rec())
+        s = self.status()
+        self.assertEqual((s["phase"], s["title"], s["detail"]), ("problem", "Check before formatting your 32 GB card",
+                                                                  "2 files were moved."))
+
+    def test_a_notice_without_a_card_or_a_state_is_not_shown(self):
+        self.f.notify("✅ Everything is uploaded", "Nothing left to upload to Nextcloud.")
+        self.assertFalse((self.home / "status.json").exists())
+        self.f.notify("No photos on your 32 GB card", "Nothing to import.", "start", {"id": "x", "capacity": 32e9})
+        self.assertFalse((self.home / "status.json").exists())
+
+    def test_a_status_that_cannot_be_written_never_stops_an_import(self):
+        with unittest.mock.patch.object(self.f, "status_db", side_effect=OSError("disk full")):
+            self.copied_card(3)
+        self.assertEqual(self.state(), "uploading")
+        self.assertEqual(len(self.dest_files()), 3)
+        self.assertIn("status not written", self.log())
+
+    def test_old_entries_are_dropped(self):
+        self.copied_card(3)
+        data = json.loads((self.home / "status.json").read_text())
+        for e in data["cards"].values():
+            e["updated"] -= 3 * 86400
+        (self.home / "status.json").write_text(json.dumps(data))
+        self.f.status_count(self.rec(), copied=1)       # any write
+        self.assertEqual(json.loads((self.home / "status.json").read_text())["cards"], {})
+
+    def test_the_window_setting(self):
+        self.assertEqual(self.f.status_window({}), "show")
+        self.assertEqual(self.f.status_window({"status_window": "nonsense"}), "show")
+        with self.assertRaises(ValueError):
+            self.main_output("--set", "status_window=sometimes")
+
+    def main_output(self, *args):
+        out = io.StringIO()
+        sys.argv = ["fuji_import.py", *args]
+        with contextlib.redirect_stdout(out):
+            self.f.main()
+        return out.getvalue()
 
 
 if __name__ == "__main__":

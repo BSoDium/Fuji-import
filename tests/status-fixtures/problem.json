@@ -1,0 +1,16 @@
+{
+ "cards": {
+  "32 GB card": {
+   "name": "32 GB card",
+   "phase": "problem",
+   "title": "Check before formatting your 32 GB card",
+   "detail": "2 files were moved, deleted or changed before the upload was confirmed. Make sure your photos are on Nextcloud.",
+   "session": "32 GB card@1",
+   "updated": 1800000000.0,
+   "copied": 311,
+   "copy_total": 311,
+   "uploaded": 250,
+   "upload_total": 311
+  }
+ }
+}

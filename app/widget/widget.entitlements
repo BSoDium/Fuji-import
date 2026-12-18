@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <!-- macOS only runs a widget extension that is sandboxed. It needs nothing else: the activity carries its own data. -->
+  <key>com.apple.security.app-sandbox</key><true/>
+</dict></plist>

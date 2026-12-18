@@ -14,6 +14,12 @@
 //                                    missed (a notification can be). Exit 0 once it is closed.
 //   Fuji Import choose-folder PROMPT the standard Open panel for a folder; prints the folder's path. Exit 1: cancelled.
 //   Fuji Import settings             the settings window alone, without looking for cards.
+//   Fuji Import status-preview       the progress window, from status.json (or the file FUJI_IMPORT_STATUS names), as it
+//                                    is drawn for a card in each state. For pictures and for looking at it by hand.
+//   Fuji Import activities [end]     the live activities on screen now, or take them all off (only when opened with
+//                                    `open -g -n`, which is how Launch Services starts the app for the LaunchAgent).
+//   While a card is imported, the progress window (Status.swift) and, on macOS 27.3 and later, a live activity in the
+//   menu bar (LiveActivity.swift) show where it stands, from the importer's status.json.
 import AppKit
 import UserNotifications
 
@@ -21,8 +27,9 @@ let args = CommandLine.arguments
 // Asked for only where needed: outside an app bundle (the alert, a test run) it would stop the process.
 var center: UNUserNotificationCenter { UNUserNotificationCenter.current() }
 let inBundle = Bundle.main.bundleIdentifier != nil
-let dataDir = FileManager.default.homeDirectoryForCurrentUser
-    .appendingPathComponent("Library/Application Support/FujiImport")
+// FUJI_IMPORT_HOME (development only, as in fuji_import.py): another data folder, e.g. a test's.
+let dataDir = ProcessInfo.processInfo.environment["FUJI_IMPORT_HOME"].map { URL(fileURLWithPath: $0) }
+    ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/FujiImport")
 // FUJI_IMPORT_SCRIPT (development only): another fuji_import.py, e.g. the repository's with a test FUJI_IMPORT_HOME.
 let script = ProcessInfo.processInfo.environment["FUJI_IMPORT_SCRIPT"]
     ?? dataDir.appendingPathComponent("fuji_import.py").path
@@ -150,7 +157,7 @@ func snapshotWhenShown(_ w: NSWindow) {
         }
         exit(0)
     }
-    RunLoop.main.add(t, forMode: .modalPanel)
+    RunLoop.main.add(t, forMode: .common)       // also while a window runs modally
 }
 
 func alert() -> Never {
@@ -262,6 +269,9 @@ func showSettings(looking: Bool) {
                   ("never", "Never")]
     let afters = [("button", "Show Review Photos button"), ("open", "Open Fuji Keep"),
                   ("none", "Do nothing")]
+    let windows = [("show", "Show while importing"), ("hide", "Don't show")]
+    let hasActivities = ProcessInfo.processInfo.isOperatingSystemAtLeast(
+        OperatingSystemVersion(majorVersion: 27, minorVersion: 3, patchVersion: 0))
     let current = importerOutput(["--settings"])
         .flatMap { (try? JSONSerialization.jsonObject(with: Data($0.utf8))) as? [String: String] }
     let hasCull = cullURL != nil
@@ -331,11 +341,14 @@ func showSettings(looking: Bool) {
 
     var views: [NSView] = [header]
     let eject = popup(ejects, current?["eject"]), after = popup(afters, current?["after_import"])
+    let progress = popup(windows, current?["status_window"])
     after.isEnabled = hasCull
     if current != nil {             // an importer without settings: the heading alone
         views += [row("Eject cards", eject, note: "Ejected doesn't mean safe to format. Wait for the notification."),
                   row("After import", after, note: hasCull ? "Sort new photos in Fuji Keep while they upload."
-                                                           : "Fuji Keep isn't installed.")]
+                                                           : "Fuji Keep isn't installed."),
+                  row("Progress window", progress, note: hasActivities ? "Also starts the live activity in the menu bar."
+                                                                         : "Shows each card's progress while it is imported.")]
     }
     views.append(footer)
     let content = NSStackView(views: views)
@@ -376,16 +389,27 @@ func showSettings(looking: Bool) {
     NSApp.runModal(for: window)
     window.orderOut(nil)
     settingsWindow = nil
-    NSApp.setActivationPolicy(.accessory)
+    NSApp.setActivationPolicy(StatusCenter.shared.isShowing ? .regular : .accessory)
     guard let current = current else { return }
     let chosenEject = ejects[eject.indexOfSelectedItem].0, chosenAfter = afters[after.indexOfSelectedItem].0
     if chosenEject != current["eject"] { _ = importerOutput(["--set", "eject=" + chosenEject]) }
     if hasCull, chosenAfter != current["after_import"] { _ = importerOutput(["--set", "after_import=" + chosenAfter]) }
+    let chosenWindow = windows[progress.indexOfSelectedItem].0
+    if chosenWindow != current["status_window"] { _ = importerOutput(["--set", "status_window=" + chosenWindow]) }
 }
 
 func settingsOnly() -> Never {
     presentInFront()
     showSettings(looking: false)
+    exit(0)
+}
+
+/// "status-preview": the progress window for whatever status.json holds, with every card shown whatever its age.
+func statusPreview() -> Never {
+    presentInFront()
+    let window = StatusCenter.shared.preview(readStatus())
+    snapshotWhenShown(window)
+    NSApp.run()
     exit(0)
 }
 
@@ -403,6 +427,14 @@ final class Launch: NSObject, NSApplicationDelegate, UNUserNotificationCenterDel
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // The progress window, and with it the live activity, unless the settings say not (an importer without that
+        // setting answers nothing: shown). A window kept up after the import keeps the app running (see finish).
+        let shown = importerOutput(["--settings"])
+            .flatMap { (try? JSONSerialization.jsonObject(with: Data($0.utf8))) as? [String: String] }?["status_window"]
+        StatusCenter.shared.onClose = { [weak self] in self?.finish() }
+        StatusCenter.shared.start(enabled: shown != "hide")
+        let again = Timer(timeInterval: 20, repeats: true) { [weak self] _ in self?.lookAgain() }
+        RunLoop.main.add(again, forMode: .common)
         // The LaunchAgent leaves auto-run for the importer: then nobody is there to see a window.
         if FileManager.default.fileExists(atPath: dataDir.appendingPathComponent("auto-run").path) {
             start()
@@ -421,6 +453,9 @@ final class Launch: NSObject, NSApplicationDelegate, UNUserNotificationCenterDel
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         let mark = dataDir.appendingPathComponent("auto-run")
         if FileManager.default.fileExists(atPath: mark.path) {
+            // Kept running by its progress window after the last import: this is the LaunchAgent's next look, which a
+            // new launch would have made. The mark stays for the importer to read, as it does at a launch.
+            if lookAgain() { return false }
             if run != nil { try? FileManager.default.removeItem(at: mark) }
             return false
         }
@@ -436,9 +471,25 @@ final class Launch: NSObject, NSApplicationDelegate, UNUserNotificationCenterDel
     /// Quit from the Dock while the settings are up: they close (and keep the choices), as Done does. An import
     /// still running carries on; the app quits by itself once it's done.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let window = settingsWindow else { return .terminateNow }
-        window.performClose(nil)
-        return .terminateCancel
+        if let window = settingsWindow ?? StatusCenter.shared.window.flatMap({ $0.isVisible ? $0 : nil }) {
+            window.performClose(nil)        // the progress window closes, and the app with it once the import is done
+            return .terminateCancel
+        }
+        return .terminateNow
+    }
+
+    private var lastLook = Date.distantPast
+
+    /// The progress window keeps this run alive after its import. The LaunchAgent's next look (it leaves the auto-run
+    /// mark, then opens the app again, which arrives here as a reopen or, to be sure, is seen by the timer in
+    /// applicationDidFinishLaunching) is carried out by this run: the importer runs again, as a new launch would.
+    @discardableResult func lookAgain() -> Bool {
+        let mark = dataDir.appendingPathComponent("auto-run")
+        guard run?.isRunning != true, StatusCenter.shared.isShowing, FileManager.default.fileExists(atPath: mark.path),
+              Date().timeIntervalSince(lastLook) > 60 else { return false }
+        lastLook = Date()
+        start()
+        return true
     }
 
     var settingsOpen = false
@@ -464,7 +515,9 @@ final class Launch: NSObject, NSApplicationDelegate, UNUserNotificationCenterDel
     }
 
     func finish() {
-        guard busy == 0, run?.isRunning != true else { return }
+        // The progress window keeps the app up after the import, so its last word ("safe to format") can be read; the
+        // next look of the LaunchAgent arrives as a reopen and carries on from here.
+        guard busy == 0, run?.isRunning != true, !StatusCenter.shared.isShowing else { return }
         exit(run?.terminationStatus ?? 0)
     }
 
@@ -515,6 +568,17 @@ if args.count > 1 && args[1] == "notify" {
 }
 if args.count > 1 && args[1] == "settings" {
     settingsOnly()
+}
+if args.count > 1 && args[1] == "status-preview" {
+    statusPreview()
+}
+if args.count > 1 && args[1] == "activities" {      // development: what the live activity shows now
+    if args.count > 2 && args[2] == "end" {
+        Task { await LiveActivities.shared.endAll(); print(LiveActivities.shared.describe()); exit(0) }
+        dispatchMain()
+    }
+    print(LiveActivities.shared.describe())
+    exit(0)
 }
 let launch = Launch()
 NSApplication.shared.setActivationPolicy(.accessory)
