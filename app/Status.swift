@@ -75,57 +75,11 @@ extension CardStatus {
     var shownText: String { note ?? detail }
 }
 
-/// The symbol beside a card's headline: the card while it is being imported, then the importer's verdict.
-private struct VerdictIcon: View {
-    let phase: String
-    var body: some View {
-        let (name, color): (String, Color) = {
-            switch phase {
-            case "safe": return ("checkmark.circle.fill", .green)
-            case "uploaded": return ("checkmark.icloud.fill", .green)     // fully uploaded: not the check mark of "safe"
-            case "problem": return ("exclamationmark.triangle.fill", .orange)
-            default: return ("sdcard", .secondary)
-            }
-        }()
-        Image(systemName: name)
-            .font(.system(size: 22, weight: .regular))
-            .foregroundColor(color)
-            .frame(width: 28, height: 28)
-            .accessibilityHidden(true)      // the headline says it in words
-    }
-}
-
 /// One card: its headline (the importer's verdict) with what to do, then the two stages, copy and upload.
 private struct CardView: View {
     let card: CardStatus
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .top, spacing: 10) {
-                VerdictIcon(phase: card.phase)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(card.title)
-                        .font(.system(size: 15, weight: .semibold))
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityAddTraits(.isHeader)
-                    if !card.shownText.isEmpty {
-                        Text(card.shownText)
-                            .font(.system(size: 12))
-                            .foregroundColor(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                .padding(.top, 4)
-            }
-            let stages = card.stages
-            if !stages.isEmpty {
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(stages.enumerated()), id: \.offset) { i, stage in
-                        StageRow(stage: stage, last: i == stages.count - 1)
-                    }
-                }
-            }
-        }
-        .accessibilityElement(children: .contain)
+        ImportCard(phase: card.phase, title: card.title, text: card.shownText, stages: card.stages)
     }
 }
 
@@ -150,7 +104,7 @@ private struct StatusContent: View {
         }
         .padding(.horizontal, 20)
         .padding(.top, 14)
-        .padding(.bottom, 20)
+        .padding(.bottom, 22)
         .frame(width: 400, alignment: .leading)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: model.cards)
     }
@@ -295,5 +249,24 @@ final class StatusCenter: NSObject, NSWindowDelegate {
         show()
         fill(cards.values.filter { $0.shown(now: Date().timeIntervalSince1970, preview: true) })
         return window!
+    }
+}
+
+// MARK: Pictures
+
+extension StatusCenter {
+    /// For pictures (FUJI_IMPORT_SNAPSHOT): the window's content drawn by SwiftUI at 2x, and where it goes in the
+    /// window, so a picture taken on a 1x screen is still sharp.
+    @MainActor func sharpContent() -> (NSRect, CGImage)? {
+        #if compiler(>=5.7)     // ImageRenderer: the macOS 13 SDK
+        guard #available(macOS 13, *), let h = host, let w = window else { return nil }
+        let dark = w.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        let r = ImageRenderer(content: StatusContent(model: model).environment(\.colorScheme, dark ? .dark : .light))
+        r.scale = 2
+        guard let image = r.cgImage else { return nil }
+        return (h.convert(h.bounds, to: nil), image)
+        #else
+        return nil
+        #endif
     }
 }

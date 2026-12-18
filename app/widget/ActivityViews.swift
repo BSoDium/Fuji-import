@@ -5,7 +5,7 @@
 //                        one word for where the card is: Copying, Uploading, Safe to format, Uploaded, Check card. The
 //                        ring is the amount; no percentage, which would only say it again.
 //   minimal              the ring alone
-//   expanded, banner     the ring, the importer's headline, and the two stages as in the progress window
+//   expanded, banner     the card as in the progress window: the importer's headline and the two stages
 
 import SwiftUI
 
@@ -81,33 +81,11 @@ struct ActivityMinimal: View {
     var body: some View { StageRing(look: look.ring, fraction: look.fraction) }
 }
 
-/// The ring, the headline and the stages: the expanded view and the banner (one layout, so one does not surprise
-/// after the other).
+/// The expanded view and the banner: the card as the progress window shows it, so one does not surprise after the
+/// other. No ring here: the running stage's bar already shows how far it is.
 struct ActivityDetail: View {
     let look: ActivityLook
-    var ring: CGFloat = 40
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .center, spacing: 12) {
-                StageRing(look: look.ring, fraction: look.fraction)
-                    .frame(width: ring, height: ring)
-                Text(look.headline)
-                    .font(.system(size: 15, weight: .semibold))
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 0)
-            }
-            let stages = look.stages
-            if !stages.isEmpty {
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(stages.enumerated()), id: \.offset) { i, s in
-                        // The symbols line up under the ring's centre.
-                        StageRow(stage: s, last: i == stages.count - 1, column: ring, symbolSize: 14,
-                                 titleFont: .system(size: 13, weight: .medium), gap: 10)
-                    }
-                }
-            }
-        }
+        ImportCard(phase: look.phase, title: look.headline, stages: look.stages)
     }
 }

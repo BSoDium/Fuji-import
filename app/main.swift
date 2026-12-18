@@ -157,6 +157,15 @@ func snapshotWhenShown(_ w: NSWindow) {
                     v.bounds.fill()
                 }
                 rep.draw(in: v.bounds, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+                // The progress window's content again, drawn at 2x by itself, over its 1x copy.
+                if let (inWindow, image) = MainActor.assumeIsolated({ StatusCenter.shared.window === w ? StatusCenter.shared.sharpContent() : nil }) {
+                    let r = v.convert(inWindow, from: nil)
+                    w.effectiveAppearance.performAsCurrentDrawingAppearance {
+                        NSColor.windowBackgroundColor.setFill()
+                        r.fill()
+                    }
+                    NSImage(cgImage: image, size: r.size).draw(in: r)
+                }
                 NSGraphicsContext.restoreGraphicsState()
                 do { try out.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path)) }
                 catch { FileHandle.standardError.write("could not write \(path): \(error)\n".data(using: .utf8)!) }

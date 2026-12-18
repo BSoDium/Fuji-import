@@ -142,7 +142,11 @@ struct StageRow: View {
 
     @ViewBuilder private func countText(_ s: String) -> some View {
         let t = Text(s).font(countFont).monospacedDigit().foregroundColor(.secondary)
+        #if compiler(>=5.9)     // the macOS 14 SDK; install.sh may build this with an older one
         if #available(macOS 14, *) { t.contentTransition(.numericText()) } else { t }
+        #else
+        t
+        #endif
     }
 }
 
@@ -204,5 +208,63 @@ struct StageRing: View {
         .aspectRatio(1, contentMode: .fit)
         .accessibilityElement()
         .accessibilityLabel(spoken)
+    }
+}
+
+/// The symbol beside a card's headline: the card while it is being imported, then the importer's verdict.
+struct VerdictIcon: View {
+    let phase: String
+    var size: CGFloat = 22
+    var body: some View {
+        let (name, color): (String, Color) = {
+            switch phase {
+            case "safe": return ("checkmark.circle.fill", .green)
+            case "uploaded": return ("checkmark.icloud.fill", .green)     // fully uploaded: not the check mark of "safe"
+            case "problem": return ("exclamationmark.triangle.fill", .orange)
+            default: return ("sdcard", .secondary)
+            }
+        }()
+        Image(systemName: name)
+            .font(.system(size: size, weight: .regular))
+            .foregroundColor(color)
+            .frame(width: 28, height: 28)
+            .accessibilityHidden(true)      // the headline says it in words
+    }
+}
+
+/// A card as the progress window and the live activity's expanded view show it: the importer's headline beside its
+/// symbol, what to do with the card, then the stages. The stage symbols line up under the headline's.
+struct ImportCard: View {
+    let phase: String
+    let title: String
+    var text: String = ""
+    let stages: [ImportStage]
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top, spacing: 10) {
+                VerdictIcon(phase: phase)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .font(.system(size: 15, weight: .semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityAddTraits(.isHeader)
+                    if !text.isEmpty {
+                        Text(text)
+                            .font(.system(size: 12))
+                            .foregroundColor(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(.top, 4)
+            }
+            if !stages.isEmpty {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(stages.enumerated()), id: \.offset) { i, stage in
+                        StageRow(stage: stage, last: i == stages.count - 1)
+                    }
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
     }
 }
