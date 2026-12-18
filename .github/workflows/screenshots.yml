@@ -69,16 +69,6 @@ jobs:
               snap "$RUNNER_TEMP/shots/before/import-settings-light.png" "$bin" settings
           fi
           ls "$RUNNER_TEMP/shots/after" "$RUNNER_TEMP/shots/before" 2>/dev/null | grep import || echo "no Fuji Import picture"
-      - name: Fuji Import progress window in each state, drawn by itself (made-up cards)
-        run: |
-          # The throwaway bundle of the step above: tests/status-fixtures hold the cards.
-          tests/status-shots.sh "$RUNNER_TEMP/Fuji Import.app" "$RUNNER_TEMP/shots/after/status"
-
-      - name: Fuji Import live activity in each state, drawn by itself (made-up cards)
-        run: |
-          swiftc -O -parse-as-library app/StageViews.swift app/widget/ActivityViews.swift app/widget/Preview.swift -o "$RUNNER_TEMP/activity-preview"
-          "$RUNNER_TEMP/activity-preview" "$RUNNER_TEMP/shots/after/activity"
-
       - name: Widget states, drawn by themselves (made-up photos and numbers)
         run: |
           swiftc -O -parse-as-library cull/widget/CountsView.swift cull/widget/Preview.swift -o "$RUNNER_TEMP/widget-preview"
@@ -95,5 +85,44 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: screenshots
+          path: ${{ runner.temp }}/shots
+          retention-days: 30
+
+  import-status:
+    name: Fuji Import progress window and live activity (macOS 27)
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - name: Progress window in each state, drawn by itself (made-up cards)
+        run: |
+          # A throwaway bundle in the runner's temp folder, as install.sh lays it out; tests/status-fixtures hold the cards.
+          app="$RUNNER_TEMP/Fuji Import.app"; mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+          app/compile.sh "$app/Contents/MacOS/Fuji Import"
+          printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' '<plist version="1.0"><dict>' \
+            '<key>CFBundleIdentifier</key><string>local.fuji-import.ci</string>' '<key>CFBundleName</key><string>Fuji Import</string>' \
+            '<key>CFBundleExecutable</key><string>Fuji Import</string>' \
+            '<key>CFBundlePackageType</key><string>APPL</string>' '<key>LSUIElement</key><true/>' '</dict></plist>' > "$app/Contents/Info.plist"
+          tests/status-shots.sh "$app" "$RUNNER_TEMP/shots/status"
+      - name: Live activity in each state, drawn by itself (made-up cards)
+        run: |
+          swiftc -O -parse-as-library app/StageViews.swift app/widget/ActivityViews.swift app/widget/Preview.swift -o "$RUNNER_TEMP/activity-preview"
+          "$RUNNER_TEMP/activity-preview" "$RUNNER_TEMP/shots/activity"
+      - name: The live activity's extension builds (when this SDK has ActivityKit for macOS)
+        run: |
+          cd app/widget
+          swiftc -O -target "$(uname -m)-apple-macos27.3" -parse-as-library -application-extension -module-name FujiImportActivity \
+            -Xlinker -e -Xlinker _NSExtensionMain ../ImportActivityAttributes.swift ../StageViews.swift ActivityViews.swift \
+            ImportActivityWidget.swift -o "$RUNNER_TEMP/FujiImportActivity" || echo "::warning::extension did not build (SDK without ActivityKit?)"
+      - name: Pictures in the log too (PNG, base64 in chunks), for reviewers who can't download artifacts
+        run: |
+          cd "$RUNNER_TEMP/shots"
+          find . -name '*.png' | sort | while read -r f; do
+            base64 -i "$f" | tr -d '\n' | fold -w 60000 | awk -v n="$f" '{ print "IMG " n " " NR " " $0 }'
+          done
+          echo "IMG-END"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: import-status
           path: ${{ runner.temp }}/shots
           retention-days: 30
