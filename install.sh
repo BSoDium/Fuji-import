@@ -73,7 +73,7 @@ PY
 # A small native app: the manual button, the holder of card and cloud-folder permissions, and the notifier
 # (macOS notifications that update in place and group per card).
 BUILD="$(mktemp -d)"
-swiftc -O "$SRC/app/main.swift" -o "$BUILD/Fuji Import"
+"$SRC/app/compile.sh" "$BUILD/Fuji Import"
 swift "$SRC/app/make_icon.swift" "$BUILD/AppIcon.iconset" && iconutil -c icns "$BUILD/AppIcon.iconset" -o "$BUILD/AppIcon.icns"
 rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BUILD/Fuji Import" "$APP/Contents/MacOS/"; cp "$BUILD/AppIcon.icns" "$APP/Contents/Resources/" 2>/dev/null || true
@@ -91,9 +91,13 @@ cat > "$APP/Contents/Info.plist" <<'INFO'
   <key>CFBundleVersion</key><string>2</string>
   <key>LSMinimumSystemVersion</key><string>12.0</string>
   <key>LSUIElement</key><true/>
+  <key>NSSupportsLiveActivities</key><true/>
   <key>NSRemovableVolumesUsageDescription</key><string>Read photos from your camera card.</string>
 </dict></plist>
 INFO
+# The live activity (macOS 27.3 and later, with developer tools that have its SDK): a sandboxed extension in the app. Without
+# it the app works as before. It is signed first; the app, signed next, seals it in.
+"$SRC/app/widget/build.sh" "$APP" || true
 rm -rf "$BUILD"
 codesign --force -s - "$APP" 2>/dev/null
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP"

@@ -58,11 +58,11 @@ jobs:
         run: |
           # Prove the Swift parts build, as install.sh will on the user's Mac.
           swiftc -O upload_status.swift -o "$RUNNER_TEMP/upload-status"
-          swiftc -O app/main.swift -o "$RUNNER_TEMP/fuji-import-app"
+          app/compile.sh "$RUNNER_TEMP/fuji-import-app"
           d="$RUNNER_TEMP/pkg/Fuji Import"; mkdir -p "$d/app"
           cp "Install Fuji Import.command" "Uninstall Fuji Import.command" install.sh uninstall.sh \
              fuji_import.py agent.sh upload_status.swift LICENSE "$d/"
-          cp app/*.swift "$d/app/"
+          cp -R app/. "$d/app/"
           echo "$VERSION" > "$d/VERSION"
           cat > "$d/Read Me First.txt" <<EOF
           Fuji Import $VERSION

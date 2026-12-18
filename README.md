@@ -103,6 +103,8 @@ Insert a card. That's it. Each card gets **one notification that updates itself*
 | ⚠️ **Don't format your 32 GB card** | Something went wrong. An alert stays up until you close it, so it can't be missed; the notification only updates quietly, so you don't get it twice. |
 | ⚠️ **Check before formatting your 32 GB card** | Some files on the card may not be on your cloud drive (for example a video type Fuji Import doesn't copy, or a photo you deleted before it finished uploading). The message lists them. |
 
+The same words appear in a **progress window** that opens when a card starts copying, in front of other windows but without taking the keyboard from what you are typing in: a ring with the percentage of the step the card is in, and how many files are copied and uploaded. Close it, or leave it behind other windows: nothing changes about the import or the notifications. It shows "safe to format" only when the notification does. On macOS 27.3 or later the progress also shows as a **live activity** in the menu bar, for as long as the window was opened for it (see below).
+
 Headlines are short and lead with the verdict, because a banner shows its title on one line.
 
 Only "safe to format" and problems make a sound. If you close the lid or lose the connection, Fuji Import carries on where it left off.

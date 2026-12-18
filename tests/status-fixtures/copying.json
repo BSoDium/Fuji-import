@@ -1,0 +1,18 @@
+{
+ "cards": {
+  "32 GB card": {
+   "name": "32 GB card",
+   "phase": "copying",
+   "title": "Importing from your 32 GB card",
+   "detail": "311 files, 8.4 GB. Keep the card in until it's done.",
+   "session": "32 GB card@1",
+   "updated": 1800000000.0,
+   "copied": 124,
+   "copy_total": 311,
+   "uploaded": 0,
+   "upload_total": 311,
+   "drive": "Nextcloud",
+   "note": "Keep the card in until it's done."
+  }
+ }
+}

@@ -40,7 +40,7 @@ jobs:
         run: |
           out="$RUNNER_TEMP/build"; mkdir -p "$out"
           swiftc -O upload_status.swift -o "$out/upload-status"
-          swiftc -O app/main.swift -o "$out/Fuji Import"
+          app/compile.sh "$out/Fuji Import"
       - name: tests/run.sh (hdiutil disk images, then tests/test_importer.py)
         run: tests/run.sh
 
