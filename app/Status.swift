@@ -2,8 +2,8 @@
 //
 // The importer (fuji_import.py) writes status.json next to every notification it sends: the same headline and text,
 // a phase, and progress numbers. This file only shows it. The phase is never worked out here from the numbers: a full
-// ring is a full ring, and "safe to format" is shown only when the importer says safe, which it does only from the
-// code that sends the "safe to format" notification.
+// bar is a full bar, a stage is ticked off only once the importer's phase has moved past it, and "safe to format" is
+// shown only when the importer says safe, which it does only from the code that sends that notification.
 //
 // The window opens when a card starts copying, without taking the keyboard from what you are doing (it is ordered in
 // front, not activated). Close it or send it behind other windows: the import goes on, and so do the notifications.
@@ -259,10 +259,7 @@ extension StatusCenter {
     /// window, so a picture taken on a 1x screen is still sharp.
     @MainActor func sharpContent() -> (NSRect, CGImage)? {
         #if compiler(>=5.7)     // ImageRenderer: the macOS 13 SDK
-        guard #available(macOS 13, *), let h = host, let w = window else {
-            FileHandle.standardError.write("sharp content: no host \(host == nil) or window \(window == nil)\n".data(using: .utf8)!)
-            return nil
-        }
+        guard #available(macOS 13, *), let h = host, let w = window else { return nil }
         let dark = w.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
         let r = ImageRenderer(content: StatusContent(model: model).environment(\.colorScheme, dark ? .dark : .light))
         r.scale = 2
