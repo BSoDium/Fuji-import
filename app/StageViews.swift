@@ -211,10 +211,12 @@ struct StageRing: View {
     }
 }
 
-/// The symbol beside a card's headline: the card while it is being imported, then the importer's verdict.
+/// The symbol beside a card's headline: the card while it is being imported, then the importer's verdict. It spans the
+/// headline and the first line under it (just the headline when there is none), from the headline's cap height down to
+/// the line's descenders, whatever the text size.
 struct VerdictIcon: View {
     let phase: String
-    var size: CGFloat = 22
+    var twoLines: Bool
     var body: some View {
         let (name, color): (String, Color) = {
             switch phase {
@@ -224,11 +226,23 @@ struct VerdictIcon: View {
             default: return ("sdcard", .secondary)
             }
         }()
-        Image(systemName: name)
-            .font(.system(size: size, weight: .regular))
-            .foregroundColor(color)
-            .frame(width: 28, height: 28)
-            .accessibilityHidden(true)      // the headline says it in words
+        // The height of the lines it sits beside, taken from the same fonts.
+        VStack(alignment: .leading, spacing: ImportCard.lineGap) {
+            Text("Xg").font(ImportCard.titleFont)
+            if twoLines { Text("Xg").font(ImportCard.textFont) }
+        }
+        .hidden()
+        .overlay(
+            Image(systemName: name)
+                .resizable()
+                .scaledToFit()
+                .font(.system(size: 22, weight: twoLines ? .light : .regular))
+                .foregroundColor(color)
+                .padding(.top, 3)           // the headline's line box starts above its capitals
+                .padding(.bottom, 1)
+        )
+        .frame(width: ImportCard.iconColumn)
+        .accessibilityHidden(true)      // the headline says it in words
     }
 }
 
@@ -239,23 +253,26 @@ struct ImportCard: View {
     let title: String
     var text: String = ""
     let stages: [ImportStage]
+    static let titleFont = Font.system(size: 15, weight: .semibold)
+    static let textFont = Font.system(size: 12)
+    static let lineGap: CGFloat = 3
+    static let iconColumn: CGFloat = 28
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 10) {
-                VerdictIcon(phase: phase)
-                VStack(alignment: .leading, spacing: 3) {
+                VerdictIcon(phase: phase, twoLines: !text.isEmpty)
+                VStack(alignment: .leading, spacing: ImportCard.lineGap) {
                     Text(title)
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(ImportCard.titleFont)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityAddTraits(.isHeader)
                     if !text.isEmpty {
                         Text(text)
-                            .font(.system(size: 12))
+                            .font(ImportCard.textFont)
                             .foregroundColor(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .padding(.top, 4)
             }
             if !stages.isEmpty {
                 VStack(alignment: .leading, spacing: 0) {
