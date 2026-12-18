@@ -21,8 +21,8 @@ private let states: [(String, ActivityLook)] = [
     ("old-build", ActivityLook(phase: "uploading", headline: "Don't format your 32 GB card yet", done: 121, total: 311)),
 ]
 
-/// The menu bar with the pill in it. h: the pill's height; m: the margin round the ring.
-private struct MenuBarPill: View {
+/// The pill. h: its height; m: the margin round the ring, the same on top, bottom and leading edge.
+private struct Pill: View {
     let look: ActivityLook
     var h: CGFloat = 24
     var m: CGFloat = 3
@@ -36,9 +36,17 @@ private struct MenuBarPill: View {
         .padding(.trailing, h / 2 - 2)
         .frame(height: h)
         .background(Capsule().fill(Color.primary.opacity(0.08)))
-        .padding(.horizontal, 10)
-        .frame(height: 34)
-        .background(Color(nsColor: .windowBackgroundColor).opacity(0.6))
+    }
+}
+
+/// The pill in a strip of menu bar.
+private struct MenuBarPill: View {
+    let look: ActivityLook
+    var body: some View {
+        Pill(look: look)
+            .padding(.horizontal, 10)
+            .frame(height: 34)
+            .background(Color(nsColor: .windowBackgroundColor).opacity(0.6))
     }
 }
 
@@ -81,7 +89,7 @@ private struct PillZoom: View {
     let look: ActivityLook
     var body: some View {
         ZStack(alignment: .leading) {
-            MenuBarPill(look: look).padding(.horizontal, -10).frame(height: 24).clipped()
+            Pill(look: look)
             Circle().stroke(Color.red.opacity(0.7), lineWidth: 0.25).frame(width: 24, height: 24)
         }
         .padding(4)

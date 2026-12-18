@@ -138,22 +138,29 @@ func snapshotWhenShown(_ w: NSWindow) {
         FileHandle.standardError.write(("policy \(policy[NSApp.activationPolicy()] ?? "?"); menus "
             + (NSApp.mainMenu?.items.map(\.title).joined(separator: ", ") ?? "none") + "; "
             + buttons.joined(separator: ", ") + "\n").data(using: .utf8)!)
-        if let v = w.contentView?.superview ?? w.contentView,
-           let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
-            v.cacheDisplay(in: v.bounds, to: rep)
-            // Drawn by itself, the window's background comes out clear: lay it on the window's own color.
-            let image = NSImage(size: v.bounds.size)
-            image.lockFocus()
-            w.effectiveAppearance.performAsCurrentDrawingAppearance {
-                NSColor.windowBackgroundColor.setFill()
-                v.bounds.fill()
+        if let v = w.contentView?.superview ?? w.contentView {
+            // At 2x whatever the screen, so a picture taken on a 1x screen is as sharp as on a Retina one.
+            func rep2x() -> NSBitmapImageRep? {
+                let r = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(v.bounds.width * 2), pixelsHigh: Int(v.bounds.height * 2),
+                                         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                         colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
+                r?.size = v.bounds.size
+                return r
             }
-            rep.draw(in: v.bounds, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
-            image.unlockFocus()
-            let png = image.tiffRepresentation.flatMap { NSBitmapImageRep(data: $0) }?
-                .representation(using: .png, properties: [:])
-            do { try png?.write(to: URL(fileURLWithPath: path)) }
-            catch { FileHandle.standardError.write("could not write \(path): \(error)\n".data(using: .utf8)!) }
+            if let rep = rep2x(), let out = rep2x(), let ctx = NSGraphicsContext(bitmapImageRep: out) {
+                v.cacheDisplay(in: v.bounds, to: rep)
+                // Drawn by itself, the window's background comes out clear: lay it on the window's own color.
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = ctx
+                w.effectiveAppearance.performAsCurrentDrawingAppearance {
+                    NSColor.windowBackgroundColor.setFill()
+                    v.bounds.fill()
+                }
+                rep.draw(in: v.bounds, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+                NSGraphicsContext.restoreGraphicsState()
+                do { try out.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path)) }
+                catch { FileHandle.standardError.write("could not write \(path): \(error)\n".data(using: .utf8)!) }
+            }
         }
         exit(0)
     }

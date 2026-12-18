@@ -16,8 +16,9 @@ struct ImportStage: Equatable {
     var total: Int?
     var drive: String
 
-    /// The two stages of a card in this phase; empty for a problem (its last counts say nothing about what could not be
-    /// confirmed) and for a card that was only put in.
+    /// The two stages of a card in this phase, while it is being imported. None once the importer has given its verdict:
+    /// for safe and uploaded, its headline and text say it all; for a problem, the last counts say nothing about what
+    /// could not be confirmed.
     static func of(phase: String, copied: Int?, copyTotal: Int?, uploaded: Int?, uploadTotal: Int?, drive: String?) -> [ImportStage] {
         let d = drive.flatMap { $0.isEmpty ? nil : $0 } ?? "your cloud drive"
         func copy(_ p: Progress) -> ImportStage { ImportStage(kind: .copy, progress: p, done: copied, total: copyTotal, drive: d) }
@@ -25,7 +26,6 @@ struct ImportStage: Equatable {
         switch phase {
         case "copying": return [copy(.active), upload(.waiting)]
         case "uploading": return [copy(.done), upload(.active)]
-        case "safe", "uploaded": return [copy(.done), upload(.done)]
         default: return []
         }
     }
@@ -118,9 +118,10 @@ struct StageRow: View {
             .frame(width: column)
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .firstTextBaseline) {
+                    // The running stage stands out; one done or still to come steps back.
                     Text(stage.title)
                         .font(titleFont)
-                        .foregroundColor(waiting ? .secondary : .primary)
+                        .foregroundColor(active ? .primary : .secondary)
                         .lineLimit(1)
                     Spacer(minLength: 8)
                     if let count = stage.count {
