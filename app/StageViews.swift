@@ -323,4 +323,3 @@ struct ImportCard: View {
         .accessibilityElement(children: .contain)
     }
 }
-}
