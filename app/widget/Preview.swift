@@ -119,6 +119,12 @@ struct Preview {
             let a = dark ? "dark" : "light"
             save(Sheet(), "activity-\(a).png", dark: dark, scale: 2, in: out)
             save(PillZoom(look: states[1].1), "activity-pill-zoom-\(a).png", dark: dark, scale: 8, in: out)
+            // Each state on its own, for comments on one picture.
+            for (name, look) in states {
+                save(MenuBarPill(look: look), "activity-\(name)-menubar-\(a).png", dark: dark, scale: 3, in: out)
+                save(Expanded(look: look).padding(16).background(Color(nsColor: .underPageBackgroundColor)),
+                     "activity-\(name)-expanded-\(a).png", dark: dark, scale: 2, in: out)
+            }
         }
     }
 }
