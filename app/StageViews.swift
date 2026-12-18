@@ -122,7 +122,7 @@ struct StageRow: View {
     var node: CGFloat = 22
     var titleFont: Font = .system(size: 13, weight: .medium)
     var countFont: Font = .system(size: 12)
-    var gap: CGFloat = 14           // between this row's node and the next one's
+    var gap: CGFloat = 20           // between this row's node and the next one's
 
     private var active: Bool { stage.progress == .active }
 
@@ -242,20 +242,22 @@ struct VerdictIcon: View {
             default: return ("sdcard", .secondary)
             }
         }()
-        // The height of the lines it sits beside, taken from the same fonts.
+        // The height of the lines it sits beside, taken from the same fonts; beside a headline alone, the size of a
+        // stage's node, so it is never smaller than the symbols under it.
         VStack(alignment: .leading, spacing: ImportCard.lineGap) {
             Text("Xg").font(ImportCard.titleFont)
             if twoLines { Text("Xg").font(ImportCard.textFont) }
         }
         .hidden()
+        .frame(height: twoLines ? nil : 22)
         .overlay(
             Image(systemName: name)
                 .resizable()
                 .scaledToFit()
                 .font(.system(size: 22, weight: twoLines ? .light : .regular))
                 .foregroundColor(color)
-                .padding(.top, 3)           // the headline's line box starts above its capitals
-                .padding(.bottom, 1)
+                .padding(.top, twoLines ? 3 : 0)        // the headline's line box starts above its capitals
+                .padding(.bottom, twoLines ? 1 : 0)
         )
         .frame(width: ImportCard.iconColumn)
         .accessibilityHidden(true)      // the headline says it in words
@@ -275,7 +277,7 @@ struct ImportCard: View {
     static let iconColumn: CGFloat = 28
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .top, spacing: 10) {
+            HStack(alignment: text.isEmpty ? .center : .top, spacing: 10) {
                 VerdictIcon(phase: phase, twoLines: !text.isEmpty)
                 VStack(alignment: .leading, spacing: ImportCard.lineGap) {
                     Text(title)
