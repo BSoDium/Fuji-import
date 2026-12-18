@@ -2406,8 +2406,37 @@ class StatusFeed(CardsComeOut):
         self.run_app("--check")
         self.assertEqual(self.state(), "safe")
         s = self.status()
-        self.assertEqual(s["phase"], "safe")
-        self.assertRegex(s["title"], "safe to format|fully uploaded")      # the card was ejected: "fully uploaded"
+        # The card was ejected early, so nobody can look at it: "fully uploaded", which is not "safe to format".
+        self.assertEqual(s["phase"], "uploaded")
+        self.assertIn("fully uploaded", s["title"])
+        self.assertNotIn("safe to format", s["title"] + s["detail"].split("Format it only")[0])
+
+    def test_safe_is_for_a_card_that_is_still_in(self):
+        self.config(eject_when_done=False)
+        self.copied_card(3)
+        self.uploads("uploaded")
+        self.run_app("--check")
+        s = self.status()
+        self.assertEqual((self.state(), s["phase"]), ("safe", "safe"))
+        self.assertIn("safe to format", s["title"])
+
+    def test_a_safe_card_that_turns_into_a_problem_says_so(self):
+        self.config(eject_when_done=False)
+        self.copied_card(3)
+        self.uploads("uploaded")
+        self.run_app("--check")
+        self.assertEqual(self.status()["phase"], "safe")
+        self.f.notify("⚠️ Check before formatting your 32 GB card", "1 file was moved.", "problem", self.rec())
+        s = self.status()
+        self.assertEqual((s["phase"], s["title"]), ("problem", "Check before formatting your 32 GB card"))
+
+    def test_a_new_import_shows_no_numbers_of_the_last_one(self):
+        self.copied_card(3)
+        self.f.status_set(self.rec(), "inserted")
+        self.f.status_set(self.rec(), "copying", "Importing", "")
+        s = self.status()
+        self.assertEqual(s["phase"], "copying")
+        self.assertFalse({"copied", "copy_total", "uploaded", "upload_total"} & set(s))
 
     def test_numbers_never_make_a_card_safe(self):
         self.copied_card(3)
@@ -2427,7 +2456,9 @@ class StatusFeed(CardsComeOut):
                 name = getattr(call.func, "id", "")
                 args = [a.value for a in call.args if isinstance(a, ast.Constant)]
                 phases = [k.value.value for k in call.keywords if k.arg == "phase" and isinstance(k.value, ast.Constant)]
-                if (name == "notify" and "safe" in args) or "safe" in phases or (name == "status_set" and "safe" in args):
+                kinds = [k.value.value for k in call.keywords if k.arg == "kind" and isinstance(k.value, ast.Constant)]
+                if (name == "notify" and "safe" in args + kinds) or "safe" in phases \
+                        or (name == "status_set" and "safe" in args):
                     found.add(fn.name)
         self.assertEqual(found, {"announce_safe", "retry_eject"})
 

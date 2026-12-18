@@ -456,7 +456,13 @@ final class Launch: NSObject, NSApplicationDelegate, UNUserNotificationCenterDel
             // Kept running by its progress window after the last import: this is the LaunchAgent's next look, which a
             // new launch would have made. The mark stays for the importer to read, as it does at a launch.
             if lookAgain() { return false }
-            if run != nil { try? FileManager.default.removeItem(at: mark) }
+            // An import is running: it already looks for any card it was started for. Otherwise the mark stays, for the
+            // timer (lookAgain is throttled, and this must not lose the look).
+            if run?.isRunning == true { try? FileManager.default.removeItem(at: mark) }
+            return false
+        }
+        if StatusCenter.shared.isShowing && settingsWindow == nil {     // the Dock icon of a progress window
+            StatusCenter.shared.bringForward()
             return false
         }
         settings()
@@ -478,6 +484,7 @@ final class Launch: NSObject, NSApplicationDelegate, UNUserNotificationCenterDel
         return .terminateNow
     }
 
+    private var exiting = false
     private var lastLook = Date.distantPast
 
     /// The progress window keeps this run alive after its import. The LaunchAgent's next look (it leaves the auto-run
@@ -517,8 +524,12 @@ final class Launch: NSObject, NSApplicationDelegate, UNUserNotificationCenterDel
     func finish() {
         // The progress window keeps the app up after the import, so its last word ("safe to format") can be read; the
         // next look of the LaunchAgent arrives as a reopen and carries on from here.
-        guard busy == 0, run?.isRunning != true, !StatusCenter.shared.isShowing else { return }
-        exit(run?.terminationStatus ?? 0)
+        guard busy == 0, run?.isRunning != true, !StatusCenter.shared.isShowing, !exiting else { return }
+        exiting = true
+        let code = run?.terminationStatus ?? 0
+        // The importer's last word (safe, a problem) may not have been read yet, and the live activity must have taken
+        // it before the app goes: an activity left on "uploading" would stay for hours.
+        StatusCenter.shared.finalSync { exit(code) }
     }
 
     func userNotificationCenter(_ c: UNUserNotificationCenter, didReceive response: UNNotificationResponse,

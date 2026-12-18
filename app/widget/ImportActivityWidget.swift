@@ -9,14 +9,15 @@ import ActivityKit
 @available(macOS 27.3, *)
 private extension ImportActivityAttributes.ContentState {
     var fraction: Double? { total > 0 ? min(1, Double(done) / Double(total)) : nil }
-    var tint: Color { phase == .safe ? .green : phase == .problem ? .orange : .accentColor }
-    var terminal: Bool { phase == .safe || phase == .problem }
+    var tint: Color { phase == .safe || phase == .uploaded ? .green : phase == .problem ? .orange : .accentColor }
+    var terminal: Bool { phase == .safe || phase == .uploaded || phase == .problem }
     var counts: String? {
         guard total > 0 else { return nil }
         switch phase {
         case .copying: return "Copying \(done) of \(total)"
-        case .uploading, .problem: return "\(done) of \(total) uploaded"
-        case .safe: return total == 1 ? "1 file copied and uploaded" : "\(total) files copied and uploaded"
+        case .uploading: return "\(done) of \(total) uploaded"
+        case .problem: return nil       // the last count says nothing about what could not be confirmed
+        case .safe, .uploaded: return total == 1 ? "1 file copied and uploaded" : "\(total) files copied and uploaded"
         }
     }
 }
@@ -36,8 +37,8 @@ private struct Ring: View {
                     .stroke(state.tint, style: StrokeStyle(lineWidth: line, lineCap: .round))
                     .rotationEffect(.degrees(-90))
             }
-            if state.phase == .safe {
-                Image(systemName: "checkmark").font(.system(size: size * 0.4, weight: .semibold)).foregroundStyle(state.tint)
+            if state.phase == .safe || state.phase == .uploaded {      // a cloud for "uploaded": not the safe check mark
+                Image(systemName: state.phase == .safe ? "checkmark" : "checkmark.icloud").font(.system(size: size * 0.4, weight: .semibold)).foregroundStyle(state.tint)
             } else if state.phase == .problem {
                 Image(systemName: "exclamationmark").font(.system(size: size * 0.4, weight: .semibold)).foregroundStyle(state.tint)
             } else if let f = state.fraction {
@@ -47,7 +48,7 @@ private struct Ring: View {
         .frame(width: size, height: size)
         .padding(line / 2)
         .accessibilityElement()
-        .accessibilityLabel(state.phase == .safe ? "Safe to format" : state.phase == .problem ? "Needs checking"
+        .accessibilityLabel(state.phase == .safe ? "Safe to format" : state.phase == .uploaded ? "Fully uploaded" : state.phase == .problem ? "Needs checking"
                             : state.fraction.map { "\(Int(($0 * 100).rounded())) percent" } ?? "In progress")
     }
 }
@@ -79,8 +80,8 @@ struct ImportLiveActivity: Widget {
             } compactTrailing: {
                 if let f = context.state.fraction, !context.state.terminal {
                     Text("\(Int((f * 100).rounded()))%").monospacedDigit()
-                } else if context.state.phase == .safe {
-                    Image(systemName: "checkmark").foregroundStyle(.green)
+                } else if context.state.phase == .safe || context.state.phase == .uploaded {
+                    Image(systemName: context.state.phase == .safe ? "checkmark" : "checkmark.icloud").foregroundStyle(.green)
                 } else if context.state.phase == .problem {
                     Image(systemName: "exclamationmark").foregroundStyle(.orange)
                 }

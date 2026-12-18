@@ -107,9 +107,10 @@ def status_db():
 
 def status_set(rec, phase, title="", detail=""):
     """The window's and live activity's picture of a card: the same words as its notification. Never raises (a
-    window must not stop an import). phase: inserted | copying | uploading | safe | problem. "safe" comes only from
-    notify() with kind \"safe\" or an explicit phase=\"safe\", i.e. from the code that sends the safe notification
-    (announce_safe, retry_eject), never from a count."""
+    window must not stop an import). phase: inserted | copying | uploading | safe | uploaded | problem. "safe" comes
+    only from notify() with kind \"safe\" (unless the call says otherwise) or an explicit phase=\"safe\", i.e. from the
+    code that sends the safe notification (announce_safe, retry_eject), never from a count. "uploaded" is the
+    verdict for a card that is out of the reader: fully uploaded, but not called safe to format."""
     try:
         with status_db() as data:
             old = data["cards"].get(rec["id"], {})
@@ -120,6 +121,9 @@ def status_set(rec, phase, title="", detail=""):
                 e["session"] = f"{rec['id']}@{time.time_ns()}"
             if phase == "inserted":
                 e.update(title="", detail="")
+            if phase == "copying":      # numbers of an earlier import must not flash before this one's first
+                for k in ("copied", "copy_total", "uploaded", "upload_total"):
+                    e.pop(k, None)
             data["cards"][rec["id"]] = e
     except Exception as ex:     # OSError, a damaged file, a card record without a size
         log(f"status not written: {ex}")
@@ -1092,7 +1096,7 @@ def announce_safe(rec, result, earlier=False, cfg=None, clicked=False):
         notify(f"✅ Your {name} is fully uploaded",
                f"All {files(n)} imported on {when(rec.get('seen', time.time()))} are on {drive_of(cfg)}. Format it "
                f"only if you haven't shot on it since: {last}. Not sure? Insert the card to check.",
-               "safe", rec, card_actions(rec, cfg, result))
+               "safe", rec, card_actions(rec, cfg, result), phase="uploaded")     # not "safe": nobody can see the card
         return
     # earlier: nothing new on the card. Say what is known: it was uploaded, not that it is all still there.
     backed_up = (f"Every file was already on {drive_of(cfg)}. " if earlier

@@ -42,7 +42,7 @@ struct CardStatus: Decodable, Equatable {
     func shown(now: Double, preview: Bool) -> Bool {
         switch phase {
         case "copying", "uploading", "problem": return true
-        case "safe": return preview || now - updated < 3600
+        case "safe", "uploaded": return preview || now - updated < 3600
         default: return false
         }
     }
@@ -60,11 +60,11 @@ struct CardStatus: Decodable, Equatable {
         switch phase {
         case "copying":
             return copyTotal.map { "Copying \(n(copied)) of \($0)" }
-        case "uploading", "problem":
+        case "uploading":     // not for a problem: the last count says nothing about what could not be confirmed
             guard let up = uploadTotal, up > 0 else { return nil }
             let copiedAll = copyTotal.map { n(copied) >= $0 } ?? true
             return (copiedAll ? "\(up) copied · " : "\(n(copied)) copied · ") + "\(n(uploaded)) of \(up) uploaded"
-        case "safe":
+        case "safe", "uploaded":
             return uploadTotal.flatMap { $0 > 0 ? ($0 == 1 ? "1 file copied and uploaded" : "\($0) files copied and uploaded") : nil }
         default:
             return nil
@@ -102,17 +102,19 @@ final class RingView: NSView {
         setAccessibilityElement(true)
         setAccessibilityRole(.progressIndicator)
         setAccessibilityLabel(status.name)
-        if let f = status.fraction, status.phase != "safe", status.phase != "problem" {
+        if let f = status.fraction, status.phase == "copying" || status.phase == "uploading" {
             setAccessibilityValue("\(Int((f * 100).rounded())) percent")
         } else {
-            setAccessibilityValue(status.phase == "safe" ? "Safe to format" : status.phase == "problem" ? "Needs checking" : "In progress")
+            // "Fully uploaded" is not "safe to format": the importer words a card that is out of the reader differently.
+            setAccessibilityValue(status.phase == "safe" ? "Safe to format" : status.phase == "uploaded" ? "Fully uploaded"
+                                  : status.phase == "problem" ? "Needs checking" : "In progress")
         }
     }
     required init?(coder: NSCoder) { fatalError() }
 
     private var tint: NSColor {
         switch status.phase {
-        case "safe": return .systemGreen
+        case "safe", "uploaded": return .systemGreen
         case "problem": return .systemOrange
         default: return .controlAccentColor
         }
@@ -136,7 +138,7 @@ final class RingView: NSView {
         let center = NSPoint(x: bounds.midX, y: bounds.midY), radius = rect.width / 2
         // The ring is full, and tinted, only for a state the importer has called safe or a problem; otherwise it is a
         // track with an arc on it.
-        let terminal = status.phase == "safe" || status.phase == "problem"
+        let terminal = status.phase == "safe" || status.phase == "uploaded" || status.phase == "problem"
         let track = NSBezierPath(ovalIn: rect)
         track.lineWidth = line
         (terminal ? tint.withAlphaComponent(0.9) : NSColor.quaternaryLabelColor).setStroke()
@@ -152,6 +154,7 @@ final class RingView: NSView {
         let glyph: NSImage?
         switch status.phase {
         case "safe": glyph = symbol("checkmark", size: 17)
+        case "uploaded": glyph = symbol("checkmark.icloud", size: 15)       // not the check mark of "safe to format"
         case "problem": glyph = symbol("exclamationmark", size: 17)
         default: glyph = nil
         }
@@ -206,7 +209,7 @@ final class StatusCenter: NSObject, NSWindowDelegate {
     static let shared = StatusCenter()
 
     private(set) var window: NSWindow?
-    var isShowing: Bool { window?.isVisible == true }
+    var isShowing: Bool { window?.isVisible == true || window?.isMiniaturized == true }     // a minimized window is still up
     /// Called when the window is closed, so a run that was only waiting for it can end.
     var onClose: (() -> Void)?
 
@@ -217,6 +220,7 @@ final class StatusCenter: NSObject, NSWindowDelegate {
     private var dismissed = Set<String>()           // sessions whose window was closed: it stays closed for them
     private var last: [String: CardStatus] = [:]
     private var shownAt = Date.distantFuture
+    private var shownIDs = Set<String>()            // the cards in the window, to redraw it when one ages out
 
     /// enabled: the "Progress window" setting. Starts watching status.json.
     func start(enabled: Bool) {
@@ -237,21 +241,34 @@ final class StatusCenter: NSObject, NSWindowDelegate {
             // Nothing new in the file; a live activity that could not start yet (macOS wants the window up for a moment
             // first) is tried again.
             LiveActivities.shared.sync(last, canRequest: canRequestActivity)
+            // A "safe" is old news after an hour even if nothing has been written since.
+            let now = Date().timeIntervalSince1970
+            if isShowing, Set(last.filter { $0.value.shown(now: now, preview: false) }.keys) != shownIDs {
+                fill(last.values.filter { $0.shown(now: now, preview: false) })
+            }
         }
     }
 
-    func apply(_ cards: [String: CardStatus]) {
+    /// Before the app exits: reads what the importer wrote last, hands it to the live activity, and calls done once
+    /// the activity has taken it (or after a few seconds). The importer's last word (safe, a problem) is not lost to a
+    /// poll that had not come round yet.
+    func finalSync(done: @escaping () -> Void) {
+        apply(readStatus(), mayOpen: false)       // no window for a card that began copying as the app leaves
+        LiveActivities.shared.drain(timeout: 5, done: done)
+    }
+
+    func apply(_ cards: [String: CardStatus], mayOpen: Bool = true) {
         last = cards
         let now = Date().timeIntervalSince1970
         // A card that started copying since this run began, and whose window wasn't closed: show the window.
-        if enabled, !isShowing {
+        if enabled, mayOpen, !isShowing {
             for (id, c) in cards where c.phase == "copying" && seen[id] != c.session && !dismissed.contains(c.session) {
                 show()
                 break
             }
         }
         if isShowing { fill(cards.values.filter { $0.shown(now: now, preview: false) }) }
-        LiveActivities.shared.sync(cards, canRequest: canRequestActivity)
+        LiveActivities.shared.sync(cards, canRequest: canRequestActivity && mayOpen)
     }
 
     /// A live activity may be started while the app is in the foreground, which macOS takes the window being up for.
@@ -271,10 +288,18 @@ final class StatusCenter: NSObject, NSWindowDelegate {
         stack.spacing = 22
         stack.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
         window.contentView = stack
+        shownIDs = Set(last.filter { cards.contains($0.value) }.keys)
         // Keep the top left corner where it is as the window grows or shrinks.
         let top = window.frame.maxY
         window.setContentSize(stack.fittingSize)
         window.setFrameTopLeftPoint(NSPoint(x: window.frame.minX, y: top))
+    }
+
+    /// The Dock icon of the app while the window is up: brings the window back, from the Dock if it was minimized.
+    func bringForward() {
+        guard let w = window, isShowing else { return }
+        if w.isMiniaturized { w.deminiaturize(nil) }
+        w.orderFrontRegardless()
     }
 
     /// Opens the window in front of the other windows without making Fuji Import the active app, so what you are typing

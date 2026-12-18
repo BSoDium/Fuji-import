@@ -7,7 +7,9 @@
 // activity an earlier one started.
 //
 //   copying, uploading   an activity is started (if none) and updated
-//   safe                 updated, then ended: it stays for 20 minutes and goes
+//   safe, uploaded       updated, then ended: it stays for 20 minutes and goes ("uploaded": fully uploaded, the card out
+//                        of the reader, which the importer words differently from "safe to format"). If the card says
+//                        something else in those 20 minutes, the activity is taken off at once
 //   problem              updated; stays until the card is safe or put in again
 //   card put in again    the old activity ends at once (an old "safe" must not outlive the card's insertion)
 
@@ -39,6 +41,9 @@ private final class Engine {
         for a in Activity<A>.activities { await a.end(nil, dismissalPolicy: .immediate) }
     }
 
+    /// Everything asked of the activity so far has been done.
+    func drain() async { await queue?.value }
+
     func describe() -> String {
         let all = Activity<A>.activities
         return "\(all.count) live activities" + all.map { "\n  \($0.attributes.cardName) \($0.activityState) \($0.content.state.phase.rawValue) \($0.content.state.done)/\($0.content.state.total): \($0.content.state.headline)" }.joined()
@@ -54,10 +59,16 @@ private final class Engine {
             }
             guard let now = state(c) else { continue }
             if let current = mine.first(where: { $0.attributes.session == c.session }) {
-                guard current.activityState == .active, pushed[c.session] != now else { continue }
+                guard current.activityState == .active else {
+                    // Ended on a verdict and waiting out its 20 minutes, which cannot be changed. If the card says
+                    // something else now (safe, then a problem), a check mark must not stay up: take it off at once.
+                    if current.content.state != now { later { await current.end(nil, dismissalPolicy: .immediate) } }
+                    continue
+                }
+                guard pushed[c.session] != now else { continue }
                 pushed[c.session] = now
                 let content = ActivityContent(state: now, staleDate: nil)
-                if now.phase == .safe {
+                if now.phase == .safe || now.phase == .uploaded {
                     later { await current.end(content, dismissalPolicy: .after(Date().addingTimeInterval(20 * 60))) }
                 } else {
                     later { await current.update(content) }
@@ -93,6 +104,21 @@ final class LiveActivities {
         if #available(macOS 27.3, *) { return (engine as? Engine ?? Engine()).describe() }
         #endif
         return "no live activities on this Mac"
+    }
+
+    /// Calls done once the live activity has taken everything it was given, or after timeout seconds: the app is about to
+    /// exit, which would drop an update still in flight.
+    func drain(timeout: Double, done: @escaping () -> Void) {
+        var called = false
+        let once = { if !called { called = true; done() } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { once() }
+        #if canImport(ActivityKit) && !FUJI_NO_LIVE_ACTIVITY
+        if #available(macOS 27.3, *), let e = engine as? Engine {
+            Task { await e.drain(); await MainActor.run { once() } }
+            return
+        }
+        #endif
+        DispatchQueue.main.async { once() }
     }
 
     /// "Fuji Import activities end": takes every one off the screen at once (for tests).

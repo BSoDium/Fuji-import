@@ -9,7 +9,7 @@ import ActivityKit
 @available(macOS 27.3, *)
 struct ImportActivityAttributes: ActivityAttributes {
     struct ContentState: Codable, Hashable {
-        enum Phase: String, Codable, Hashable { case copying, uploading, safe, problem }
+        enum Phase: String, Codable, Hashable { case copying, uploading, safe, uploaded, problem }
         var phase: Phase
         var headline: String
         var done: Int           // files copied, or uploaded, in the stage the card is in
