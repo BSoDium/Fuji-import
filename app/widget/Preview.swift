@@ -89,27 +89,28 @@ private struct PillZoom: View {
     }
 }
 
+@MainActor private func save<V: View>(_ v: V, _ name: String, dark: Bool, scale: CGFloat, in out: URL) {
+    let r = ImageRenderer(content: v.environment(\.colorScheme, dark ? .dark : .light))
+    r.scale = scale
+    guard let cg = r.cgImage else { print("could not draw \(name)"); return }
+    let rep = NSBitmapImageRep(cgImage: cg)
+    try? rep.representation(using: .png, properties: [:])?.write(to: out.appendingPathComponent(name))
+    print(name)
+}
+
 @main
 struct Preview {
     @MainActor static func main() {
         let out = URL(fileURLWithPath: CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : ".")
         try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
-        _ = NSApplication.shared
+        let app = NSApplication.shared
         for dark in [false, true] {
-            let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)!
-            appearance.performAsCurrentDrawingAppearance {
-                func save<V: View>(_ v: V, _ name: String, scale: CGFloat) {
-                    let r = ImageRenderer(content: v.environment(\.colorScheme, dark ? .dark : .light))
-                    r.scale = scale
-                    guard let cg = r.cgImage else { print("could not draw \(name)"); return }
-                    let rep = NSBitmapImageRep(cgImage: cg)
-                    try? rep.representation(using: .png, properties: [:])?.write(to: out.appendingPathComponent(name))
-                    print(name)
-                }
-                let a = dark ? "dark" : "light"
-                save(Sheet(), "activity-\(a).png", scale: 2)
-                save(PillZoom(look: states[1].1), "activity-pill-zoom-\(a).png", scale: 8)
-            }
+            // System colors (window background) follow the app's appearance; SwiftUI's follow the color scheme.
+            app.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            NSAppearance.current = app.appearance
+            let a = dark ? "dark" : "light"
+            save(Sheet(), "activity-\(a).png", dark: dark, scale: 2, in: out)
+            save(PillZoom(look: states[1].1), "activity-pill-zoom-\(a).png", dark: dark, scale: 8, in: out)
         }
     }
 }
