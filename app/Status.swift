@@ -259,7 +259,10 @@ extension StatusCenter {
     /// window, so a picture taken on a 1x screen is still sharp.
     @MainActor func sharpContent() -> (NSRect, CGImage)? {
         #if compiler(>=5.7)     // ImageRenderer: the macOS 13 SDK
-        guard #available(macOS 13, *), let h = host, let w = window else { return nil }
+        guard #available(macOS 13, *), let h = host, let w = window else {
+            FileHandle.standardError.write("sharp content: no host \(host == nil) or window \(window == nil)\n".data(using: .utf8)!)
+            return nil
+        }
         let dark = w.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
         let r = ImageRenderer(content: StatusContent(model: model).environment(\.colorScheme, dark ? .dark : .light))
         r.scale = 2

@@ -158,7 +158,9 @@ func snapshotWhenShown(_ w: NSWindow) {
                 }
                 rep.draw(in: v.bounds, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
                 // The progress window's content again, drawn at 2x by itself, over its 1x copy.
-                if let sharp = MainActor.assumeIsolated({ StatusCenter.shared.window === w ? StatusCenter.shared.sharpContent() : nil }) {
+                let sharp = MainActor.assumeIsolated({ StatusCenter.shared.window === w ? StatusCenter.shared.sharpContent() : nil })
+                FileHandle.standardError.write("sharp content: \(sharp.map { "\($0.0) \($0.1.width)x\($0.1.height)" } ?? "none")\n".data(using: .utf8)!)
+                if let sharp = sharp {
                     let (inWindow, image) = sharp
                     let r = v.convert(inWindow, from: nil)
                     w.effectiveAppearance.performAsCurrentDrawingAppearance {
