@@ -250,7 +250,7 @@ struct VerdictIcon: View {
             if twoLines { Text("Xg").font(ImportCard.textFont) }
         }
         .hidden()
-        .frame(height: twoLines ? nil : 22)
+        .frame(width: ImportCard.iconColumn, height: twoLines ? nil : 22)     // the symbol gets the column's full width
         .overlay(
             Image(systemName: name)
                 .resizable()
@@ -260,7 +260,6 @@ struct VerdictIcon: View {
                 .padding(.top, twoLines ? 3 : 0)        // the headline's line box starts above its capitals
                 .padding(.bottom, twoLines ? 1 : 0)
         )
-        .frame(width: ImportCard.iconColumn)
         .accessibilityHidden(true)      // the headline says it in words
     }
 }
