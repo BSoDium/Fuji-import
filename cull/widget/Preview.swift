@@ -140,7 +140,9 @@ struct Sheet: View {
                                    startPoint: .topLeading, endPoint: .bottomTrailing))
         .environment(\.colorScheme, dark ? .dark : .light)
         .foregroundStyle(.primary)
+        // The monochrome desktop style: photos grey, the way .desaturated draws them, and the mark discs knocked out.
         .saturation(tinted ? 0 : 1)
+        .environment(\.cullAccentedPreview, tinted ? true : nil)
     }
 }
 
@@ -183,7 +185,7 @@ struct Preview {
                 render(Sheet(kind: .large, dark: dark), to: out.appendingPathComponent("widgets-large-\(mode).png"))
                 render(Sheet(kind: .recentLarge, dark: dark), to: out.appendingPathComponent("widgets-recent-large-\(mode).png"))
             }
-            // Desktop widgets turn monochrome (vibrant) when a window is in front; greyscale is close enough to judge.
+            // Desktop widgets turn monochrome (accented) when a window is in front or the style is Monochrome. Not WidgetKit's own pass: the same rules, the photos grey and the rest as it is.
             render(Sheet(kind: .compact, dark: false, tinted: true), to: out.appendingPathComponent("widgets-tinted-approx.png"))
             render(Sheet(kind: .compact, dark: true, tinted: true), to: out.appendingPathComponent("widgets-tinted-approx-dark.png"))
             render(Sheet(kind: .large, dark: true, tinted: true), to: out.appendingPathComponent("widgets-large-tinted-approx-dark.png"))

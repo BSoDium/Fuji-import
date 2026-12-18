@@ -43,6 +43,16 @@ enum Links {
 // tighter one (Apple's guidance: about 11 pt for groups of shapes) so they read as one block. Their corners are
 // concentric with the widget's: ConcentricRectangle takes the widget's own radius, so nothing here hard-codes it.
 
+private struct AccentedKey: EnvironmentKey { static let defaultValue: Bool? = nil }
+
+extension EnvironmentValues {
+    /// Draws the monochrome (accented) look in the pictures, where WidgetKit's own `widgetRenderingMode` can't be set.
+    var cullAccentedPreview: Bool? {
+        get { self[AccentedKey.self] }
+        set { self[AccentedKey.self] = newValue }
+    }
+}
+
 private struct MarginKey: EnvironmentKey { static let defaultValue: CGFloat = 16 }
 
 extension EnvironmentValues {
@@ -155,6 +165,9 @@ private struct Tile: View {
     let image: NSImage?
     var showsMark = false
     var linked = true
+    @Environment(\.widgetRenderingMode) private var renderingMode
+    @Environment(\.cullAccentedPreview) private var accentedPreview
+    private var accented: Bool { accentedPreview ?? (renderingMode == .accented) }
 
     var body: some View {
         if linked { Link(destination: Links.photo(item.id)) { content } } else { content }
@@ -173,13 +186,33 @@ private struct Tile: View {
 
     @ViewBuilder private func photo(_ image: NSImage) -> some View {
         if #available(macOS 15.0, *) {
-            Image(nsImage: image).resizable().widgetAccentedRenderingMode(.fullColor).scaledToFill()
+            // In the monochrome desktop style the photos go monochrome too, like the system's own widgets; in full
+            // colour (and on a Mac that has not asked for the other) they are untouched.
+            Image(nsImage: image).resizable().widgetAccentedRenderingMode(.desaturated).scaledToFill()
         } else {
             Image(nsImage: image).resizable().scaledToFill()
         }
     }
 
-    private func shade(_ mark: Mark) -> some View {
+    @ViewBuilder private func shade(_ mark: Mark) -> some View {
+        if accented { knockout(mark) } else { shadeFullColor(mark) }
+    }
+
+    /// Monochrome: black would be tinted white, so a shade or shadow would glow. A white disc with the symbol cut out of
+    /// it reads on any photo.
+    private func knockout(_ mark: Mark) -> some View {
+        Circle().fill(.white.opacity(0.92))
+            .frame(width: 22, height: 22)
+            .mask {
+                Rectangle().overlay {
+                    Image(systemName: mark.symbol).font(.system(size: 11, weight: .bold)).blendMode(.destinationOut)
+                }.compositingGroup()
+            }
+            .padding(.leading, 8).padding(.bottom, 7).padding(.top, 18).padding(.trailing, 18)
+            .accessibilityLabel(Text(mark.name))
+    }
+
+    private func shadeFullColor(_ mark: Mark) -> some View {
         Image(systemName: mark.symbol)
             .font(.system(size: 12, weight: .bold))
             .foregroundStyle(.white)
