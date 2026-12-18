@@ -185,7 +185,7 @@ struct StageRing: View {
         case .copying: return "arrow.down"
         case .uploading: return "arrow.up"
         case .safe: return "checkmark"
-        case .uploaded: return "icloud.fill"      // fully uploaded, not "safe to format": not the same check mark
+        case .uploaded: return "arrow.up"         // fully uploaded, not "safe to format": the upload's arrow, ring closed
         case .problem: return "exclamationmark"
         }
     }
@@ -203,7 +203,7 @@ struct StageRing: View {
     var body: some View {
         GeometryReader { g in
             let side = min(g.size.width, g.size.height)
-            let w = line ?? max(2, side / 9)
+            let w = line ?? max(1.5, side / 11)
             let terminal = look == .safe || look == .uploaded || look == .problem
             ZStack {
                 Circle().stroke(terminal ? tint : tint.opacity(0.22), lineWidth: w)
@@ -212,8 +212,9 @@ struct StageRing: View {
                         .stroke(tint, style: StrokeStyle(lineWidth: w, lineCap: .round))
                         .rotationEffect(.degrees(-90))
                 }
+                // As big and heavy as the ring allows: in the menu bar the ring is only about 18 pt.
                 Image(systemName: symbol)
-                    .font(.system(size: side * 0.42, weight: .bold))
+                    .font(.system(size: side * 0.52, weight: .heavy))
                     .foregroundColor(tint)
             }
             .padding(w / 2)
@@ -236,7 +237,7 @@ struct VerdictIcon: View {
         let (name, color): (String, Color) = {
             switch phase {
             case "safe": return ("checkmark.circle.fill", .green)
-            case "uploaded": return ("checkmark.icloud.fill", .green)     // fully uploaded: not the check mark of "safe"
+            case "uploaded": return ("arrow.up.circle.fill", .green)      // fully uploaded: not the check mark of "safe"
             case "problem": return ("exclamationmark.triangle.fill", .orange)
             default: return ("sdcard", .secondary)
             }
