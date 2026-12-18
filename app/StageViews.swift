@@ -135,6 +135,7 @@ struct StageRow: View {
                     Capsule()
                         .fill(stage.progress == .done ? Color.accentColor.opacity(0.6) : Color.primary.opacity(0.12))
                         .frame(width: 2, height: gap - 6)
+                        .padding(.bottom, 3)        // the same gap above the next node as below this one
                 }
             }
             .frame(width: column)
