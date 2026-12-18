@@ -105,12 +105,15 @@ def status_db():
         os.replace(tmp, STATUS)
 
 
-def status_set(rec, phase, title="", detail=""):
+def status_set(rec, phase, title="", detail="", note=None, drive=None):
     """The window's and live activity's picture of a card: the same words as its notification. Never raises (a
     window must not stop an import). phase: inserted | copying | uploading | safe | uploaded | problem. "safe" comes
     only from notify() with kind \"safe\" (unless the call says otherwise) or an explicit phase=\"safe\", i.e. from the
     code that sends the safe notification (announce_safe, retry_eject), never from a count. "uploaded" is the
-    verdict for a card that is out of the reader: fully uploaded, but not called safe to format."""
+    verdict for a card that is out of the reader: fully uploaded, but not called safe to format.
+    note: the part of detail the window shows under the headline, when the rest of detail only repeats what its copy
+    and upload rows already show (counts); "" for nothing. drive: the cloud drive's name, for the upload row. Neither
+    changes what the card's state says."""
     try:
         with status_db() as data:
             old = data["cards"].get(rec["id"], {})
@@ -119,6 +122,11 @@ def status_set(rec, phase, title="", detail=""):
             e.update(name=card_name(rec), phase=phase, title=title, detail=detail, updated=time.time())
             if began or phase == "inserted" or "session" not in e:      # a card put in, or an import: a new activity
                 e["session"] = f"{rec['id']}@{time.time_ns()}"
+            e.pop("note", None)
+            if note is not None:
+                e["note"] = note
+            if drive:
+                e["drive"] = drive
             if phase == "inserted":
                 e.update(title="", detail="")
             if phase == "copying":      # numbers of an earlier import must not flash before this one's first
@@ -129,14 +137,17 @@ def status_set(rec, phase, title="", detail=""):
         log(f"status not written: {ex}")
 
 
-def status_count(rec, **counts):
-    """Progress numbers for the ring (copied, copy_total, uploaded, upload_total). Only numbers: this never changes
-    what a card's state says, so a full ring is never taken for \"safe\"."""
+def status_count(rec, drive=None, **counts):
+    """Progress numbers for the window's rows and the ring (copied, copy_total, uploaded, upload_total), and the cloud
+    drive's name for the upload row. Only numbers: this never changes what a card's state says, so a full bar is never
+    taken for \"safe\"."""
     try:
         with status_db() as data:
             e = data["cards"].get(rec["id"])
             if e is not None:
                 e.update({k: int(v) for k, v in counts.items() if k in ("copied", "copy_total", "uploaded", "upload_total")})
+                if drive:
+                    e["drive"] = str(drive)
                 e["updated"] = time.time()
     except Exception as ex:
         log(f"status not written: {ex}")
@@ -155,13 +166,14 @@ def status_left(rec, left):
         log(f"status not written: {ex}")
 
 
-def notify(headline, detail="", kind="start", card=None, actions=(), phase=None):
+def notify(headline, detail="", kind="start", card=None, actions=(), phase=None, note=None, drive=None):
     """Show where things stand. Each card has one notification that is updated in place (grouped per card).
     kind: start (banner), progress (silent update), safe (banner + sound), problem (an alert that stays until it is
     closed, because a missed problem must not lead to a formatted card; the card's notification is only updated
     quietly, so the problem is not shown twice).
     actions: buttons, as "review=<folder>" (Review Photos, opens Fuji Keep there) or "eject=<card id>" (Eject Card).
-    An older Fuji Import.app ignores them; the plain fallback has none."""
+    An older Fuji Import.app ignores them; the plain fallback has none.
+    note, drive: for the progress window only (see status_set); the notification always gets the whole detail."""
     problem = kind == "problem"
     log(("PROBLEM: " if problem else "") + headline + (f". {detail}" if detail else "")
         + (f" [{', '.join(a.split('=')[0] for a in actions)}]" if actions else ""))
@@ -169,7 +181,7 @@ def notify(headline, detail="", kind="start", card=None, actions=(), phase=None)
         phase = phase or ("problem" if problem else "safe" if kind == "safe" else "copying" if headline.startswith("📥")
                           else "uploading" if headline.startswith("☁️") else None)
         if phase:
-            status_set(card, phase, headline.lstrip("📥☁️✅⚠️ "), detail)
+            status_set(card, phase, headline.lstrip("📥☁️✅⚠️ "), detail, note, drive)
     if QUIET:
         return
     key = f"card-{card['id']}" if card else "general"
@@ -1140,8 +1152,8 @@ def announce_copied(rec, result, cfg=None, clicked=False):
     The card is never called safe to format here.
     clicked: as in announce_safe, an eject from the Eject Card button updates the notification quietly to a short
     "ejected", which still says not to format it."""
-    name, n = card_name(rec), rec["count"]
-    left = f"{files(n)} still uploading to {drive_of(cfg)}."
+    name, n, drive = card_name(rec), rec["count"], drive_of(cfg)
+    left = f"{files(n)} still uploading to {drive}."
     if result == CHANGED:
         rec["eject_pending"] = False
         log(f"{name}: put back with other contents than when it was scanned; it will be imported again")
@@ -1149,24 +1161,28 @@ def announce_copied(rec, result, cfg=None, clicked=False):
     rec["eject_pending"] = result == LOCKED or isinstance(result, str) and result != KEPT_IN
     if result is True and clicked:
         notify(f"☁️ Don't format your {name} yet", "Ejected. " + left, "progress", rec,
-               card_actions(rec, cfg, result))
+               card_actions(rec, cfg, result), note="Ejected.", drive=drive)
     elif result is True:
         notify(f"☁️ Don't format your {name} yet", "Ejected, you can take it out. Every file is copied to this "
-               "Mac and checked. " + left, "start", rec, card_actions(rec, cfg, result))
+               "Mac and checked. " + left, "start", rec, card_actions(rec, cfg, result),
+               note="Ejected, you can take it out.", drive=drive)
     elif result is None:
         notify(f"☁️ Don't format your {name} yet", "Every file is copied to this Mac and "
-               "checked. " + left, "start", rec, card_actions(rec, cfg, result))
+               "checked. " + left, "start", rec, card_actions(rec, cfg, result), note="", drive=drive)
     elif result == KEPT_IN:
         notify(f"☁️ Don't format your {name} yet", "Every file is copied to this Mac and "
                "checked, so you can eject the card and take it out. " + left, "start", rec,
-               card_actions(rec, cfg, result))
+               card_actions(rec, cfg, result), note="You can eject the card and take it out.", drive=drive)
     elif result == LOCKED:
         notify(f"☁️ Don't format your {name} yet", "Not ejected: your Mac is locked. The card ejects within "
-               "5 minutes after you unlock it. " + left, "start", rec, card_actions(rec, cfg, result))
+               "5 minutes after you unlock it. " + left, "start", rec, card_actions(rec, cfg, result),
+               note="Not ejected: your Mac is locked. The card ejects within 5 minutes after you unlock it.",
+               drive=drive)
     else:
         why = f"Not ejected: {result}. " if result else "Not ejected: macOS refused. "
         notify(f"☁️ Don't format your {name} yet", why + "Eject it in the Finder before "
-               "you take it out. " + left, "start", rec, card_actions(rec, cfg, result))
+               "you take it out. " + left, "start", rec, card_actions(rec, cfg, result),
+               note=why + "Eject it in the Finder before you take it out.", drive=drive)
 
 
 def keep_eject_pending(rec):
@@ -1209,7 +1225,7 @@ def announce(rec, cfg=None, earlier=False):
         announce_copied(rec, eject(rec, cfg) if eject_when_copied(cfg) else kept_in(rec, cfg), cfg)
     elif state == "uploading":
         notify(f"☁️ Don't format your {name} yet", f"Uploading to {drive}: {files(n)} left.",
-               "start", rec, card_actions(rec, cfg))
+               "start", rec, card_actions(rec, cfg), note="", drive=drive)
     elif state == "check":
         notify(f"⚠️ Check before formatting your {name}", f"{files(n)} {'was' if n == 1 else 'were'} moved, deleted "
                f"or changed before the upload was confirmed. Make sure your photos are on {drive}.", "problem", rec)
@@ -1420,9 +1436,9 @@ def import_card(card, rec, folder, cfg):
                    "Nothing was imported.", "problem", rec)
             return [], False
     notify(f"📥 Importing from your {name}", f"{files(len(todo))}, {need / 1e9:.1f} GB. Keep the card in until "
-           "it's done.", "start", rec)
+           "it's done.", "start", rec, note="Keep the card in until it's done.")
     placed, keys, copied, failed, done = [], {}, 0, [], 0
-    status_count(rec, copied=0, copy_total=len(todo), uploaded=0, upload_total=len(todo))
+    status_count(rec, drive_of(cfg), copied=0, copy_total=len(todo), uploaded=0, upload_total=len(todo))
     batch = new_batch(rec, folder)
     for src, key, _ in todo:
         tmp = STAGING / src.name
@@ -1460,7 +1476,7 @@ def import_card(card, rec, folder, cfg):
     else:
         review = [f"review={folder}"] if copied and after_import(cfg) == "button" else []
         notify(f"☁️ Don't format your {name} yet", f"{files(len(placed))} copied to {folder.name}, now "
-               f"uploading to {drive_of(cfg)}.", "progress", rec, review)
+               f"uploading to {drive_of(cfg)}.", "progress", rec, review, note="", drive=drive_of(cfg))
     rec["copied"] = copied
     return (placed, keys), not failed
 

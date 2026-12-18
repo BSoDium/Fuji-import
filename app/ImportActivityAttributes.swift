@@ -14,6 +14,12 @@ struct ImportActivityAttributes: ActivityAttributes {
         var headline: String
         var done: Int           // files copied, or uploaded, in the stage the card is in
         var total: Int          // 0: not known
+        // Both stages, for the rows of the expanded view (nil in an activity started by an older build).
+        var copied: Int?
+        var copyTotal: Int?
+        var uploaded: Int?
+        var uploadTotal: Int?
+        var drive: String?
     }
     var card: String            // the importer's card id
     var cardName: String

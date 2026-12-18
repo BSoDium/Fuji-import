@@ -74,6 +74,11 @@ jobs:
           # The throwaway bundle of the step above: tests/status-fixtures hold the cards.
           tests/status-shots.sh "$RUNNER_TEMP/Fuji Import.app" "$RUNNER_TEMP/shots/after/status"
 
+      - name: Fuji Import live activity in each state, drawn by itself (made-up cards)
+        run: |
+          swiftc -O -parse-as-library app/StageViews.swift app/widget/ActivityViews.swift app/widget/Preview.swift -o "$RUNNER_TEMP/activity-preview"
+          "$RUNNER_TEMP/activity-preview" "$RUNNER_TEMP/shots/after/activity"
+
       - name: Widget states, drawn by themselves (made-up photos and numbers)
         run: |
           swiftc -O -parse-as-library cull/widget/CountsView.swift cull/widget/Preview.swift -o "$RUNNER_TEMP/widget-preview"

@@ -17,7 +17,7 @@ BUILD="$BUILD.$(date +%Y%m%d%H%M%S)"
 
 # An extension starts in NSExtensionMain, not main. If the SDK has no ActivityKit for macOS, this is where it fails.
 if ! swiftc -O -target "$TARGET" -parse-as-library -application-extension -module-name FujiImportActivity \
-    -Xlinker -e -Xlinker _NSExtensionMain ../ImportActivityAttributes.swift ImportActivityWidget.swift \
+    -Xlinker -e -Xlinker _NSExtensionMain ../ImportActivityAttributes.swift ../StageViews.swift ActivityViews.swift ImportActivityWidget.swift \
     -o "$APPEX/Contents/MacOS/FujiImportActivity" 2>/dev/null; then
     rm -rf "$APPEX"; rmdir "$APP/Contents/PlugIns" 2>/dev/null || true
     echo "no live activity: this Mac's developer tools are older than macOS 27.3"

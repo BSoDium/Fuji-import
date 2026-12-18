@@ -34,7 +34,9 @@ private final class Engine {
     private func state(_ c: CardStatus) -> A.ContentState? {
         guard let phase = A.ContentState.Phase(rawValue: c.phase) else { return nil }
         let (done, total) = phase == .copying ? (c.copied, c.copyTotal) : (c.uploaded, c.uploadTotal)
-        return A.ContentState(phase: phase, headline: c.title, done: done ?? 0, total: total ?? 0)
+        return A.ContentState(phase: phase, headline: c.title, done: done ?? 0, total: total ?? 0,
+                              copied: c.copied, copyTotal: c.copyTotal, uploaded: c.uploaded, uploadTotal: c.uploadTotal,
+                              drive: c.drive)
     }
 
     func endAll() async {

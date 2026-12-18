@@ -1036,7 +1036,7 @@ class Eject(Importer):
     def setUp(self):
         super().setUp()
         self.notes = []
-        self.f.notify = lambda headline, detail="", kind="start", card=None, actions=(), phase=None: self.notes.append((headline, detail))
+        self.f.notify = lambda headline, detail="", kind="start", card=None, actions=(), phase=None, **_: self.notes.append((headline, detail))
         self.f.EJECT_WAIT = 0
         self.mount = self.card("EJ").parent.parent
         self.rec = {"id": "card-1", "mount": str(self.mount), "photos": 1, "last": "DSCF0001.JPG",
@@ -1527,7 +1527,7 @@ class NoPhotos(Importer):
         self.assertIn("No photos on your", self.log())
         self.assertIn("[eject]", self.log())
         kinds, real = [], self.f.notify
-        self.f.notify = lambda h, d="", kind="start", card=None, actions=(), phase=None: (kinds.append((kind, list(actions))),
+        self.f.notify = lambda h, d="", kind="start", card=None, actions=(), phase=None, **_: (kinds.append((kind, list(actions))),
                                                                               real(h, d, kind, card, actions))
         self.press_eject(f"no-photos-disk-NO NAME {0x1000:#x}")
         self.assertEqual(self.ejected(), [str(vol)])
@@ -1592,7 +1592,7 @@ class Buttons(CardsComeOut):
         self.f.EJECT_WAIT = 0
         real = self.f.notify
 
-        def notify(headline, detail="", kind="start", card=None, actions=(), phase=None):
+        def notify(headline, detail="", kind="start", card=None, actions=(), phase=None, **kw):
             self.notes.append((headline, list(actions), kind, detail))
             real(headline, detail, kind, card, actions)
         self.f.notify = notify
@@ -1748,7 +1748,7 @@ class BackupAlerts(Importer):
     def setUp(self):
         super().setUp()
         self.notes = []
-        self.f.notify = lambda headline, detail="", kind="start", card=None, actions=(), phase=None: self.notes.append((headline, detail))
+        self.f.notify = lambda headline, detail="", kind="start", card=None, actions=(), phase=None, **_: self.notes.append((headline, detail))
 
     def icloud(self):
         root = self.t / "Library/Mobile Documents/com~apple~CloudDocs"
@@ -2398,6 +2398,20 @@ class StatusFeed(CardsComeOut):
         self.assertTrue(s["title"].startswith("Don't format your"), s["title"])
         self.assertIn(s["title"], self.log())     # the notification's own words
         self.assertEqual((s["copied"], s["copy_total"], s["uploaded"], s["upload_total"]), (3, 3, 0, 3))
+
+    def test_the_window_gets_a_short_note_and_the_drive_and_never_a_verdict_from_them(self):
+        self.copied_card(3)
+        s = self.status()
+        # The note is part of the notification's own text; the counts it leaves out are in the window's rows.
+        self.assertIn(s["note"], s["detail"])
+        self.assertNotIn("safe", s["note"])
+        self.assertTrue(s["drive"])
+        self.assertIn(s["drive"], s["detail"])
+        # A later notification without a note doesn't keep the old one; the drive stays for the upload row.
+        self.f.notify("⚠️ Check before formatting your 32 GB card", "1 file was moved.", "problem", self.rec())
+        s = self.status()
+        self.assertNotIn("note", s)
+        self.assertTrue(s["drive"])
 
     def test_safe_only_when_the_card_is_safe(self):
         self.copied_card(3)

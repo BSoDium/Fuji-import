@@ -10,7 +10,9 @@
    "copied": 311,
    "copy_total": 311,
    "uploaded": 121,
-   "upload_total": 311
+   "upload_total": 311,
+   "drive": "Nextcloud",
+   "note": "Ejected, you can take it out."
   },
   "64 GB card": {
    "name": "64 GB card",
@@ -22,7 +24,9 @@
    "copied": 5,
    "copy_total": 48,
    "uploaded": 0,
-   "upload_total": 48
+   "upload_total": 48,
+   "drive": "Nextcloud",
+   "note": "Keep the card in until it's done."
   }
  }
 }
