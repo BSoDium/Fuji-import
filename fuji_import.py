@@ -117,7 +117,7 @@ def status_set(rec, phase, title="", detail=""):
             e = {} if began else dict(old)      # a new import starts its numbers from zero
             e.update(name=card_name(rec), phase=phase, title=title, detail=detail, updated=time.time())
             if began or phase == "inserted" or "session" not in e:      # a card put in, or an import: a new activity
-                e["session"] = f"{rec['id']}@{time.time():.0f}"
+                e["session"] = f"{rec['id']}@{time.time_ns()}"
             if phase == "inserted":
                 e.update(title="", detail="")
             data["cards"][rec["id"]] = e
