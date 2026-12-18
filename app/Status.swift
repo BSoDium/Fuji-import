@@ -79,7 +79,7 @@ extension CardStatus {
 private struct CardView: View {
     let card: CardStatus
     var body: some View {
-        ImportCard(phase: card.phase, title: card.title, text: card.shownText, stages: card.stages)
+        ImportCard(phase: card.phase, title: card.title, text: card.shownText, stages: card.stages, boxed: true)
     }
 }
 
@@ -97,14 +97,15 @@ private struct StatusContent: View {
                     .font(.system(size: 13))
                     .foregroundColor(.secondary)
             }
-            ForEach(Array(model.cards.enumerated()), id: \.element.session) { i, card in
-                if i > 0 { Divider().padding(.vertical, 18) }
-                CardView(card: card)
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(model.cards, id: \.session) { card in
+                    CardView(card: card)
+                }
             }
         }
-        .padding(.horizontal, 20)
-        .padding(.top, 14)
-        .padding(.bottom, 22)
+        .padding(.horizontal, 16)
+        .padding(.top, 6)
+        .padding(.bottom, 16)
         .frame(width: 400, alignment: .leading)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: model.cards)
     }

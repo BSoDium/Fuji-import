@@ -120,7 +120,7 @@ struct StageRow: View {
     var last: Bool                  // no line down to a next stage
     var column: CGFloat = 28        // width of the node column, so the nodes line up with a header's icon
     var node: CGFloat = 22
-    var titleFont: Font = .system(size: 13, weight: .medium)
+    var titleFont: Font = .system(size: 13)
     var countFont: Font = .system(size: 12)
     var gap: CGFloat = 20           // between this row's node and the next one's
 
@@ -272,10 +272,18 @@ struct ImportCard: View {
     let title: String
     var text: String = ""
     let stages: [ImportStage]
-    static let titleFont = Font.system(size: 15, weight: .semibold)
+    /// In its own rounded card, as System Settings groups a row (the window); not inside the live activity, which is
+    /// already one.
+    var boxed: Bool = false
+    static let titleFont = Font.system(size: 14, weight: .semibold)
     static let textFont = Font.system(size: 12)
     static let lineGap: CGFloat = 3
-    static let iconColumn: CGFloat = 28
+    static let iconColumn: CGFloat = 30
+
+    /// A verdict's text carries what to check before formatting: full contrast. While importing, the note is a
+    /// side remark and steps back.
+    private var verdict: Bool { stages.isEmpty }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: text.isEmpty ? .center : .top, spacing: 10) {
@@ -288,7 +296,8 @@ struct ImportCard: View {
                     if !text.isEmpty {
                         Text(text)
                             .font(ImportCard.textFont)
-                            .foregroundColor(.secondary)
+                            .foregroundColor(verdict ? Color.primary.opacity(0.85) : .secondary)
+                            .lineSpacing(verdict ? 2 : 0)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -296,12 +305,22 @@ struct ImportCard: View {
             if !stages.isEmpty {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(stages.enumerated()), id: \.offset) { i, stage in
-                        StageRow(stage: stage, last: i == stages.count - 1)
+                        StageRow(stage: stage, last: i == stages.count - 1, column: ImportCard.iconColumn)
                     }
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(boxed ? 14 : 0)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color.primary.opacity(boxed ? 0.045 : 0))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.primary.opacity(boxed ? 0.08 : 0), lineWidth: 0.5)
+        )
         .accessibilityElement(children: .contain)
     }
+}
 }
