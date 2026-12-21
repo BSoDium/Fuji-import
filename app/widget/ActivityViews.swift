@@ -110,7 +110,6 @@ struct ActivityDetail: View {
                         .font(.subheadline)
                         .monospacedDigit()
                         .foregroundColor(.secondary)
-                        .lineLimit(3)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
