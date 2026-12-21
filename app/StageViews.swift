@@ -1,4 +1,4 @@
-// The two stages of an import, as the progress window and the live activity both show them: first every file is copied
+// The two stages of an import, as the progress window and the live activity know them: first every file is copied
 // to this Mac (and checked), then uploaded to the cloud drive. Compiled into the app and into its widget extension.
 //
 // Which stage a card is in comes from the importer's phase alone, never from the counts: a full bar is a full bar, and
@@ -197,7 +197,7 @@ struct StageRing: View {
         case .problem: return "Needs checking"
         case .copying, .uploading:
             let what = look == .copying ? "Copying" : "Uploading"
-            return fraction.map { "\(what), \(Int(($0 * 100).rounded())) percent" } ?? what
+            return fraction.map { "\(what), \(min(99, Int($0 * 100))) percent" } ?? what
         }
     }
 
@@ -264,16 +264,13 @@ struct VerdictIcon: View {
     }
 }
 
-/// A card as the progress window and the live activity's expanded view show it: the importer's headline beside its
+/// A card as the progress window shows it: the importer's headline beside its
 /// symbol, what to do with the card, then the stages. The stage symbols line up under the headline's.
 struct ImportCard: View {
     let phase: String
     let title: String
     var text: String = ""
     let stages: [ImportStage]
-    /// In its own rounded card, as System Settings groups a row (the window); not inside the live activity, which is
-    /// already one.
-    var boxed: Bool = false
     static let titleFont = Font.system(size: 14, weight: .semibold)
     static let textFont = Font.system(size: 12)
     static let lineGap: CGFloat = 3
@@ -310,14 +307,14 @@ struct ImportCard: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(boxed ? 14 : 0)
+        .padding(14)                // its own rounded card, as System Settings groups a row
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.primary.opacity(boxed ? 0.045 : 0))
+                .fill(Color.primary.opacity(0.045))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(Color.primary.opacity(boxed ? 0.08 : 0), lineWidth: 0.5)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
         )
         .accessibilityElement(children: .contain)
     }

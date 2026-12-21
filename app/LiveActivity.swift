@@ -36,7 +36,7 @@ private final class Engine {
         let (done, total) = phase == .copying ? (c.copied, c.copyTotal) : (c.uploaded, c.uploadTotal)
         return A.ContentState(phase: phase, headline: c.title, done: done ?? 0, total: total ?? 0,
                               copied: c.copied, copyTotal: c.copyTotal, uploaded: c.uploaded, uploadTotal: c.uploadTotal,
-                              drive: c.drive)
+                              drive: c.drive, note: phase == .copying || phase == .uploading ? nil : c.shownText)
     }
 
     func endAll() async {
