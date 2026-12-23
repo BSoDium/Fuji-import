@@ -14,7 +14,7 @@ jobs:
       - run: cull/build.sh
       - name: Shots
         run: |
-          BIN="$(find "cull/build/Fuji Keep.app/Contents/MacOS" -type f | head -n 1)"; OUT="$RUNNER_TEMP/shots"; WORK="$(mktemp -d)"; mkdir -p "$OUT" "$WORK/base"
+          set +e; BIN="$(find "cull/build/Fuji Keep.app/Contents/MacOS" -type f | head -n 1)"; OUT="$RUNNER_TEMP/shots"; WORK="$(mktemp -d)"; mkdir -p "$OUT" "$WORK/base"
           defaults write local.fuji-cull welcomeSeen -bool true
           FUJI_CULL_HOME="$WORK/base" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT="$WORK/warmup" FUJI_CULL_SNAPSHOT_QUIT=1 FUJI_CULL_SNAPSHOT_DELAY=60 "$BIN" >/dev/null 2>&1 &
           pid=$!; for _ in $(seq 1 150); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done; kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
@@ -30,7 +30,7 @@ jobs:
             shot 3-uploading $look 1198/1206
             shot 4-uploaded $look 1206/1206
           done
-          ls "$OUT"
+          ls -la "$OUT"
           cd "$OUT"; find . -name '*.png' | sort | while read -r f; do
             j="${f%.png}.jpg"; sips -s format jpeg -s formatOptions 85 -Z 1800 "$f" --out "$j" >/dev/null 2>&1 || continue
             base64 -i "$j" | tr -d '\n' | fold -w 60000 | awk -v n="$f" '{ print "IMG " n " " NR " " $0 }'
