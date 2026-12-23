@@ -1,0 +1,38 @@
+# Throwaway: Fuji Keep's title in the states around a trash (made-up numbers on the demo library), light and dark.
+name: PR 49 title sequence
+on:
+  pull_request:
+    paths: ['.github/workflows/pr49-sequence.yml']
+permissions:
+  contents: read
+jobs:
+  sequence:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - run: cull/build.sh
+      - name: Shots
+        run: |
+          BIN="$(find "cull/build/Fuji Keep.app/Contents/MacOS" -type f | head -n 1)"; OUT="$RUNNER_TEMP/shots"; WORK="$(mktemp -d)"; mkdir -p "$OUT" "$WORK/base"
+          defaults write local.fuji-cull welcomeSeen -bool true
+          FUJI_CULL_HOME="$WORK/base" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT="$WORK/warmup" FUJI_CULL_SNAPSHOT_QUIT=1 FUJI_CULL_SNAPSHOT_DELAY=60 "$BIN" >/dev/null 2>&1 &
+          pid=$!; for _ in $(seq 1 150); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done; kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+          shot() {  # name look sync
+            rm -rf "$WORK/home"; cp -Rp "$WORK/base" "$WORK/home"
+            FUJI_CULL_HOME="$WORK/home" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT="$OUT/$1-$2" FUJI_CULL_SNAPSHOT_QUIT=1 \
+              FUJI_CULL_SNAPSHOT_APPEARANCE="$2" FUJI_CULL_SNAPSHOT_WIDTH=1280 FUJI_CULL_SNAPSHOT_HEIGHT=820 FUJI_CULL_SNAPSHOT_SYNC="$3" "$BIN" >/dev/null 2>&1 &
+            p=$!; for _ in $(seq 1 90); do kill -0 "$p" 2>/dev/null || break; sleep 1; done; kill "$p" 2>/dev/null; wait "$p" 2>/dev/null
+          }
+          for look in light dark; do
+            shot 1-before-trash $look 1205/1205
+            shot 2-just-trashed $look 1205/1206
+            shot 3-uploading $look 1198/1206
+            shot 4-uploaded $look 1206/1206
+          done
+          ls "$OUT"
+          cd "$OUT"; find . -name '*.png' | sort | while read -r f; do
+            j="${f%.png}.jpg"; sips -s format jpeg -s formatOptions 85 -Z 1800 "$f" --out "$j" >/dev/null 2>&1 || continue
+            base64 -i "$j" | tr -d '\n' | fold -w 60000 | awk -v n="$f" '{ print "IMG " n " " NR " " $0 }'
+          done
+          echo "IMG-END"
