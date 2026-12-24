@@ -1476,7 +1476,10 @@ def import_card(card, rec, folder, cfg):
     else:
         review = [f"review={folder}"] if copied and after_import(cfg) == "button" else []
         notify(f"☁️ Don't format your {name} yet", f"{files(len(placed))} copied to {folder.name}, now "
-               f"uploading to {drive_of(cfg)}.", "progress", rec, review, note="", drive=drive_of(cfg))
+               f"uploading to {drive_of(cfg)}.", "progress", rec, review,
+               # Still true until the card is ejected, which says so a moment later (tell_copied): one line that changes
+               # once, not a line that goes and comes back.
+               note="Keep the card in until it's done.", drive=drive_of(cfg))
     rec["copied"] = copied
     return (placed, keys), not failed
 

@@ -75,40 +75,117 @@ extension CardStatus {
     var shownText: String { note ?? detail }
 }
 
-/// One card: its headline (the importer's verdict) with what to do, then the two stages, copy and upload.
-private struct CardView: View {
-    let card: CardStatus
-    var body: some View {
-        ImportCard(phase: card.phase, title: card.title, text: card.shownText, stages: card.stages)
+/// A card as the window has it on screen. The importer's word is never changed here, only held back a moment: when a
+/// card is safe or uploaded, its stages are first seen ticking off (`finished`, under the headline it had), then the
+/// verdict takes their place. A problem is never held back.
+struct ShownCard: Identifiable, Equatable {
+    var status: CardStatus
+    var finished = false            // everything ticked off, the verdict comes next
+    var keepsArrow = false          // the verdict to come is "uploaded", not "safe to format"
+    var handover = false            // its first stage has ended with this update
+    var id: String { status.session }
+
+    var stages: [ImportStage] {
+        finished ? ImportStage.finished(copied: status.copyTotal, uploaded: status.uploadTotal, drive: status.drive) : status.stages
     }
 }
 
 final class StatusModel: ObservableObject {
-    @Published var cards: [CardStatus] = []
+    @Published private(set) var cards: [ShownCard] = []
+    /// What the importer said last, about the same cards.
+    private(set) var latest: [CardStatus] = []
+    /// Called after the cards on screen have changed; animated or not.
+    var changed: ((Bool) -> Void)?
+    private var holds: [String: Date] = [:]         // session -> until when its stages stay up, ticked off
+    private var next: Timer?
+
+    init(_ cards: [ShownCard] = []) { self.cards = cards }
+
+    func show(_ new: [CardStatus], animated: Bool) {
+        latest = new
+        next?.invalidate()
+        let animated = animated && !Motion.reduced
+        let cards = arrange(new).map { c in
+            present(c, before: self.cards.first { $0.id == c.session }, animated: animated)
+        }
+        holds = holds.filter { h in new.contains { $0.session == h.key } }
+        if cards != self.cards {
+            if animated { withAnimation(Motion.fold) { self.cards = cards } } else { self.cards = cards }
+            changed?(animated)
+        }
+        if let until = holds.values.filter({ $0 > Date() }).min() {
+            let t = Timer(timeInterval: until.timeIntervalSinceNow + 0.01, repeats: false) { [weak self] _ in
+                guard let self = self else { return }
+                self.show(self.latest, animated: true)
+            }
+            RunLoop.main.add(t, forMode: .common)
+            next = t
+        }
+    }
+
+    /// Cards stay where they are while their numbers change; a new one comes in on top.
+    private func arrange(_ new: [CardStatus]) -> [CardStatus] {
+        let places = Dictionary(cards.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { a, _ in a })
+        return new.sorted { a, b in
+            switch (places[a.session], places[b.session]) {
+            case let (i?, j?): return i < j
+            case (nil, nil): return a.updated > b.updated
+            case (let i, _): return i == nil
+            }
+        }
+    }
+
+    private func present(_ c: CardStatus, before: ShownCard?, animated: Bool) -> ShownCard {
+        let copied = before?.stages.first.map { $0.progress != .done } ?? false
+        if c.phase == "safe" || c.phase == "uploaded", animated, let before = before, !before.stages.isEmpty {
+            let until = holds[c.session] ?? Date() + (Motion.hold + (copied ? Motion.wakes : 0)) * Motion.slow
+            holds[c.session] = until
+            if until > Date() {
+                if before.finished { return before }
+                return ShownCard(status: before.status, finished: true, keepsArrow: c.phase == "uploaded", handover: copied)
+            }
+        }
+        holds[c.session] = nil
+        return ShownCard(status: c, handover: copied && c.stages.first?.progress == .done)
+    }
 }
 
 private struct StatusContent: View {
     @ObservedObject var model: StatusModel
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 10) {
             if model.cards.isEmpty {
                 Text("Nothing is importing.")
                     .font(.system(size: 13))
                     .foregroundColor(.secondary)
             }
-            VStack(alignment: .leading, spacing: 10) {
-                ForEach(model.cards, id: \.session) { card in
-                    CardView(card: card)
-                }
+            ForEach(model.cards) { card in
+                ImportCard(phase: card.status.phase, title: card.status.title, text: card.status.shownText, stages: card.stages,
+                           keepsArrow: card.keepsArrow, handover: card.handover)
+                    .transition(.asymmetric(insertion: .move(edge: .top), removal: .move(edge: .top).combined(with: .opacity)))
             }
         }
         .padding(.horizontal, 16)
-        .padding(.top, 6)
+        .padding(.top, StatusContent.top)
         .padding(.bottom, 16)
-        .frame(width: 400, alignment: .leading)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: model.cards)
+        .frame(width: StatusContent.width, alignment: .leading)
+        // Held to the top of the window, whose bottom edge moves with the cards (WindowSpring).
+        .frame(maxHeight: .infinity, alignment: .top)
+        // A card that comes in slides out from under the title bar, not over it.
+        .mask {
+            VStack(spacing: 0) {
+                LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: StatusContent.top)
+                Color.black
+            }
+        }
     }
+    static let width: CGFloat = 400
+    private static let top: CGFloat = 6
+}
+
+/// The window's content: the cards keep to its top, whatever its height is on the way.
+private final class TopView: NSView {
+    override var isFlipped: Bool { true }
 }
 
 final class StatusWindow: NSWindow {
@@ -187,14 +264,14 @@ final class StatusCenter: NSObject, NSWindowDelegate {
     /// verdict (the notification and the live activity keep it). A problem, or anything still running, keeps it open.
     private func closeWhenUploaded() {
         let finished = isShowing && !model.cards.isEmpty
-            && model.cards.allSatisfy { $0.phase == "safe" || $0.phase == "uploaded" }
+            && model.latest.allSatisfy { $0.phase == "safe" || $0.phase == "uploaded" }
         guard finished else {
             closing?.invalidate()
             closing = nil
             return
         }
         guard closing == nil else { return }
-        let t = Timer(timeInterval: 6, repeats: false) { [weak self] _ in self?.window?.close() }
+        let t = Timer(timeInterval: 6 * Motion.slow, repeats: false) { [weak self] _ in self?.window?.close() }
         RunLoop.main.add(t, forMode: .common)
         closing = t
     }
@@ -207,26 +284,45 @@ final class StatusCenter: NSObject, NSWindowDelegate {
 
     private let model = StatusModel()
     private var host: NSHostingView<StatusContent>?
+    private var spring: WindowSpring?
 
     private func fill(_ cards: [CardStatus]) {
         guard let window = window else { return }
-        model.cards = cards.sorted { $0.updated > $1.updated }
+        shownIDs = Set(last.filter { cards.contains($0.value) }.keys)
         if host == nil {
             let h = NSHostingView(rootView: StatusContent(model: model))
-            window.contentView = h
+            #if compiler(>=5.7)     // the macOS 13 SDK
+            if #available(macOS 13, *) { h.sizingOptions = [] }     // the window's size is set here, not by its content
+            #endif
+            let top = TopView()
+            top.addSubview(h)
+            window.contentView = top
             host = h
+            spring = WindowSpring(window)
+            model.changed = { [weak self] animated in self?.fit(animated: animated) }
         }
-        shownIDs = Set(last.filter { cards.contains($0.value) }.keys)
-        // Keep the top left corner where it is as the window grows or shrinks.
-        guard let h = host else { return }
-        h.layoutSubtreeIfNeeded()
-        let size = h.fittingSize
-        guard size != window.contentRect(forFrameRect: window.frame).size else { return }
-        let frame = window.frameRect(forContentRect: NSRect(origin: .zero, size: size))
-        let top = window.frame.maxY
-        let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        window.setFrame(NSRect(x: window.frame.minX, y: top - frame.height, width: frame.width, height: frame.height),
-                        display: true, animate: window.isVisible && !reduce)
+        let animated = window.isVisible
+        model.show(cards, animated: animated)
+        if !animated { fit(animated: false) }
+    }
+
+    /// The window takes the height of what is in it, its top left corner staying where it is.
+    private func fit(animated: Bool) {
+        guard let window = window, let host = host, let spring = spring else { return }
+        // Measured on a copy that is not moving: the content itself is on its way from one size to the other.
+        let height = NSHostingView(rootView: StatusContent(model: StatusModel(model.cards))).fittingSize.height
+        let now = window.contentRect(forFrameRect: window.frame).size
+        func settle() { host.frame = NSRect(x: 0, y: 0, width: StatusContent.width, height: height) }
+        if animated && window.isVisible && now.width == StatusContent.width {
+            guard height != now.height || height != host.frame.height else { return }
+            host.frame = NSRect(x: 0, y: 0, width: StatusContent.width, height: max(height, host.frame.height))
+            spring.go(to: height, then: settle)
+        } else {
+            spring.stop()
+            let f = window.frameRect(forContentRect: NSRect(x: 0, y: 0, width: StatusContent.width, height: height))
+            window.setFrame(NSRect(x: window.frame.minX, y: window.frame.maxY - f.height, width: f.width, height: f.height), display: true)
+            settle()
+        }
     }
 
     /// The Dock icon of the app while the window is up: brings the window back, from the Dock if it was minimized.
@@ -240,8 +336,9 @@ final class StatusCenter: NSObject, NSWindowDelegate {
     /// into keeps the keyboard. A Dock icon (and a place to find a minimized window) comes with it until it is closed.
     func show() {
         if window == nil {
-            let w = StatusWindow(contentRect: NSRect(x: 0, y: 0, width: 380, height: 100),
+            let w = StatusWindow(contentRect: NSRect(x: 0, y: 0, width: StatusContent.width, height: 100),
                                  styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+            w.animationBehavior = .documentWindow    // opens and closes as macOS's own windows do
             w.title = "Fuji Import"
             w.titlebarAppearsTransparent = true      // one surface, title bar and cards
             w.titlebarSeparatorStyle = .none
@@ -285,7 +382,8 @@ extension StatusCenter {
         let r = ImageRenderer(content: StatusContent(model: model).environment(\.colorScheme, dark ? .dark : .light))
         r.scale = 2
         guard let image = r.cgImage else { return nil }
-        return (h.convert(h.bounds, to: nil), image)
+        let size = NSSize(width: CGFloat(image.width) / 2, height: CGFloat(image.height) / 2)
+        return (h.convert(NSRect(origin: .zero, size: size), to: nil), image)
         #else
         return nil
         #endif
