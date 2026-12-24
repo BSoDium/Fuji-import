@@ -1040,6 +1040,7 @@ test("Bulk.dragFiles") {
     check(names(["c2"]) == ["c1.JPG"], "a closed stack drags its cover only, even when a hidden frame is the one selected")
     check(names(["d", "a", "b", "c1"]) == ["a.JPG", "b.RAF", "c1.JPG", "d.JPG"], "several: grid order, one file each")
     check(names([]).isEmpty, "nothing selected, nothing dragged")
+}
 
 test("scroll label: day, month or year by how long the library is") {
     let cal = Calendar(identifier: .gregorian)
