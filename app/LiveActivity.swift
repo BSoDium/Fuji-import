@@ -7,9 +7,10 @@
 // activity an earlier one started.
 //
 //   copying, uploading   an activity is started (if none) and updated
-//   safe, uploaded       updated, then ended: it stays for 20 minutes and goes ("uploaded": fully uploaded, the card out
-//                        of the reader, which the importer words differently from "safe to format"). If the card says
-//                        something else in those 20 minutes, the activity is taken off at once
+//   safe, uploaded       updated, held for a few seconds so the verdict is seen, then ended ("uploaded": fully uploaded,
+//                        the card out of the reader, which the importer words differently from "safe to format"). macOS
+//                        takes an ended activity off the menu bar at once, hence the hold. If the card says something
+//                        else during the hold (a problem), the hold ends and the activity shows that instead
 //   problem              updated; stays until the card is safe or put in again
 //   card put in again    the old activity ends at once (an old "safe" must not outlive the card's insertion)
 
@@ -24,6 +25,9 @@ private final class Engine {
     private var tries: [String: Int] = [:]                      // session -> requests made; macOS may need a moment to
     private let triesAllowed = 8                                // count a window that just came up as the foreground
     private var pushed: [String: A.ContentState] = [:]          // session -> what the activity shows
+    private var wanted: [String: A.ContentState] = [:]         // session -> the latest state the importer gave
+    /// How long a verdict stays in the menu bar before the activity ends (macOS removes an ended one at once).
+    static let hold: UInt64 = 4
     private var queue: Task<Void, Never>?                       // updates in the order they were asked for
 
     private func later(_ work: @escaping () async -> Void) {
@@ -62,16 +66,29 @@ private final class Engine {
             guard let now = state(c) else { continue }
             if let current = mine.first(where: { $0.attributes.session == c.session }) {
                 guard current.activityState == .active else {
-                    // Ended on a verdict and waiting out its 20 minutes, which cannot be changed. If the card says
-                    // something else now (safe, then a problem), a check mark must not stay up: take it off at once.
+                    // Ended on a verdict (an earlier run's). If the card says something else now (safe, then a problem),
+                    // a check mark must not stay up: take it off at once.
                     if current.content.state != now { later { await current.end(nil, dismissalPolicy: .immediate) } }
                     continue
                 }
+                wanted[c.session] = now
                 guard pushed[c.session] != now else { continue }
                 pushed[c.session] = now
                 let content = ActivityContent(state: now, staleDate: nil)
                 if now.phase == .safe || now.phase == .uploaded {
-                    later { await current.end(content, dismissalPolicy: .after(Date().addingTimeInterval(20 * 60))) }
+                    let session = c.session
+                    later {
+                        await current.update(content)
+                        try? await Task.sleep(nanoseconds: Engine.hold * 1_000_000_000)
+                        // Still a verdict after the hold? Then it is over. A problem that came meanwhile is shown
+                        // instead: a check mark never outlives the importer's word.
+                        let latest = await MainActor.run { self.wanted[session] }
+                        if let latest = latest, latest.phase != .safe, latest.phase != .uploaded {
+                            await current.update(ActivityContent(state: latest, staleDate: nil))
+                        } else {
+                            await current.end(content, dismissalPolicy: .immediate)
+                        }
+                    }
                 } else {
                     later { await current.update(content) }
                 }

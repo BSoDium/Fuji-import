@@ -165,7 +165,7 @@ final class StatusCenter: NSObject, NSWindowDelegate {
     /// poll that had not come round yet.
     func finalSync(done: @escaping () -> Void) {
         apply(readStatus(), mayOpen: false)       // no window for a card that began copying as the app leaves
-        LiveActivities.shared.drain(timeout: 5, done: done)
+        LiveActivities.shared.drain(timeout: 9, done: done)       // long enough for a verdict's hold in the menu bar
     }
 
     func apply(_ cards: [String: CardStatus], mayOpen: Bool = true) {
