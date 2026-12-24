@@ -31,6 +31,9 @@ enum Motion {
     static var progress: Animation? { spring(1.1) }
     static func words(after delay: Double) -> Animation? { spring(0.42, 0.92, after: delay) }
     static func leaves(after delay: Double) -> Animation? { spring(0.34, after: delay) }
+    // A word that goes is out of sight halfway up, so it is never seen over the line above, nor cut off by an edge.
+    static func fades(after delay: Double) -> Animation? { spring(0.16, after: delay) }
+    static func appears(after delay: Double) -> Animation? { spring(0.36, after: delay) }
 
     // The verdict. Both stages stay ticked off for a moment (`hold`), then fade where they are, gone before the closing
     // window reaches them, and the card's symbol turns into the verdict.
@@ -150,14 +153,14 @@ struct MorphText: View {
         if #available(macOS 13, *) {
             WordFlow(space: width(" "), gap: gap) {
                 ForEach(words) { word in
-                    let turn = line.delay + 0.01 * Double(min(word.order, 20)), height = font.pointSize * 1.4
+                    let turn = line.delay + 0.01 * Double(min(word.order, 20)), roll = font.pointSize * 0.7
                     changing(Text(word.text).font(Font(font as CTFont)))
                         .layoutValue(key: WordSet.self, value: WordSet.Value(width: width(word.text), joined: word.joined))
                         .transition(.asymmetric(
-                            insertion: .modifier(active: Roll(turned: 1, height: height), identity: Roll(turned: 0, height: height))
-                                .animation(Motion.words(after: turn + 0.09)),
-                            removal: .modifier(active: Roll(turned: -1, height: height), identity: Roll(turned: 0, height: height))
-                                .animation(Motion.leaves(after: turn))))
+                            insertion: .offset(y: roll).animation(Motion.words(after: turn + 0.09))
+                                .combined(with: .opacity.animation(Motion.appears(after: turn + 0.12))),
+                            removal: .offset(y: -roll).animation(Motion.leaves(after: turn))
+                                .combined(with: .opacity.animation(Motion.fades(after: turn)))))
                 }
             }
         } else { plain }
@@ -181,23 +184,6 @@ struct MorphText: View {
 
     /// The exact width, not rounded to whole pixels as a view's is: the line is spaced as if it were one text.
     private func width(_ s: String) -> CGFloat { NSAttributedString(string: s, attributes: [.font: font]).size().width }
-}
-
-/// A word rolling over in its line: 1 is below it, 0 in place, -1 above. It is out of sight well before it has got there,
-/// so that it is never seen over the line above or below, and needs no edge to go behind.
-private struct Roll: ViewModifier, Animatable {
-    var turned: CGFloat
-    var height: CGFloat
-    var animatableData: CGFloat {
-        get { turned }
-        set { turned = newValue }
-    }
-    func body(content: Content) -> some View {
-        content
-            .blur(radius: min(1, abs(turned)) * 2)
-            .opacity(Double(max(0, 1 - abs(turned) / 0.7)))
-            .offset(y: turned * height * 0.6)
-    }
 }
 
 #if compiler(>=5.7)
