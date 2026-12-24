@@ -965,6 +965,8 @@ test("keep one of a burst: the frame becomes a pick, the others Delete both, ear
     check(r.changes == [.init(id: "c", mark: .pick), .init(id: "a", mark: .reject), .init(id: "e", mark: .reject)], "\(r)")
     r = Bulk.keepOne("c", in: burst, marks: ["c": .pick, "a": .reject, "b": .reject, "d": .reject, "e": .reject])
     check(r.changes.isEmpty && r.removing.count == 4, "nothing left to do: \(r)")
+    check(Bulk.keepOne("c", in: burst, marks: [:], as: .jpegOnly).changes.first == .init(id: "c", mark: .jpegOnly), "⇧J: the kept frame becomes Keep JPEG only")
+    check(Bulk.keepOne("c", in: burst, marks: ["c": .rawOnly], as: .rawOnly).changes.contains { $0.id == "c" } == false, "⇧R on a frame already RAW only changes nothing for it")
     check(Bulk.keepOne("c", in: ["c"], marks: [:]).changes == [.init(id: "c", mark: .pick)], "a lone frame")
 }
 
@@ -997,6 +999,8 @@ test("keep keys: a full stop keeps whatever Shift says (AZERTY), only Shift-K an
     check(KeepKey.action(characters: "k", shift: false) == .keep && KeepKey.action(characters: "p", shift: false) == .keep, "K, P keep")
     check(KeepKey.action(characters: "K", shift: true) == .keepOnlyThisFrame && KeepKey.action(characters: "P", shift: true) == .keepOnlyThisFrame, "⇧K, ⇧P")
     check(KeepKey.action(characters: ".", shift: false) == .keep && KeepKey.action(characters: ".", shift: true) == .keep, "a full stop is always a plain keep")
+    check(KeepKey.action(characters: "J", shift: true) == .keepOnlyJPEG && KeepKey.action(characters: "R", shift: true) == .keepOnlyRAW, "⇧J, ⇧R")
+    check(KeepKey.action(characters: "j", shift: false) == nil && KeepKey.action(characters: "r", shift: false) == nil, "J, R alone are marks, not this group's")
     check(KeepKey.action(characters: "x", shift: false) == nil, "other keys are not this group's")
 }
 

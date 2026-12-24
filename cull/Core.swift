@@ -550,9 +550,11 @@ enum EditFollow {
 /// What a key of the mark group means, apart from its modifiers: "." (Photos' Favorite) is Keep whatever Shift says,
 /// since on some layouts (AZERTY) a full stop needs Shift; only K and P (its old name) with Shift keep one frame of a burst.
 enum KeepKey {
-    enum Action: Equatable { case keep, keepOnlyThisFrame }
+    enum Action: Equatable { case keep, keepOnlyThisFrame, keepOnlyJPEG, keepOnlyRAW }
     static func action(characters: String, shift: Bool) -> Action? {
         switch characters.lowercased() {
+        case "j" where shift: return .keepOnlyJPEG
+        case "r" where shift: return .keepOnlyRAW
         case "k", "p": return shift ? .keepOnlyThisFrame : .keep
         case ".": return .keep
         default: return nil
@@ -631,9 +633,11 @@ enum Bulk {
         var left: [String] = []
     }
 
-    static func keepOne(_ keep: String, in frames: [String], marks: [String: Mark], toEdit: Set<String> = []) -> KeepOne {
+    /// `as` is what the kept frame becomes: Keep Both (⇧K), or only its JPEG (⇧J) or only its RAW (⇧R).
+    static func keepOne(_ keep: String, in frames: [String], marks: [String: Mark], toEdit: Set<String> = [],
+                        as keepMark: Mark = .pick) -> KeepOne {
         var r = KeepOne()
-        if marks[keep] != .pick { r.changes.append(Plan.Change(id: keep, mark: .pick)) }
+        if marks[keep] != keepMark { r.changes.append(Plan.Change(id: keep, mark: keepMark)) }
         for id in frames where id != keep {
             switch marks[id] {
             case .pick?, .jpegOnly?, .rawOnly?: r.left.append(id)

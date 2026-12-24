@@ -1382,7 +1382,8 @@ final class CullModel: ObservableObject {
     /// ⇧P: keeps the selected frame of a burst and marks every other frame of it Delete both, as one step (one ⌘Z
     /// takes it all back). Only marks change: nothing is moved to the Trash until ⌘⌫ lists it. A frame that was picked
     /// stays picked, and the status line says so. In the grid the selected closed stack stands for its cover.
-    func keepOnlyThisFrame() {
+    /// ⇧J and ⇧R do the same but keep only that frame's JPEG or only its RAW (`as`), for a burst shot to edit one file.
+    func keepOnlyThisFrame(as keepMark: Mark = .pick) {
         guard !trashBusy, let s = session else { return }
         if bulk {
             status = "Select one photo of the burst to keep. Several are selected."
@@ -1401,7 +1402,12 @@ final class CullModel: ObservableObject {
             NSSound.beep()
             return
         }
-        let plan = Bulk.keepOne(p.id, in: frames, marks: marks, toEdit: toEdit)
+        guard Session.valid(keepMark, for: p) else {
+            status = "\(p.stem) has only one file, so \(keepMark.label) doesn't apply to it."
+            NSSound.beep()
+            return
+        }
+        let plan = Bulk.keepOne(p.id, in: frames, marks: marks, toEdit: toEdit, as: keepMark)
         guard !plan.changes.isEmpty else {
             status = "\(p.stem) is already the one kept from its burst."
             return
@@ -1419,7 +1425,8 @@ final class CullModel: ObservableObject {
         }
         if editing != toEdit { toEdit = editing; saveReview() }
         let n = plan.removing.count
-        var line = "Kept \(p.stem). \(n) other frame\(n == 1 ? " is" : "s are") of the burst marked Delete both"
+        let what = keepMark == .jpegOnly ? "the JPEG of " : keepMark == .rawOnly ? "the RAW of " : ""
+        var line = "Kept \(what)\(p.stem). \(n) other frame\(n == 1 ? " is" : "s are") of the burst marked Delete both"
         if !plan.left.isEmpty {
             line += ". Left as they were (kept, kept as one file or on To Edit): " + Bulk.names(plan.left.compactMap { photo($0)?.stem })
         }
@@ -5039,6 +5046,7 @@ enum KeyList {
     static let groups: [(title: String, keys: [(String, String)])] = [
         ("Mark", [("K  .", "Keep both files"), ("X  ⌫", "Delete JPEG and RAW"), ("J", "Keep the JPEG only"), ("R", "Keep the RAW only"), ("U", "Clear the mark"),
                   ("⇧K", "Keep this frame, delete the rest of its burst"),
+                  ("⇧J / ⇧R", "The same, keeping only this frame's JPEG / RAW"),
                   ("E", "Keep it and add to To Edit, or take it off")]),
         ("Select", [("⌘A", "Select all"), ("⇧ ←  →  ↑  ↓", "Select more"), ("⌘-click, ⇧-click", "Add a photo, or a run"),
                     ("Drag", "Select what the rectangle covers"), ("Esc", "Select one photo again")]),
@@ -5631,6 +5639,8 @@ struct ContentView: View {
                 case .keepOnlyThisFrame?: model.keepOnlyThisFrame()
                 default: model.mark(.pick)
                 }
+            case "j" where press.modifiers.contains(.shift): model.keepOnlyThisFrame(as: .jpegOnly)
+            case "r" where press.modifiers.contains(.shift): model.keepOnlyThisFrame(as: .rawOnly)
             case "x": model.mark(.reject)
             case "j": model.mark(.jpegOnly)
             case "r": model.mark(.rawOnly)
@@ -5714,6 +5724,8 @@ struct FujiCullApp: App {
                 Button("Keep RAW Only") { model.mark(.rawOnly) }
                 Button("Clear Mark") { model.mark(nil) }
                 Button("Keep Only This Frame of the Burst") { model.keepOnlyThisFrame() }
+                Button("Keep Only This Frame, JPEG Only") { model.keepOnlyThisFrame(as: .jpegOnly) }
+                Button("Keep Only This Frame, RAW Only") { model.keepOnlyThisFrame(as: .rawOnly) }
                 Divider()
                 Button("Open or Close Stack") { withAnimation(Motion.stack) { model.toggleStack() } }.disabled(!model.stackBursts || model.loupe)
                 Divider()
