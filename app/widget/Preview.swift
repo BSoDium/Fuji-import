@@ -29,10 +29,18 @@ private struct Pill: View {
     let look: ActivityLook
     var h: CGFloat = 24
     var m: CGFloat = 3
+    var centred = false
     var body: some View {
         HStack(spacing: 6) {
-            ActivityCompactLeading(look: look)
-                .frame(width: h - 2 * m, height: h - 2 * m)
+            // The slot macOS gives the leading view, measured on a real menu bar: as wide as the pill is tall.
+            Group {
+                if centred {
+                    StageRing(look: look.ring, fraction: look.fraction)      // before: centred in the slot
+                } else {
+                    ActivityCompactLeading(look: look)
+                }
+            }
+            .frame(width: h, height: h - 2 * m)
             ActivityCompactTrailing(look: look)
         }
         .padding(.leading, m)
@@ -90,9 +98,10 @@ private struct Sheet: View {
 /// The pill alone at 6x, with the pill's end circle drawn over it: the ring must sit centred in it.
 private struct PillZoom: View {
     let look: ActivityLook
+    var centred = false
     var body: some View {
         ZStack(alignment: .leading) {
-            Pill(look: look)
+            Pill(look: look, centred: centred)
             Circle().stroke(Color.red.opacity(0.7), lineWidth: 0.25).frame(width: 24, height: 24)
         }
         .padding(4)
@@ -122,6 +131,7 @@ struct Preview {
             let a = dark ? "dark" : "light"
             save(Sheet(), "activity-\(a).png", dark: dark, scale: 2, in: out)
             save(PillZoom(look: states[1].1), "activity-pill-zoom-\(a).png", dark: dark, scale: 8, in: out)
+            save(PillZoom(look: states[1].1, centred: true), "activity-pill-zoom-before-\(a).png", dark: dark, scale: 8, in: out)
             // Each state on its own, for comments on one picture.
             for (name, look) in states {
                 save(MenuBarPill(look: look), "activity-\(name)-menubar-\(a).png", dark: dark, scale: 3, in: out)

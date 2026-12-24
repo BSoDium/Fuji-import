@@ -71,7 +71,11 @@ struct ActivityLook: Equatable {
 struct ActivityCompactLeading: View {
     let look: ActivityLook
     var body: some View {
+        // The slot macOS gives it is at least as wide as the pill is tall, so a ring centred in it sits further from the
+        // pill's end than from its top and bottom (measured on a real menu bar: 6 pt before, 3 pt above and below).
+        // Leading-aligned, its margin is the same on all three sides.
         StageRing(look: look.ring, fraction: look.fraction)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
