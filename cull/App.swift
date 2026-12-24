@@ -1073,12 +1073,13 @@ final class CullModel: ObservableObject {
         return Bulk.dragFiles(selected: sel, entries: entries, preferRaw: preferRaw, photo: photo)
     }
 
-    /// A click on empty space in the grid: a multiple selection goes back to the one photo in focus, as clicking
-    /// away does in the Finder. With ⌘ or Shift the selection is left alone, and a single photo stays selected.
+    /// A click on empty space in the grid deselects everything, as clicking away does in the Finder (arrow keys then
+    /// start from the first photo). With ⌘ or Shift the selection is left alone.
     func clickEmpty() {
-        guard !marqueeActive, !multi.isEmpty else { return }
+        guard !marqueeActive, !loupe, !multi.isEmpty || selection != nil else { return }
         guard NSEvent.modifierFlags.isDisjoint(with: [.command, .shift]) else { return }
         deselectAll()
+        selection = nil
     }
 
     /// Shift-arrows: the selection grows (or shrinks) from where it started to the photo the arrow leads to.
@@ -2753,7 +2754,7 @@ struct GridPane: View {
                         }
                     }
                     .simultaneousGesture(marqueeDrag)
-                    .simultaneousGesture(SpatialTapGesture().onEnded { v in
+                    .simultaneousGesture(SpatialTapGesture(coordinateSpace: .named(TileFrames.space)).onEnded { v in
                         // Only where no tile is (needs the tiles' places, macOS 15 and later).
                         if !tileFrames.frames.isEmpty, !tileFrames.contains(v.location) { model.clickEmpty() }
                     })
@@ -2897,12 +2898,14 @@ struct GridPane: View {
     /// A drag over the grid selects the tiles it covers, as in the Finder: with ⌘ or Shift held it adds them to the
     /// selection. Only tiles laid out on screen (and just around it) are hit: the grid doesn't scroll by itself.
     private var marqueeDrag: some Gesture {
-        DragGesture(minimumDistance: 6, coordinateSpace: .named(TileFrames.space))
+        // Longer than the tiles' own file drag (8), so a drag that starts on a tile is theirs even when the tile's
+        // place isn't known: by then the file drag is under way and this one stands down.
+        DragGesture(minimumDistance: 10, coordinateSpace: .named(TileFrames.space))
             .updating($dragging) { _, state, _ in state = true }
             .onChanged { v in
                 if marquee == nil {
                     // A drag that starts on a tile carries its file out (see fileDrag) instead.
-                    guard !fileDragStartsOnTile(v.startLocation) else { return }
+                    guard !FileDragSource.shared.live, !fileDragStartsOnTile(v.startLocation) else { return }
                     let mods = NSEvent.modifierFlags
                     marqueeBase = mods.contains(.command) || mods.contains(.shift) ? model.selectionForMarquee : []
                     model.marqueeActive = true
@@ -2974,6 +2977,16 @@ struct GridPane: View {
 final class TileFrames {
     static let space = "cull.grid"
     var frames: [String: CGRect] = [:]
+    private var owners: [String: UUID] = [:]
+
+    /// A tile reports its place. `owner` is the one view instance: when a lazy grid replaces a tile's view (a stack
+    /// opening, rows shifting), the new instance can report before the old one disappears, and the old one's exit must
+    /// not erase the new one's place: that left whole tiles "not there", so a drag on them drew the selection rectangle.
+    func set(_ id: String, _ r: CGRect, owner: UUID) { frames[id] = r; owners[id] = owner }
+    func remove(_ id: String, owner: UUID) {
+        guard owners[id] == owner else { return }
+        frames[id] = nil; owners[id] = nil
+    }
 
     func contains(_ p: CGPoint) -> Bool { frames.values.contains { $0.contains(p) } }
 
@@ -3028,11 +3041,12 @@ final class FileDragSource: NSObject, NSDraggingSource {
 struct ReportsFrame: ViewModifier {
     let id: String
     let store: TileFrames
+    @State private var owner = UUID()
     func body(content: Content) -> some View {
         if #available(macOS 15, *) {
             content
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(TileFrames.space)) } action: { store.frames[id] = $0 }
-                .onDisappear { store.frames[id] = nil }
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(TileFrames.space)) } action: { store.set(id, $0, owner: owner) }
+                .onDisappear { store.remove(id, owner: owner) }
         } else {
             content
         }
