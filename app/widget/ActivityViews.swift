@@ -1,0 +1,158 @@
+// The live activity's views, apart from WidgetKit so they can also be drawn as pictures (Preview.swift). They show
+// what the app puts in the activity and nothing else: the phase is the importer's, and so is the headline.
+//
+//   menu bar (compact)   a ring, concentric with the pill's rounded end, with the stage or verdict symbol inside; then
+//                        the stage and how far it is (Copying 25%, Uploading 14%), or the verdict: Safe to format,
+//                        Uploaded, Check card. The percentage is here only: the ring is too small to hold it legibly.
+//   minimal              the ring alone
+//   expanded, banner     one row: the ring, the importer's headline, and one line under it (stage and file count while
+//                        it runs, the importer's note once it has a verdict)
+
+import SwiftUI
+
+struct ActivityLook: Equatable {
+    var phase: String               // copying | uploading | safe | uploaded | problem
+    var headline: String
+    var done: Int                   // the running stage's count (all an older build put in the activity)
+    var total: Int
+    var copied: Int?
+    var copyTotal: Int?
+    var uploaded: Int?
+    var uploadTotal: Int?
+    var drive: String?
+    var note: String? = nil
+
+    var ring: StageRing.Look {
+        switch phase {
+        case "copying": return .copying
+        case "safe": return .safe
+        case "uploaded": return .uploaded
+        case "problem": return .problem
+        default: return .uploading
+        }
+    }
+
+    var fraction: Double? {
+        guard phase == "copying" || phase == "uploading", total > 0 else { return nil }
+        return min(1, Double(done) / Double(total))
+    }
+
+    /// Floored and held under 100: only the verdict says it is finished.
+    var percent: Int? { fraction.map { min(99, Int($0 * 100)) } }
+
+    /// Where the card is, for the menu bar.
+    var word: String {
+        let running: (String) -> String = { w in percent.map { "\(w) \($0)%" } ?? w }
+        switch phase {
+        case "copying": return running("Copying")
+        case "safe": return "Safe to format"
+        case "uploaded": return "Uploaded"
+        case "problem": return "Check card"
+        default: return running("Uploading")
+        }
+    }
+
+    /// The line under the headline: the running stage and its count, or the importer's note with its verdict.
+    var line: String? {
+        let copying = phase == "copying"
+        let stages = ImportStage.of(phase: phase,
+                                    copied: copied ?? (copying ? done : nil), copyTotal: copyTotal ?? (copying ? total : nil),
+                                    uploaded: uploaded ?? (copying ? nil : done), uploadTotal: uploadTotal ?? (copying ? nil : total),
+                                    drive: drive)
+        guard let stage = stages.first(where: { $0.progress == .active }) else {
+            return note.flatMap { $0.isEmpty ? nil : $0 }
+        }
+        return stage.count.map { "\(stage.title) \u{00B7} \($0)" } ?? stage.title
+    }
+}
+
+/// The ring and the word in the menu bar pill. The ring shares its centre with the pill's rounded end, whatever its size.
+///
+/// Measured on a real menu bar (macOS 27.3, built-in and external display, pixels in screenshots):
+///   - macOS lays the pill out 30 pt tall and draws it at 80 %. Every number here is 0.8 of itself on screen, the font's
+///     size included.
+///   - It keeps 3 pt (on screen) at the pill's end for itself, before the leading view. Our margin is added to that; it
+///     does not replace it, and it cannot be negative. 0.2 pt more is left over before a view that fills its place.
+///   - It keeps 3 pt between the leading view and the word.
+/// So the ring's margin on screen is 3.2 + 0.8 x leading before it, and (24 - 0.8 x ring) / 2 above and below. macOS's
+/// own margins give 6 and 3: off centre.
+enum PillGeometry {
+    static let ring: CGFloat = 17.5         // 14 pt on screen, the size of a menu bar symbol: 5 pt above and below
+    static let line: CGFloat = 1.8          // as heavy as the word's strokes
+    static let symbol = Font.Weight.black   // at 7 pt on screen, its strokes are then as thick as the ring's line
+    static let word: CGFloat = 16           // 12.8 pt on screen: the clock's size, 13
+    /// With macOS's 3 pt, about the ring's margin again before the word. On the ring's side: any margin or padding on the
+    /// word's side, and macOS gives the word too little room and cuts it ("Check ca...").
+    static let gap: CGFloat = 1.5
+
+    static let leading = (12 - 0.4 * ring - 3.2) / 0.8      // the same 5 pt before it
+    static let vertical = (30 - ring) / 2
+}
+
+/// Leading part of the menu bar pill: the ring, at the start of the place macOS gives it (see PillGeometry).
+struct ActivityCompactLeading: View {
+    let look: ActivityLook
+    var body: some View {
+        StageRing(look: look.ring, fraction: look.fraction, line: PillGeometry.line, weight: PillGeometry.symbol)
+            .frame(width: PillGeometry.ring, height: PillGeometry.ring)
+            .padding(.trailing, PillGeometry.gap)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Trailing part: the stage or verdict, in the ring's color so the two read as one piece.
+struct ActivityCompactTrailing: View {
+    let look: ActivityLook
+    var body: some View {
+        word
+            .font(.system(size: PillGeometry.word, weight: .medium))
+            .monospacedDigit()
+            .foregroundColor(StageRing(look: look.ring, fraction: nil).tint)
+            .lineLimit(1)
+            .accessibilityHidden(true)      // the ring says it, percentage included
+            .animation(.spring(response: 0.45, dampingFraction: 1), value: look.word)
+    }
+
+    /// The digits roll as they count up.
+    @ViewBuilder private var word: some View {
+        #if compiler(>=5.9)     // the macOS 14 SDK
+        if #available(macOS 14, *) { Text(look.word).contentTransition(.numericText()) } else { Text(look.word) }
+        #else
+        Text(look.word)
+        #endif
+    }
+}
+
+struct ActivityMinimal: View {
+    let look: ActivityLook
+    var body: some View {
+        StageRing(look: look.ring, fraction: look.fraction, line: PillGeometry.line, weight: PillGeometry.symbol)
+            .frame(width: PillGeometry.ring, height: PillGeometry.ring)
+    }
+}
+
+/// The expanded view and the banner. Looked at for a second, from the menu bar: not the window's card again.
+struct ActivityDetail: View {
+    let look: ActivityLook
+    var body: some View {
+        HStack(spacing: 12) {
+            StageRing(look: look.ring, fraction: look.fraction, line: 3.5)
+                .frame(width: 36, height: 36)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(look.headline)
+                    .font(.headline)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let line = look.line {
+                    Text(line)
+                        .font(.subheadline)
+                        .monospacedDigit()
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}

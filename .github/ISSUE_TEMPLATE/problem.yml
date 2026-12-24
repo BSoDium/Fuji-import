@@ -1,5 +1,5 @@
 name: Something went wrong
-description: Fuji Import or Fuji Cull did something unexpected
+description: Fuji Import or Fuji Keep did something unexpected
 labels: [bug]
 body:
   - type: markdown
@@ -18,7 +18,7 @@ body:
     id: app
     attributes:
       label: Which app?
-      options: [Fuji Import, Fuji Cull, Both, Not sure]
+      options: [Fuji Import, Fuji Keep, Both, Not sure]
     validations:
       required: true
   - type: input

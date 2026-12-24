@@ -1,12 +1,12 @@
 #!/bin/bash
-# Screenshots of Fuji Cull for design review, from the demo library only (generated photos; nothing real is read or
+# Screenshots of Fuji Keep for design review, from the demo library only (generated photos; nothing real is read or
 # moved). Each run draws its own window (see SelfSnapshot in App.swift), so no Screen Recording or Accessibility
 # permission is asked. Used by .github/workflows/screenshots.yml; runs on a Mac too.
-#   cull/snapshots.sh "path/to/Fuji Cull.app" OUTDIR [hooks]
+#   cull/snapshots.sh "path/to/Fuji Keep.app" OUTDIR [hooks]
 # hooks: "new" also takes the shots that need hooks added in the macOS 27 design pass (welcome, settings).
 set -uo pipefail
 APP="$1"; OUT="$2"; HOOKS="${3:-}"
-BIN="$APP/Contents/MacOS/Fuji Cull"
+BIN="$(find "$APP/Contents/MacOS" -type f | head -n 1)"   # whatever the base branch called it
 mkdir -p "$OUT"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
@@ -24,7 +24,8 @@ shot() {   # name appearance [ENV=VALUE ...]
     local pid=$!
     for _ in $(seq 1 90); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
     kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
-    cat "$OUT/$name-$look.txt" 2>/dev/null | grep -E "wrote|could not|no " || echo "($name-$look: no report)"
+    cat "$OUT/$name-$look.txt" 2>/dev/null | grep -E "wrote|could not|no |roundtrip|settling" || echo "($name-$look: no report)"
+    cat "$OUT/$name-$look-scrub.txt" 2>/dev/null
 }
 
 # Make the demo library once (it takes a while on a CI runner), then start every run from a copy of it.
@@ -44,13 +45,26 @@ for look in light dark; do
     defaults write local.fuji-cull gridChips baked
     shot marked-baked "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_BENCH_MARKS=0.5
     defaults delete local.fuji-cull gridChips
+    shot scroll-label "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_SCRUB=0.45
+    shot loupe-loading "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_LOUPE=loading
     shot details "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_INFO=1
+    # Narrow windows: the toolbar, filter bar and status bar when the width runs out (with and without Details).
+    shot narrow "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_BENCH_MARKS=0.5 FUJI_CULL_SNAPSHOT_WIDTH=820
+    shot details-narrow "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_BENCH_MARKS=0.5 FUJI_CULL_SNAPSHOT_INFO=1 FUJI_CULL_SNAPSHOT_WIDTH=980
+    shot selected "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_BULK=select
+    if [ "$look" = light ]; then
+        shot roundtrip "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_ROUNDTRIP=1
+        shot roundtrip-panel "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_INFO=1 FUJI_CULL_ROUNDTRIP=1
+    fi
+    shot loupe "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_LOUPE=burst
+    shot details-burst "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_INFO=1 FUJI_CULL_SNAPSHOT_STACK=closed
     shot trash "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_TRASH=1
     shot denied "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_TRASH=denied
     shot moving "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_TRASH=moving
     if [ "$HOOKS" = new ]; then
         shot welcome "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_WELCOME=1
         shot settings "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_SETTINGS=1
+        shot keys "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_KEYS=1
     fi
 done
 

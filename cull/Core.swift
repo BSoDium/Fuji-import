@@ -1,4 +1,4 @@
-// Fuji Cull core: pairing, marks, the Trash plan, undo. Foundation only (no AppKit), so it is tested on its own.
+// Fuji Keep core: pairing, marks, the Trash plan, undo. Foundation only (no AppKit), so it is tested on its own.
 //
 // Safety rules this file enforces (see cull/README.md):
 //   - A photo is the camera JPEG (or HEIF) and the RAW with the same name. Any other file with that name (an
@@ -47,18 +47,24 @@ enum Mark: String, Codable, CaseIterable {
 
     var label: String {
         switch self {
-        case .pick: return "Pick"
+        case .pick: return "Keep Both"
         case .reject: return "Delete both"
         case .jpegOnly: return "Keep JPEG only"
         case .rawOnly: return "Keep RAW only"
         }
     }
     var removes: Bool { self != .pick }
+    /// Any kind of keeping: both files, only the JPEG, or only the RAW. Delete both is the one mark that keeps nothing.
+    var keeps: Bool { self != .reject }
 
-    /// The label for this photo: "Delete both" only where there are two files to delete.
+    /// The label for this photo: "Delete both" and "Keep Both" only where there are two files.
     func label(for p: Photo) -> String {
-        guard self == .reject, !p.hasPair else { return label }
-        return p.jpeg == nil ? "Delete RAW" : "Delete JPEG"
+        guard !p.hasPair else { return label }
+        switch self {
+        case .reject: return p.jpeg == nil ? "Delete RAW" : "Delete JPEG"
+        case .pick: return "Keep"       // "Keep Both" only where there are two files
+        default: return label
+        }
     }
 }
 
@@ -341,6 +347,21 @@ final class Session {
         }
     }
 
+    /// Gives Keep Both to each of `ids` that has no mark, as a step of no undo: for photos on To Edit that were never
+    /// marked (To Edit is a flag on a kept photo). Keeping removes nothing, so no Trash mark is ever set here. Returns
+    /// the photos that got the mark.
+    @discardableResult
+    func adoptKeeps(_ ids: [String]) -> [String] {
+        var done: [String] = []
+        for id in ids where marks[id] == nil {
+            guard let p = photo(id) else { continue }
+            marks[id] = .pick
+            signatures[id] = p.signature
+            done.append(id)
+        }
+        return done
+    }
+
     /// Sets or clears a mark. Returns false (and changes nothing) if the mark doesn't apply to this photo.
     @discardableResult
     func setMark(_ mark: Mark?, for id: String) -> Bool {
@@ -514,10 +535,11 @@ final class Session {
 
 /// To Edit follows some marks by itself: a photo to delete can't be edited, a RAW kept alone is there to be developed.
 enum EditFollow {
-    /// Whether the photo is on To Edit after `target` replaces `previous`, and whether the mark put it there (`auto`):
-    /// Delete both takes it off; Keep RAW only adds it; the RAW mark going takes off only what it added itself.
+    /// Whether the photo is on To Edit after `target` replaces `previous`, and whether the mark put it there (`auto`).
+    /// To Edit is a flag on a kept photo, so a mark that keeps nothing (Delete both) or no mark at all takes it off;
+    /// Keep RAW only adds it; the RAW mark going takes off only what it added itself.
     static func after(target: Mark?, previous: Mark?, editing: Bool, auto: Bool) -> (edit: Bool, auto: Bool) {
-        if target == .reject, editing { return (false, false) }
+        if target == nil || target == .reject { return (false, false) }
         if target == .rawOnly, !editing { return (true, true) }
         if target != .rawOnly, previous == .rawOnly, auto, editing { return (false, false) }
         return (editing, auto)
@@ -525,6 +547,19 @@ enum EditFollow {
 }
 
 /// A selection of several grid entries, and what a mark or E does to all of it. Pure: the app's model applies it.
+/// What a key of the mark group means, apart from its modifiers: "." (Photos' Favorite) is Keep whatever Shift says,
+/// since on some layouts (AZERTY) a full stop needs Shift; only K and P (its old name) with Shift keep one frame of a burst.
+enum KeepKey {
+    enum Action: Equatable { case keep, keepOnlyThisFrame }
+    static func action(characters: String, shift: Bool) -> Action? {
+        switch characters.lowercased() {
+        case "k", "p": return shift ? .keepOnlyThisFrame : .keep
+        case ".": return .keep
+        default: return nil
+        }
+    }
+}
+
 enum Bulk {
     /// The photos a selection stands for, in grid order: each selected entry's photos, a closed stack's being all its
     /// shown frames (as selecting a stack in Photos or Finder takes everything in it). `selected` holds entry ids;
@@ -584,6 +619,34 @@ enum Bulk {
         struct Change: Equatable { let id: String; let mark: Mark? }
     }
 
+    /// ⇧P on a frame of a burst: keep this frame, delete both files of every other frame. A frame the person decided
+    /// on by hand is left as it is: a pick, Keep JPEG only, Keep RAW only, or a photo on To Edit (the Trash sheet warns
+    /// about a RAW going from To Edit, and that has to keep meaning something). Frames already Delete both stay so.
+    struct KeepOne: Equatable {
+        /// What changes: the kept frame becomes a pick, each other frame Delete both.
+        var changes: [Plan.Change] = []
+        /// The other frames that end up marked Delete both (already or now).
+        var removing: [String] = []
+        /// The other frames left alone because of an earlier choice.
+        var left: [String] = []
+    }
+
+    static func keepOne(_ keep: String, in frames: [String], marks: [String: Mark], toEdit: Set<String> = []) -> KeepOne {
+        var r = KeepOne()
+        if marks[keep] != .pick { r.changes.append(Plan.Change(id: keep, mark: .pick)) }
+        for id in frames where id != keep {
+            switch marks[id] {
+            case .pick?, .jpegOnly?, .rawOnly?: r.left.append(id)
+            case .reject?: r.removing.append(id)
+            case nil:
+                if toEdit.contains(id) { r.left.append(id); continue }
+                r.changes.append(Plan.Change(id: id, mark: .reject))
+                r.removing.append(id)
+            }
+        }
+        return r
+    }
+
     /// What a mark key does to the selection's photos. As for one photo, the same key again clears it: when every
     /// photo that can take the mark already has it, the mark comes off them all. Otherwise every photo that can take
     /// it gets it, and those that can't (keeping one half of a lone file) are left as they are and listed.
@@ -625,7 +688,7 @@ enum Bulk {
 
 // MARK: - Marks kept between launches
 
-/// Where Fuji Cull keeps its own files (FUJI_CULL_HOME overrides it, for tests and trying it out).
+/// Where Fuji Keep keeps its own files (FUJI_CULL_HOME overrides it, for tests and trying it out).
 enum AppSupport {
     static var dir: URL {
         if let h = ProcessInfo.processInfo.environment["FUJI_CULL_HOME"] { return URL(fileURLWithPath: h) }
@@ -701,25 +764,25 @@ struct TrashLog {
 
 // MARK: - Sorted and new
 
-/// Which photos of a folder were sorted in an earlier pass, and which of the new ones were already looked at in this
-/// one. A photo is new until a pass that looked at it ends (a finished move to the Trash, or Mark All as Sorted), so
-/// the photos of the next card stand apart from the ones already gone through.
+/// Which photos of a folder were sorted in an earlier pass. A photo is new until a pass that decided on it ends (a
+/// finished move to the Trash, or Mark All as Sorted), so the photos of the next card stand apart from the ones
+/// already gone through. Deciding means a mark (Keep Both, Delete both, Keep JPEG or RAW only) or To Edit; looking at a
+/// photo and moving on is not a decision. (Older files also list the photos looked at: that list is no longer read.)
 struct ReviewState: Codable, Equatable {
     /// Sorted in an earlier pass.
     var sorted: Set<String> = []
-    /// New photos looked at (selected, or under a closed stack that was selected) in this pass.
-    var seen: Set<String> = []
     /// Photos to edit later (E), in the To Edit view; a photo is edited once an edit file sits next to it.
     var toEdit: Set<String> = []
 
-    init(sorted: Set<String> = [], seen: Set<String> = [], toEdit: Set<String> = []) {
-        self.sorted = sorted; self.seen = seen; self.toEdit = toEdit
+    init(sorted: Set<String> = [], toEdit: Set<String> = []) {
+        self.sorted = sorted; self.toEdit = toEdit
     }
+
+    private enum CodingKeys: String, CodingKey { case sorted, toEdit }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         sorted = try c.decodeIfPresent(Set<String>.self, forKey: .sorted) ?? []
-        seen = try c.decodeIfPresent(Set<String>.self, forKey: .seen) ?? []
         toEdit = try c.decodeIfPresent(Set<String>.self, forKey: .toEdit) ?? []
     }
 }
@@ -788,11 +851,11 @@ enum Review {
         return last
     }
 
-    /// The end of a pass: what was looked at or marked joins the sorted photos; photos no longer in the folder are
-    /// forgotten. New photos nobody looked at stay new.
+    /// The end of a pass: what was decided on (marked, or put on To Edit) joins the sorted photos; photos no longer
+    /// in the folder are forgotten. New photos nobody decided on stay new, however often they were looked at.
     static func finish(_ s: ReviewState, photos: [String], marked: Set<String>) -> ReviewState {
         let present = Set(photos)
-        return ReviewState(sorted: s.sorted.union(s.seen).union(marked).intersection(present), seen: [],
+        return ReviewState(sorted: s.sorted.union(marked).union(s.toEdit).intersection(present),
                            toEdit: s.toEdit.intersection(present))
     }
 
@@ -802,12 +865,12 @@ enum Review {
     /// Edited: an edit file with the photo's name sits next to it (DSCF1234.afphoto beside DSCF1234.JPG).
     static func isEdited(_ p: Photo) -> Bool { p.others.contains { editTypes.contains($0.pathExtension.lowercased()) } }
 
-    /// How far the new photos are gone through: looked at or marked, of all new ones.
+    /// How far the new photos are gone through: decided on (marked, or on To Edit), of all new ones.
     static func progress(photos: [String], state s: ReviewState, marks: [String: Mark]) -> (done: Int, total: Int) {
         var done = 0, total = 0
         for id in photos where !s.sorted.contains(id) {
             total += 1
-            if s.seen.contains(id) || marks[id] != nil { done += 1 }
+            if marks[id] != nil || s.toEdit.contains(id) { done += 1 }
         }
         return (done, total)
     }
@@ -1086,6 +1149,96 @@ enum GridLayout {
         let t = r + by
         guard rows.indices.contains(t), !rows[t].isEmpty else { return nil }
         return rows[t][min(c, rows[t].count - 1)]
+    }
+}
+
+// MARK: - Where the grid is scrolled to
+
+/// What the grid says about where you are while it scrolls fast: the date at its top edge, as a day, a month or a
+/// year, whichever tells the places in this library apart without more words than they need.
+enum ScrubLabel {
+    enum Grain: Equatable { case day, month, year }
+
+    /// A library of a few months reads in days, one of a few years in months, a longer one in years.
+    static func grain(from first: Date, to last: Date) -> Grain {
+        let days = abs(last.timeIntervalSince(first)) / 86_400
+        if days <= 92 { return .day }
+        if days <= 3 * 366 { return .month }
+        return .year
+    }
+
+    static func text(_ date: Date, grain: Grain, now: Date = Date(), calendar: Calendar = .current, locale: Locale = .current) -> String {
+        var cal = calendar; cal.locale = locale
+        let thisYear = cal.isDate(date, equalTo: now, toGranularity: .year)
+        func format(_ style: Date.FormatStyle) -> String {
+            var s = style; s.locale = locale; s.timeZone = cal.timeZone; s.calendar = cal
+            return date.formatted(s)
+        }
+        switch grain {
+        case .day:
+            return format(thisYear ? .dateTime.day().month(.abbreviated) : .dateTime.day().month(.abbreviated).year())
+        case .month: return format(.dateTime.month(.abbreviated).year())
+        case .year: return format(.dateTime.year())
+        }
+    }
+}
+
+/// The grid's rows with a weight (about how tall they are) and a date each, so that how far down the scroll bar is
+/// gives the date there. The lazy grid knows no row's place before it has built it (and its reported height is an
+/// estimate), so the places are worked out here from the rows' own heights in points.
+struct ScrubIndex {
+    private var starts: [Double] = []
+    private var dates: [Date?] = []
+    private(set) var total: Double = 0
+    private(set) var first: Date?
+    private(set) var last: Date?
+
+    init(_ rows: [(weight: Double, date: Date?)]) {
+        for r in rows where r.weight > 0 {
+            starts.append(total); dates.append(r.date); total += r.weight
+            if let d = r.date {
+                if first == nil || d < first! { first = d }
+                if last == nil || d > last! { last = d }
+            }
+        }
+    }
+
+    /// The date at `fraction` (0 at the top, 1 at the bottom) of the grid. A row without a date (a heading, a folded
+    /// part) takes the next row's, or the one before when it is the last.
+    func date(at fraction: Double) -> Date? {
+        guard !starts.isEmpty, total > 0 else { return nil }
+        let y = min(max(fraction, 0), 1) * total
+        var lo = 0, hi = starts.count - 1
+        while lo < hi { let mid = (lo + hi + 1) / 2; if starts[mid] <= y { lo = mid } else { hi = mid - 1 } }
+        if let d = dates[lo] { return d }
+        for i in lo..<dates.count { if let d = dates[i] { return d } }
+        for i in stride(from: lo, through: 0, by: -1) { if let d = dates[i] { return d } }
+        return nil
+    }
+
+    /// The label at `fraction`, or nil when there is nothing to tell apart (a library of one day, or no dates).
+    func label(at fraction: Double, now: Date = Date(), calendar: Calendar = .current, locale: Locale = .current) -> String? {
+        guard let f = first, let l = last, let d = date(at: fraction) else { return nil }
+        let grain = ScrubLabel.grain(from: f, to: l)
+        guard ScrubLabel.text(f, grain: grain, now: now, calendar: calendar, locale: locale)
+                != ScrubLabel.text(l, grain: grain, now: now, calendar: calendar, locale: locale) else { return nil }
+        return ScrubLabel.text(d, grain: grain, now: now, calendar: calendar, locale: locale)
+    }
+}
+
+/// Where the system's scroll bar thumb is, so the label can sit beside it. `offset` is the scrolled distance,
+/// `content` and `view` the heights of the grid and of what shows of it.
+enum ScrollThumb {
+    static func fraction(offset: Double, content: Double, view: Double) -> Double {
+        let range = content - view
+        return range > 0 ? min(max(offset / range, 0), 1) : 0
+    }
+    /// The thumb's centre from the top of the view, as the scroller sizes it (its length is the share of the grid
+    /// in view, never under a minimum).
+    static func center(offset: Double, content: Double, view: Double, minimum: Double = 28) -> Double {
+        guard content > view, view > 0 else { return view / 2 }
+        let length = max(minimum, view * view / content)
+        return fraction(offset: offset, content: content, view: view) * (view - length) + length / 2
     }
 }
 

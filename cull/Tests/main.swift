@@ -154,7 +154,7 @@ test("loupe develops the RAW of a RAW-only photo, and labels a lone file's delet
     check(Mark.reject.label(for: s.photo("a")!) == "Delete both", "pair")
     check(Mark.reject.label(for: s.photo("b")!) == "Delete JPEG", "lone JPEG")
     check(Mark.reject.label(for: s.photo("c")!) == "Delete RAW", "lone RAW")
-    check(Mark.pick.label(for: s.photo("b")!) == "Pick", "pick unchanged")
+    check(Mark.pick.label(for: s.photo("b")!) == "Keep", "a lone file is just kept")
 }
 
 test("undo says which photo's mark it took back, and nothing for a Trash move") {
@@ -788,21 +788,21 @@ test("new and sorted photos: first-time baseline, progress, end of a pass, saved
     // Up to the newest marked photo, or the last move, whichever is later.
     check(Review.baseline(photos: photos, marks: ["b": .reject], lastMove: nil) == ["a", "b"], "up to the last mark")
     check(Review.baseline(photos: photos, marks: ["b": .reject], lastMove: t0.addingTimeInterval(25)) == ["a", "b", "c"], "up to the last move")
-    // Progress counts new photos looked at or marked.
-    var st = ReviewState(sorted: ["a", "b"], seen: ["c"])
+    // Progress counts new photos decided on: marked, or on To Edit. Looking at one is not a decision.
+    var st = ReviewState(sorted: ["a", "b"], toEdit: ["d"])
     let pr = Review.progress(photos: photos.map(\.id), state: st, marks: ["e": .pick, "a": .reject])
-    check(pr.done == 2 && pr.total == 3, "c seen, e marked, d not: \(pr)")
-    // End of a pass: seen and marked join the sorted; gone photos are forgotten; unseen stay new.
+    check(pr.done == 2 && pr.total == 3, "e marked, d on To Edit, c only looked at: \(pr)")
+    // End of a pass: marked and To Edit photos join the sorted; gone photos are forgotten; undecided stay new.
     st = Review.finish(st, photos: ["a", "c", "d", "e"], marked: ["e", "b"])
-    check(st.sorted == ["a", "c", "e"] && st.seen.isEmpty, "finished: \(st.sorted.sorted())")
+    check(st.sorted == ["a", "d", "e"], "finished: \(st.sorted.sorted())")
     // Saved per folder, nil when never saved.
     let dir = tempDir("review")
     let store = ReviewStore(url: dir.appendingPathComponent("sorted.json"))
     let f1 = URL(fileURLWithPath: "/photos/one"), f2 = URL(fileURLWithPath: "/photos/two")
     check(store.load(for: f1) == nil, "never saved")
     try store.save(st, for: f1)
-    try store.save(ReviewState(sorted: ["z"], seen: ["y"]), for: f2)
-    check(store.load(for: f1) == st && store.load(for: f2)?.seen == ["y"], "both folders kept")
+    try store.save(ReviewState(sorted: ["z"], toEdit: ["y"]), for: f2)
+    check(store.load(for: f1) == st && store.load(for: f2)?.toEdit == ["y"], "both folders kept")
 }
 
 test("the last move to the Trash from a folder, from the trash log") {
@@ -826,8 +826,8 @@ test("photos to edit: kept with the sorted state, edited once an edit file sits 
     check(Review.isEdited(p), "Affinity document")
     // A file saved before the edit list existed still reads.
     let old = try JSONDecoder().decode(ReviewState.self, from: Data(#"{"sorted":["a"],"seen":["b"]}"#.utf8))
-    check(old.sorted == ["a"] && old.seen == ["b"] && old.toEdit.isEmpty, "older file")
-    let st = Review.finish(ReviewState(sorted: [], seen: ["a"], toEdit: ["a", "b"]), photos: ["a", "b"], marked: [])
+    check(old.sorted == ["a"] && old.toEdit.isEmpty, "older file, its list of looked-at photos ignored")
+    let st = Review.finish(ReviewState(sorted: [], toEdit: ["a", "b"]), photos: ["a", "b"], marked: [])
     check(st.toEdit == ["a", "b"], "the end of a pass keeps the photos to edit")
 }
 
@@ -843,7 +843,7 @@ test("a damaged sorted.json keeps what still reads, is copied aside, and the end
     check(aside.count == 1, "copied aside before anything is written: \(aside)")
     try Data("not json".utf8).write(to: url)
     check(store.load(for: URL(fileURLWithPath: "/photos/one")) == nil, "unreadable: nothing, not a crash")
-    let st = Review.finish(ReviewState(sorted: [], seen: [], toEdit: ["a", "gone"]), photos: ["a"], marked: [])
+    let st = Review.finish(ReviewState(sorted: [], toEdit: ["a", "gone"]), photos: ["a"], marked: [])
     check(st.toEdit == ["a"], "a To Edit photo no longer in the folder is dropped: \(st.toEdit)")
 }
 
@@ -945,8 +945,59 @@ test("To Edit follows a mark the same way for one photo and a batch") {
     check(EditFollow.after(target: .rawOnly, previous: nil, editing: false, auto: false) == (true, true), "RAW only adds it, as R's")
     check(EditFollow.after(target: .rawOnly, previous: nil, editing: true, auto: false) == (true, false), "already yours: stays yours")
     check(EditFollow.after(target: nil, previous: .rawOnly, editing: true, auto: true) == (false, false), "R going takes off what R added")
-    check(EditFollow.after(target: nil, previous: .rawOnly, editing: true, auto: false) == (true, false), "but not what you added")
+    check(EditFollow.after(target: nil, previous: .rawOnly, editing: true, auto: false) == (false, false), "clearing the mark takes To Edit off too: it is a flag on a kept photo")
+    check(EditFollow.after(target: nil, previous: .pick, editing: true, auto: false) == (false, false), "so does clearing Keep Both")
+    check(EditFollow.after(target: .jpegOnly, previous: .pick, editing: true, auto: false) == (true, false), "another keep leaves your To Edit")
     check(EditFollow.after(target: .pick, previous: nil, editing: false, auto: false) == (false, false), "pick: no change")
+}
+
+test("keep one of a burst: the frame becomes a pick, the others Delete both, earlier choices stay") {
+    let burst = ["a", "b", "c", "d", "e"]
+    var r = Bulk.keepOne("c", in: burst, marks: [:])
+    check(r.changes == [.init(id: "c", mark: .pick), .init(id: "a", mark: .reject), .init(id: "b", mark: .reject),
+                        .init(id: "d", mark: .reject), .init(id: "e", mark: .reject)], "\(r)")
+    check(r.removing == ["a", "b", "d", "e"] && r.left.isEmpty, "\(r)")
+    r = Bulk.keepOne("c", in: burst, marks: ["a": .pick, "b": .reject, "d": .jpegOnly, "e": .rawOnly, "c": .rawOnly])
+    check(r.left == ["a", "d", "e"], "picks and Keep JPEG / RAW stay: \(r)")
+    check(r.changes == [.init(id: "c", mark: .pick)] && r.removing == ["b"], "\(r)")
+    r = Bulk.keepOne("c", in: burst, marks: [:], toEdit: ["b", "d"])
+    check(r.left == ["b", "d"] && r.removing == ["a", "e"], "photos on To Edit stay: \(r)")
+    check(r.changes == [.init(id: "c", mark: .pick), .init(id: "a", mark: .reject), .init(id: "e", mark: .reject)], "\(r)")
+    r = Bulk.keepOne("c", in: burst, marks: ["c": .pick, "a": .reject, "b": .reject, "d": .reject, "e": .reject])
+    check(r.changes.isEmpty && r.removing.count == 4, "nothing left to do: \(r)")
+    check(Bulk.keepOne("c", in: ["c"], marks: [:]).changes == [.init(id: "c", mark: .pick)], "a lone frame")
+}
+
+test("keep one of a burst is one undo step in a session") {
+    let d = tempDir()
+    for n in ["A", "B", "C"] { touch(d, "\(n).JPG"); touch(d, "\(n).RAF") }
+    let s = try session(d)
+    let plan = Bulk.keepOne("b", in: ["a", "b", "c"], marks: s.marks)
+    let changed = s.setMarks(plan.changes.map { (id: $0.id, mark: $0.mark) })
+    check(changed.count == 3 && s.marks["b"] == .pick && s.marks["a"] == .reject && s.marks["c"] == .reject, "\(s.marks)")
+    _ = s.undo(trasher: FakeTrash())
+    check(s.marks.isEmpty, "one undo takes all three back: \(s.marks)")
+}
+
+test("only Delete both keeps nothing; adopting To Edit photos gives Keep Both, never a Trash mark, no undo step") {
+    check(Mark.pick.keeps && Mark.jpegOnly.keeps && Mark.rawOnly.keeps && !Mark.reject.keeps, "keeps")
+    let d = tempDir()
+    for n in ["A", "B", "C"] { touch(d, "\(n).JPG"); touch(d, "\(n).RAF") }
+    let s = try session(d)
+    s.setMark(.reject, for: "c")
+    let done = s.adoptKeeps(["a", "c", "gone"])
+    check(done == ["a"] && s.marks["a"] == .pick && s.marks["c"] == .reject && s.marks["b"] == nil, "only the unmarked one: \(s.marks)")
+    _ = s.undo(trasher: FakeTrash())
+    check(s.marks["c"] == nil && s.marks["a"] == .pick, "the one undo step is the Delete both, not the adoption: \(s.marks)")
+    check(s.saved.values.contains { $0.mark == .pick }, "saved with the others")
+    check(!s.plan().items.contains { $0.photoID == "a" }, "Keep Both moves nothing")
+}
+
+test("keep keys: a full stop keeps whatever Shift says (AZERTY), only Shift-K and Shift-P keep one frame") {
+    check(KeepKey.action(characters: "k", shift: false) == .keep && KeepKey.action(characters: "p", shift: false) == .keep, "K, P keep")
+    check(KeepKey.action(characters: "K", shift: true) == .keepOnlyThisFrame && KeepKey.action(characters: "P", shift: true) == .keepOnlyThisFrame, "⇧K, ⇧P")
+    check(KeepKey.action(characters: ".", shift: false) == .keep && KeepKey.action(characters: ".", shift: true) == .keep, "a full stop is always a plain keep")
+    check(KeepKey.action(characters: "x", shift: false) == nil, "other keys are not this group's")
 }
 
 test("status names: a few, then how many more") {
@@ -989,6 +1040,44 @@ test("Bulk.dragFiles") {
     check(names(["c2"]) == ["c1.JPG"], "a closed stack drags its cover only, even when a hidden frame is the one selected")
     check(names(["d", "a", "b", "c1"]) == ["a.JPG", "b.RAF", "c1.JPG", "d.JPG"], "several: grid order, one file each")
     check(names([]).isEmpty, "nothing selected, nothing dragged")
+
+test("scroll label: day, month or year by how long the library is") {
+    let cal = Calendar(identifier: .gregorian)
+    let now = cal.date(from: DateComponents(year: 2026, month: 12, day: 14))!
+    func d(_ y: Int, _ m: Int, _ day: Int) -> Date { cal.date(from: DateComponents(year: y, month: m, day: day))! }
+    let en = Locale(identifier: "en_US")
+    check(ScrubLabel.grain(from: d(2026, 12, 1), to: d(2026, 12, 14)) == .day, "two weeks: days")
+    check(ScrubLabel.grain(from: d(2026, 6, 1), to: d(2026, 12, 14)) == .month, "half a year: months")
+    check(ScrubLabel.grain(from: d(2020, 1, 1), to: d(2026, 12, 14)) == .year, "six years: years")
+    check(ScrubLabel.text(d(2026, 12, 3), grain: .day, now: now, calendar: cal, locale: en) == "Dec 3", ScrubLabel.text(d(2026, 12, 3), grain: .day, now: now, calendar: cal, locale: en))
+    check(ScrubLabel.text(d(2025, 12, 3), grain: .day, now: now, calendar: cal, locale: en) == "Dec 3, 2025", "an older day names its year")
+    check(ScrubLabel.text(d(2026, 3, 9), grain: .month, now: now, calendar: cal, locale: en) == "Mar 2026", ScrubLabel.text(d(2026, 3, 9), grain: .month, now: now, calendar: cal, locale: en))
+    check(ScrubLabel.text(d(2021, 3, 9), grain: .year, now: now, calendar: cal, locale: en) == "2021", "year")
+}
+
+test("scroll index: the date at a share of the way down; headings take a neighbour's date") {
+    let cal = Calendar(identifier: .gregorian)
+    let now = cal.date(from: DateComponents(year: 2026, month: 12, day: 14))!
+    func d(_ day: Int) -> Date { cal.date(from: DateComponents(year: 2026, month: 12, day: day))! }
+    let en = Locale(identifier: "en_US")
+    let idx = ScrubIndex([(40, nil), (100, d(1)), (100, d(1)), (40, nil), (100, d(5)), (100, d(9))])
+    check(idx.date(at: 0) == d(1), "top: the heading takes the next row's date")
+    check(idx.date(at: 0.5) == d(5), "middle")
+    check(idx.date(at: 1) == d(9), "bottom")
+    check(idx.date(at: 7) == d(9) && idx.date(at: -3) == d(1), "outside 0...1 stays on the grid")
+    check(idx.label(at: 0.5, now: now, calendar: cal, locale: en) == "Dec 5", idx.label(at: 0.5, now: now, calendar: cal, locale: en) ?? "nil")
+    check(ScrubIndex([(100, d(2)), (100, d(2))]).label(at: 0.5, now: now, calendar: cal, locale: en) == nil, "one day: nothing to tell apart")
+    check(ScrubIndex([]).label(at: 0.5) == nil && ScrubIndex([(10, nil)]).label(at: 0.5) == nil, "no rows or dates")
+}
+
+test("scroll thumb: position follows the offset and stays inside the view") {
+    check(ScrollThumb.fraction(offset: 0, content: 4000, view: 800) == 0, "top")
+    check(ScrollThumb.fraction(offset: 3200, content: 4000, view: 800) == 1, "bottom")
+    check(ScrollThumb.fraction(offset: 9999, content: 4000, view: 800) == 1 && ScrollThumb.fraction(offset: -50, content: 4000, view: 800) == 0, "rubber band")
+    check(ScrollThumb.fraction(offset: 10, content: 500, view: 800) == 0, "nothing to scroll")
+    let top = ScrollThumb.center(offset: 0, content: 4000, view: 800), bottom = ScrollThumb.center(offset: 3200, content: 4000, view: 800)
+    check(abs(top - 80) < 0.01 && abs(bottom - 720) < 0.01, "ends: \(top) \(bottom)")
+    check(ScrollThumb.center(offset: 0, content: 400_000, view: 800) == 14, "minimum thumb length")
 }
 
 try? fm.removeItem(at: runRoot)
