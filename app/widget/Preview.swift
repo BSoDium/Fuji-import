@@ -23,32 +23,22 @@ private let states: [(String, ActivityLook)] = [
     ("old-build", ActivityLook(phase: "uploading", headline: "Don't format your 32 GB card yet", done: 121, total: 311)),
 ]
 
-/// The pill, laid out as macOS does it: 30 pt tall, 3.75 pt kept at each end and between the two parts, a place 27 pt
-/// wide for the leading one, all drawn at 80 %. Always dark, whatever the menu bar is.
+/// The pill, laid out as macOS does it: 30 pt tall, 3.75 pt kept at each end and between the two parts, all drawn at
+/// 80 %. Always dark, whatever the menu bar is.
 private struct Pill: View {
     let look: ActivityLook
-    var before = false          // as it was: a 3 pt margin asked for, and a ring as large as that left room for
     var body: some View {
-        HStack(spacing: 0) {
-            Group {
-                if before {
-                    StageRing(look: look.ring, fraction: look.fraction)
-                        .frame(width: 23.42, height: 23.42)
-                        .padding(.leading, 3.29)
-                } else {
-                    ActivityCompactLeading(look: look)
-                        .padding(.leading, PillGeometry.leading + 0.29)
-                }
-            }
-            .frame(width: 27, height: 30, alignment: .leading)
-            .padding(.trailing, 3.75)
+        HStack(spacing: 3.75) {
+            ActivityCompactLeading(look: look)
+                .fixedSize()
+                .padding(.leading, PillGeometry.leading + 0.29)
             ActivityCompactTrailing(look: look)
                 .fixedSize()
                 .padding(.trailing, 3.75)
         }
         .padding(.horizontal, 3.75)
         .frame(height: 30)
-        .background(Capsule().fill(Color(white: 0.135)))
+        .background(Capsule().fill(Color(white: 0.055)))
         .modifier(Drawn(scale: 0.8))
         .environment(\.colorScheme, .dark)
     }
@@ -119,10 +109,9 @@ private struct Sheet: View {
 /// The pill alone, enlarged, with the circle of its rounded end drawn over it: the ring must share its centre.
 private struct PillZoom: View {
     let look: ActivityLook
-    var before = false
     var guide = true
     var body: some View {
-        Pill(look: look, before: before)
+        Pill(look: look)
             .overlay(alignment: .leading) {
                 if guide {
                     ZStack {
@@ -161,9 +150,7 @@ struct Preview {
             save(Sheet(), "activity-\(a).png", dark: dark, scale: 2, in: out)
             for (name, look) in states where !dark && name != "old-build" {      // the pill looks the same in both
                 save(PillZoom(look: look), "activity-pill-zoom-\(name).png", dark: dark, scale: 8, in: out)
-                save(PillZoom(look: look, before: true), "activity-pill-zoom-\(name)-before.png", dark: dark, scale: 8, in: out)
                 save(PillZoom(look: look, guide: false), "activity-pill-\(name).png", dark: dark, scale: 8, in: out)
-                save(PillZoom(look: look, before: true, guide: false), "activity-pill-\(name)-before.png", dark: dark, scale: 8, in: out)
             }
             // Each state on its own, for comments on one picture.
             for (name, look) in states {

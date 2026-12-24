@@ -66,29 +66,35 @@ struct ActivityLook: Equatable {
     }
 }
 
-/// Where the ring goes in the menu bar pill, so that it shares its centre with the pill's rounded end.
+/// The ring and the word in the menu bar pill. The ring shares its centre with the pill's rounded end, whatever its size.
 ///
-/// Measured on a real menu bar (macOS 27.3, 24 pt pill, built-in and external display; Accessibility frames, the sizes
-/// SwiftUI gives these views, and pixels in a screenshot, which agree to 0.1 pt):
-///   - macOS lays the pill out 30 pt tall and draws it at 80 %. A number here is 0.8 of itself on screen.
+/// Measured on a real menu bar (macOS 27.3, built-in and external display, pixels in screenshots):
+///   - macOS lays the pill out 30 pt tall and draws it at 80 %. Every number here is 0.8 of itself on screen, the font's
+///     size included.
 ///   - It keeps 3 pt (on screen) at the pill's end for itself, before the leading view. Our margin is added to that; it
-///     does not replace it, and it cannot be negative.
-///   - The leading view's place is never narrower than the pill's straight part needs (21.6 pt on screen). A view
-///     smaller than that is centred in it unless it fills it, with 0.2 pt left over before it.
+///     does not replace it, and it cannot be negative. 0.2 pt more is left over before a view that fills its place.
+///   - It keeps 3 pt between the leading view and the word.
 /// So the ring's margin on screen is 3.2 + 0.8 x leading before it, and (24 - 0.8 x ring) / 2 above and below. macOS's
 /// own margins give 6 and 3: off centre.
 enum PillGeometry {
-    static let ring: CGFloat = 20           // 16 pt on screen, so 4 pt above and below
-    static let leading: CGFloat = 1         // 4 pt before it
-    static let vertical: CGFloat = 5
+    static let ring: CGFloat = 17.5         // 14 pt on screen, the size of a menu bar symbol: 5 pt above and below
+    static let line: CGFloat = 1.8          // as heavy as the word's strokes
+    static let word: CGFloat = 16           // 12.8 pt on screen: the clock's size, 13
+    /// With macOS's 3 pt, about the ring's margin again before the word. On the ring's side: any margin or padding on the
+    /// word's side, and macOS gives the word too little room and cuts it ("Check ca...").
+    static let gap: CGFloat = 1.5
+
+    static let leading = (12 - 0.4 * ring - 3.2) / 0.8      // the same 5 pt before it
+    static let vertical = (30 - ring) / 2
 }
 
 /// Leading part of the menu bar pill: the ring, at the start of the place macOS gives it (see PillGeometry).
 struct ActivityCompactLeading: View {
     let look: ActivityLook
     var body: some View {
-        StageRing(look: look.ring, fraction: look.fraction, line: 2)
+        StageRing(look: look.ring, fraction: look.fraction, line: PillGeometry.line)
             .frame(width: PillGeometry.ring, height: PillGeometry.ring)
+            .padding(.trailing, PillGeometry.gap)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
@@ -98,7 +104,7 @@ struct ActivityCompactTrailing: View {
     let look: ActivityLook
     var body: some View {
         word
-            .font(.system(size: 13, weight: .semibold))
+            .font(.system(size: PillGeometry.word, weight: .medium))
             .monospacedDigit()
             .foregroundColor(StageRing(look: look.ring, fraction: nil).tint)
             .lineLimit(1)
@@ -119,7 +125,7 @@ struct ActivityCompactTrailing: View {
 struct ActivityMinimal: View {
     let look: ActivityLook
     var body: some View {
-        StageRing(look: look.ring, fraction: look.fraction, line: 2)
+        StageRing(look: look.ring, fraction: look.fraction, line: PillGeometry.line)
             .frame(width: PillGeometry.ring, height: PillGeometry.ring)
     }
 }
