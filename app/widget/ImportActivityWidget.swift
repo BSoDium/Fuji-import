@@ -33,8 +33,9 @@ struct ImportLiveActivity: Widget {
             } minimal: {
                 ActivityMinimal(look: context.state.look)
             }
-            // The same margin above, below and before the ring, so it shares a centre with the pill's rounded end.
-            .contentMargins([.leading, .vertical], 3, for: .compactLeading)
+            // The ring shares its centre with the pill's rounded end (how these add up: PillGeometry).
+            .contentMargins(.leading, PillGeometry.leading, for: .compactLeading)
+            .contentMargins(.vertical, PillGeometry.vertical, for: .compactLeading)
         }
     }
 }

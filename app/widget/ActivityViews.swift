@@ -66,15 +66,29 @@ struct ActivityLook: Equatable {
     }
 }
 
-/// Leading part of the menu bar pill: the ring fills the height it is given, so equal margins all round (set in
-/// ImportActivityWidget) make it concentric with the pill's rounded end.
+/// Where the ring goes in the menu bar pill, so that it shares its centre with the pill's rounded end.
+///
+/// Measured on a real menu bar (macOS 27.3, 24 pt pill, built-in and external display; Accessibility frames, the sizes
+/// SwiftUI gives these views, and pixels in a screenshot, which agree to 0.1 pt):
+///   - macOS lays the pill out 30 pt tall and draws it at 80 %. A number here is 0.8 of itself on screen.
+///   - It keeps 3 pt (on screen) at the pill's end for itself, before the leading view. Our margin is added to that; it
+///     does not replace it, and it cannot be negative.
+///   - The leading view's place is never narrower than the pill's straight part needs (21.6 pt on screen). A view
+///     smaller than that is centred in it unless it fills it, with 0.2 pt left over before it.
+/// So the ring's margin on screen is 3.2 + 0.8 x leading before it, and (24 - 0.8 x ring) / 2 above and below. macOS's
+/// own margins give 6 and 3: off centre.
+enum PillGeometry {
+    static let ring: CGFloat = 20           // 16 pt on screen, so 4 pt above and below
+    static let leading: CGFloat = 1         // 4 pt before it
+    static let vertical: CGFloat = 5
+}
+
+/// Leading part of the menu bar pill: the ring, at the start of the place macOS gives it (see PillGeometry).
 struct ActivityCompactLeading: View {
     let look: ActivityLook
     var body: some View {
-        // The slot macOS gives it is at least as wide as the pill is tall, so a ring centred in it sits further from the
-        // pill's end than from its top and bottom (measured on a real menu bar: 6 pt before, 3 pt above and below).
-        // Leading-aligned, its margin is the same on all three sides.
-        StageRing(look: look.ring, fraction: look.fraction)
+        StageRing(look: look.ring, fraction: look.fraction, line: 2)
+            .frame(width: PillGeometry.ring, height: PillGeometry.ring)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
@@ -83,18 +97,31 @@ struct ActivityCompactLeading: View {
 struct ActivityCompactTrailing: View {
     let look: ActivityLook
     var body: some View {
-        Text(look.word)
+        word
             .font(.system(size: 13, weight: .semibold))
             .monospacedDigit()
             .foregroundColor(StageRing(look: look.ring, fraction: nil).tint)
             .lineLimit(1)
             .accessibilityHidden(true)      // the ring says it, percentage included
+            .animation(.spring(response: 0.45, dampingFraction: 1), value: look.word)
+    }
+
+    /// The digits roll as they count up.
+    @ViewBuilder private var word: some View {
+        #if compiler(>=5.9)     // the macOS 14 SDK
+        if #available(macOS 14, *) { Text(look.word).contentTransition(.numericText()) } else { Text(look.word) }
+        #else
+        Text(look.word)
+        #endif
     }
 }
 
 struct ActivityMinimal: View {
     let look: ActivityLook
-    var body: some View { StageRing(look: look.ring, fraction: look.fraction) }
+    var body: some View {
+        StageRing(look: look.ring, fraction: look.fraction, line: 2)
+            .frame(width: PillGeometry.ring, height: PillGeometry.ring)
+    }
 }
 
 /// The expanded view and the banner. Looked at for a second, from the menu bar: not the window's card again.

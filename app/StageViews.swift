@@ -207,24 +207,33 @@ struct StageRing: View {
             let w = line ?? max(1.5, side / 11)
             let terminal = look == .safe || look == .uploaded || look == .problem
             ZStack {
-                Circle().stroke(terminal ? tint : tint.opacity(0.22), lineWidth: w)
-                if !terminal, let f = fraction, f > 0 {
-                    Circle().trim(from: 0, to: CGFloat(f))
-                        .stroke(tint, style: StrokeStyle(lineWidth: w, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                }
-                // As big and heavy as the ring allows: in the menu bar the ring is only about 18 pt.
-                Image(systemName: symbol)
-                    .font(.system(size: side * 0.52, weight: .heavy))
-                    .foregroundColor(tint)
+                Circle().stroke(tint.opacity(0.28), lineWidth: w)
+                // One arc in every state, so a verdict closes the ring instead of putting another in its place.
+                Circle().trim(from: 0, to: terminal ? 1 : CGFloat(fraction ?? 0))
+                    .stroke(tint, style: StrokeStyle(lineWidth: w, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                glyph.foregroundColor(tint)
             }
             .padding(w / 2)
             .frame(width: side, height: side)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .font(.system(size: side * 0.5, weight: .bold))
+            .animation(.spring(response: 0.6, dampingFraction: 1), value: fraction)
+            .animation(.spring(response: 0.45, dampingFraction: 0.85), value: look)
         }
         .aspectRatio(1, contentMode: .fit)
         .accessibilityElement()
         .accessibilityLabel(spoken)
+    }
+
+    /// The symbol is replaced as macOS replaces one symbol by another, stroke by stroke where the two have some in common.
+    @ViewBuilder private var glyph: some View {
+        let image = Image(systemName: symbol)
+        #if compiler(>=5.9)     // the macOS 14 SDK
+        if #available(macOS 14, *) { image.contentTransition(.symbolEffect(.replace)) } else { image }
+        #else
+        image
+        #endif
     }
 }
 
