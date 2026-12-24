@@ -79,6 +79,7 @@ struct ActivityLook: Equatable {
 enum PillGeometry {
     static let ring: CGFloat = 17.5         // 14 pt on screen, the size of a menu bar symbol: 5 pt above and below
     static let line: CGFloat = 1.8          // as heavy as the word's strokes
+    static let symbol = Font.Weight.black   // at 7 pt on screen, its strokes are then as thick as the ring's line
     static let word: CGFloat = 16           // 12.8 pt on screen: the clock's size, 13
     /// With macOS's 3 pt, about the ring's margin again before the word. On the ring's side: any margin or padding on the
     /// word's side, and macOS gives the word too little room and cuts it ("Check ca...").
@@ -92,7 +93,7 @@ enum PillGeometry {
 struct ActivityCompactLeading: View {
     let look: ActivityLook
     var body: some View {
-        StageRing(look: look.ring, fraction: look.fraction, line: PillGeometry.line)
+        StageRing(look: look.ring, fraction: look.fraction, line: PillGeometry.line, weight: PillGeometry.symbol)
             .frame(width: PillGeometry.ring, height: PillGeometry.ring)
             .padding(.trailing, PillGeometry.gap)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -125,7 +126,7 @@ struct ActivityCompactTrailing: View {
 struct ActivityMinimal: View {
     let look: ActivityLook
     var body: some View {
-        StageRing(look: look.ring, fraction: look.fraction, line: PillGeometry.line)
+        StageRing(look: look.ring, fraction: look.fraction, line: PillGeometry.line, weight: PillGeometry.symbol)
             .frame(width: PillGeometry.ring, height: PillGeometry.ring)
     }
 }

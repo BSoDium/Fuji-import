@@ -85,6 +85,7 @@ struct StageRing: View {
     var look: Look
     var fraction: Double?
     var line: CGFloat? = nil
+    var weight: Font.Weight = .bold         // the symbol's
 
     var tint: Color {
         switch look {
@@ -129,7 +130,7 @@ struct StageRing: View {
             .padding(w / 2)
             .frame(width: side, height: side)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .font(.system(size: side * 0.5, weight: .bold))
+            .font(.system(size: side * 0.5, weight: weight))
             .animation(.spring(response: 0.6, dampingFraction: 1), value: fraction)
             .animation(.spring(response: 0.45, dampingFraction: 0.85), value: look)
         }
