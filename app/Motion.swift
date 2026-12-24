@@ -30,6 +30,7 @@ enum Motion {
     /// A running stage's ring. The numbers come once a second: a second-long spring turns them into one steady motion.
     static var progress: Animation? { spring(1.1) }
     static func words(after delay: Double) -> Animation? { spring(0.42, 0.92, after: delay) }
+    static func travels(after delay: Double) -> Animation? { spring(0.36, 0.95, after: delay) }
     static func leaves(after delay: Double) -> Animation? { spring(0.34, after: delay) }
     // A word that goes is out of sight halfway up, so it is never seen over the line above, nor cut off by an edge.
     static func fades(after delay: Double) -> Animation? { spring(0.16, after: delay) }
@@ -139,9 +140,9 @@ struct MorphText: View {
             .onChange(of: line) { new in        // the new text's own delay: the closure may still have the last one's
                 let fresh = carry(words, into: MorphText.split(new.text))
                 next += fresh.count
-                // Words that keep their place in a title wait for the ones in their way to be leaving. Sentences only grow or
-                // shrink with the card: at once, whatever their words wait for.
-                withAnimation(keeps == .start ? Motion.fold : Motion.words(after: new.delay + 0.07)) { words = fresh }
+                // Words that stay in a title set off as the ones in their way fade. Sentences only grow or shrink with the
+                // card: at once, whatever their words wait for.
+                withAnimation(keeps == .start ? Motion.fold : Motion.travels(after: new.delay + 0.04)) { words = fresh }
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(line.text)
@@ -157,8 +158,8 @@ struct MorphText: View {
                     changing(Text(word.text).font(Font(font as CTFont)))
                         .layoutValue(key: WordSet.self, value: WordSet.Value(width: width(word.text), joined: word.joined))
                         .transition(.asymmetric(
-                            insertion: .offset(y: roll).animation(Motion.words(after: turn + 0.09))
-                                .combined(with: .opacity.animation(Motion.appears(after: turn + 0.12))),
+                            insertion: .offset(y: roll).animation(Motion.words(after: turn + 0.11))
+                                .combined(with: .opacity.animation(Motion.appears(after: turn + 0.15))),
                             removal: .offset(y: -roll).animation(Motion.leaves(after: turn))
                                 .combined(with: .opacity.animation(Motion.fades(after: turn)))))
                 }
