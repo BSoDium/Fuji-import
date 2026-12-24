@@ -66,15 +66,36 @@ struct ActivityLook: Equatable {
     }
 }
 
-/// Leading part of the menu bar pill: the ring fills the height it is given, so equal margins all round (set in
-/// ImportActivityWidget) make it concentric with the pill's rounded end.
+/// The ring and the word in the menu bar pill. The ring shares its centre with the pill's rounded end, whatever its size.
+///
+/// Measured on a real menu bar (macOS 27.3, built-in and external display, pixels in screenshots):
+///   - macOS lays the pill out 30 pt tall and draws it at 80 %. Every number here is 0.8 of itself on screen, the font's
+///     size included.
+///   - It keeps 3 pt (on screen) at the pill's end for itself, before the leading view. Our margin is added to that; it
+///     does not replace it, and it cannot be negative. 0.2 pt more is left over before a view that fills its place.
+///   - It keeps 3 pt between the leading view and the word.
+/// So the ring's margin on screen is 3.2 + 0.8 x leading before it, and (24 - 0.8 x ring) / 2 above and below. macOS's
+/// own margins give 6 and 3: off centre.
+enum PillGeometry {
+    static let ring: CGFloat = 17.5         // 14 pt on screen, the size of a menu bar symbol: 5 pt above and below
+    static let line: CGFloat = 1.8          // as heavy as the word's strokes
+    static let symbol = Font.Weight.black   // at 7 pt on screen, its strokes are then as thick as the ring's line
+    static let word: CGFloat = 16           // 12.8 pt on screen: the clock's size, 13
+    /// With macOS's 3 pt, about the ring's margin again before the word. On the ring's side: any margin or padding on the
+    /// word's side, and macOS gives the word too little room and cuts it ("Check ca...").
+    static let gap: CGFloat = 1.5
+
+    static let leading = (12 - 0.4 * ring - 3.2) / 0.8      // the same 5 pt before it
+    static let vertical = (30 - ring) / 2
+}
+
+/// Leading part of the menu bar pill: the ring, at the start of the place macOS gives it (see PillGeometry).
 struct ActivityCompactLeading: View {
     let look: ActivityLook
     var body: some View {
-        // The slot macOS gives it is at least as wide as the pill is tall, so a ring centred in it sits further from the
-        // pill's end than from its top and bottom (measured on a real menu bar: 6 pt before, 3 pt above and below).
-        // Leading-aligned, its margin is the same on all three sides.
-        StageRing(look: look.ring, fraction: look.fraction)
+        StageRing(look: look.ring, fraction: look.fraction, line: PillGeometry.line, weight: PillGeometry.symbol)
+            .frame(width: PillGeometry.ring, height: PillGeometry.ring)
+            .padding(.trailing, PillGeometry.gap)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
@@ -83,18 +104,31 @@ struct ActivityCompactLeading: View {
 struct ActivityCompactTrailing: View {
     let look: ActivityLook
     var body: some View {
-        Text(look.word)
-            .font(.system(size: 13, weight: .semibold))
+        word
+            .font(.system(size: PillGeometry.word, weight: .medium))
             .monospacedDigit()
             .foregroundColor(StageRing(look: look.ring, fraction: nil).tint)
             .lineLimit(1)
             .accessibilityHidden(true)      // the ring says it, percentage included
+            .animation(.spring(response: 0.45, dampingFraction: 1), value: look.word)
+    }
+
+    /// The digits roll as they count up.
+    @ViewBuilder private var word: some View {
+        #if compiler(>=5.9)     // the macOS 14 SDK
+        if #available(macOS 14, *) { Text(look.word).contentTransition(.numericText()) } else { Text(look.word) }
+        #else
+        Text(look.word)
+        #endif
     }
 }
 
 struct ActivityMinimal: View {
     let look: ActivityLook
-    var body: some View { StageRing(look: look.ring, fraction: look.fraction) }
+    var body: some View {
+        StageRing(look: look.ring, fraction: look.fraction, line: PillGeometry.line, weight: PillGeometry.symbol)
+            .frame(width: PillGeometry.ring, height: PillGeometry.ring)
+    }
 }
 
 /// The expanded view and the banner. Looked at for a second, from the menu bar: not the window's card again.
