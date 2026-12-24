@@ -154,14 +154,16 @@ struct MorphText: View {
         if #available(macOS 13, *) {
             WordFlow(space: width(" "), gap: gap) {
                 ForEach(words) { word in
-                    let turn = line.delay + 0.01 * Double(min(word.order, 20)), roll = font.pointSize * 0.7
+                    let step = 0.01 * Double(min(word.order, 20)), roll = font.pointSize * 0.7
+                    let turn = line.delay + step
+                    let goes = keeps == .start ? step : turn        // a sentence that is over doesn't wait for the next
                     changing(Text(word.text).font(Font(font as CTFont)))
                         .layoutValue(key: WordSet.self, value: WordSet.Value(width: width(word.text), joined: word.joined))
                         .transition(.asymmetric(
                             insertion: .offset(y: roll).animation(Motion.words(after: turn + 0.11))
                                 .combined(with: .opacity.animation(Motion.appears(after: turn + 0.15))),
-                            removal: .offset(y: -roll).animation(Motion.leaves(after: turn))
-                                .combined(with: .opacity.animation(Motion.fades(after: turn)))))
+                            removal: .offset(y: -roll).animation(Motion.leaves(after: goes))
+                                .combined(with: .opacity.animation(Motion.fades(after: goes)))))
                 }
             }
         } else { plain }
