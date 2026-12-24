@@ -4,8 +4,8 @@
 //   a running stage's ring            closes, then fills from the rim inwards
 //   its arrow                         folds into the check mark
 //   the line under it                 runs down to the next stage and on round its ring, from the top both ways
-//   the stages                        fold up into the card's symbol once there is a verdict
-//   the card's outline                turns into the verdict's circle or triangle, its color coming in with the stages
+//   the stages                        fade once there is a verdict, before the card closes up over them
+//   the card's outline                turns into the verdict's circle or triangle, its color spreading from the middle
 //
 // The symbols are drawn here, after SF Symbols' own (arrow.down, arrow.up, checkmark, sdcard.fill, checkmark.circle.fill,
 // arrow.up.circle.fill, exclamationmark.triangle.fill), because a symbol can only be replaced by another, not become it.
@@ -83,7 +83,6 @@ struct RimFill: Shape {
 struct BadgeShape: Shape {
     var disc: CGFloat           // how much of it is the disc, and the triangle; the rest is the card
     var triangle: CGFloat
-    var contacts = true         // the card's contacts, cut out of it (fill even-odd)
     var animatableData: AnimatablePair<CGFloat, CGFloat> {
         get { AnimatablePair(disc, triangle) }
         set { (disc, triangle) = (newValue.first, newValue.second) }
@@ -154,7 +153,7 @@ struct BadgeShape: Shape {
         }
         p.closeSubpath()
         let open = min(1, max(0, rest * 1.6 - 0.6))         // gone before the outline is round
-        if contacts, open > 0.02 {
+        if open > 0.02 {           // the card's contacts, cut out of it (fill even-odd)
             for i in 0..<4 {
                 let slot = CGRect(x: c.x + (-2.95 + 3.02 * CGFloat(i)) * k, y: c.y - 10.4 * k, width: 1.9 * k, height: 6.4 * k * open)
                 p.addRoundedRect(in: slot, cornerSize: CGSize(width: min(slot.width, slot.height) / 2, height: min(slot.width, slot.height) / 2))
@@ -255,67 +254,52 @@ struct StageNode: View {
     }
 }
 
-/// How far the stages are folded up into the card's symbol, from 0 to 1, for the views in them.
-private struct FoldKey: EnvironmentKey { static let defaultValue: CGFloat = 0 }
-private extension EnvironmentValues {
-    var fold: CGFloat {
-        get { self[FoldKey.self] }
-        set { self[FoldKey.self] = newValue }
-    }
-}
-
-/// The stages come and go through this: folded, their nodes are behind the card's symbol and their words have gone up
-/// under the headline.
+/// The stages come and go through this, `fold` being how far the card has closed up over them. They are out of sight
+/// when it has gone a third of the way (about 0.1 s), before its bottom edge gets to them.
 private struct Folding: ViewModifier, Animatable {
     var fold: CGFloat
     var animatableData: CGFloat {
         get { fold }
         set { fold = newValue }
     }
-    func body(content: Content) -> some View { content.environment(\.fold, fold) }
+    func body(content: Content) -> some View {
+        content
+            .compositingGroup()     // fades as one picture: no line showing through a node
+            .opacity(Double(max(0, 1 - 3 * fold)))
+            .offset(y: -12 * fold)
+    }
 }
 
 /// One stage: its node in the leading column, joined to the next stage's by a line; its title and numbers beside it.
 /// Every row has the same height in every state, so nothing under it moves as a stage starts or ends.
 private struct StageRow: View {
     var stage: ImportStage
-    var row: Int
     var last: Bool                  // no line down to a next stage
     var keepsArrow: Bool
     var after: Double               // its turn, when the stage above it has just ended
-    @Environment(\.fold) private var fold
 
     static let node: CGFloat = 22
     static let gap: CGFloat = 20    // between this row's node and the next one's
-    static let step = node + gap
 
     var body: some View {
         let active = stage.progress == .active, done = stage.progress == .done
         HStack(alignment: .top, spacing: 10) {
-            GeometryReader { g in
-                // Straight up the column, to the middle of the card's symbol.
-                let way = (g.frame(in: .named(ImportCard.space)).minY + StageRow.node / 2 - ImportCard.symbolCentre) * fold
-                ZStack(alignment: .top) {
-                    if !last {
-                        // The line to the next stage; once this one is done, it runs down to the next in the ring's color.
-                        ZStack {
-                            Line().stroke(Color.primary.opacity(0.12), style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                            Line().trim(from: 0, to: done ? 1 : 0)
-                                .stroke(Color.accentColor.opacity(0.6), style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                                .animation(Motion.link, value: done)
-                        }
-                        .frame(width: 2, height: (StageRow.gap - 8) * (1 - fold))
-                        .offset(y: StageRow.node + 4)
-                        .opacity(Double(max(0, 1 - 1.5 * fold)))
+            ZStack(alignment: .top) {
+                if !last {
+                    // The line to the next stage; once this one is done, it runs down to the next in the ring's color.
+                    ZStack {
+                        Line().stroke(Color.primary.opacity(0.12), style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                        Line().trim(from: 0, to: done ? 1 : 0)
+                            .stroke(Color.accentColor.opacity(0.6), style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                            .animation(Motion.link, value: done)
                     }
-                    StageNode(kind: stage.kind, progress: stage.progress, fraction: stage.fraction, keepsArrow: keepsArrow,
-                              after: after, size: StageRow.node)
-                        .scaleEffect(1 - 0.35 * fold)
+                    .frame(width: 2, height: StageRow.gap - 8)
+                    .offset(y: StageRow.node + 4)
                 }
-                .frame(width: g.size.width)
-                .offset(y: -way)
+                StageNode(kind: stage.kind, progress: stage.progress, fraction: stage.fraction, keepsArrow: keepsArrow,
+                          after: after, size: StageRow.node)
             }
-            .frame(width: BadgeShape.size.width, height: StageRow.node)
+            .frame(width: BadgeShape.size.width, height: StageRow.node, alignment: .top)
             HStack(alignment: .firstTextBaseline) {
                 // The running stage stands out; one done or still to come steps back.
                 MorphText(stage.title, size: 13, delay: after)
@@ -328,17 +312,6 @@ private struct StageRow: View {
             }
             .frame(height: StageRow.node)
             .animation(Motion.words(after: after), value: stage.progress)
-            // Up with its node, but under the headline: seen only below the top of the first row.
-            .offset(y: -CGFloat(row + 1) * StageRow.step * fold)
-            .mask(alignment: .top) {
-                VStack(spacing: 0) {
-                    LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: 5)
-                    Color.black
-                }
-                .frame(height: CGFloat(row + 1) * StageRow.step)
-                .padding(.horizontal, -3)
-                .offset(y: -CGFloat(row) * StageRow.step - 4)
-            }
         }
         .frame(height: StageRow.node)
         .padding(.bottom, last ? 0 : StageRow.gap)
@@ -365,16 +338,12 @@ struct VerdictIcon: View {
         let safe = phase == "safe", uploaded = phase == "uploaded", problem = phase == "problem"
         let shape = BadgeShape(disc: safe || uploaded ? 1 : 0, triangle: problem ? 1 : 0)
         ZStack {
-            // The window's own color under it: the grey lets through what is behind it, and the stages fold up there.
-            BadgeShape(disc: shape.disc, triangle: shape.triangle, contacts: false).fill(Color(nsColor: .windowBackgroundColor))
             ZStack {
                 Color.secondary
                 if safe || uploaded || problem {
-                    // Spreads from the bottom, where the stages come in.
                     Circle().foregroundColor(problem ? .orange : .green)
                         .frame(width: 84, height: 84)
-                        .offset(y: 14)
-                        .transition(.scale(scale: 0.001, anchor: UnitPoint(x: 0.5, y: 0.5 + 14 / 84)).animation(Motion.spread))
+                        .transition(.scale(scale: 0.001).animation(Motion.spread))
                 }
             }
             .frame(width: 84, height: 110)
@@ -418,9 +387,7 @@ struct ImportCard: View {
     /// The first stage has just ended: what the next one does waits for the line between them to reach it.
     var handover = false
 
-    static let space = "card"
     static let padding: CGFloat = 14
-    static let symbolCentre: CGFloat = padding + 18
 
     /// A verdict's text carries what to check before formatting: full contrast. While importing, the note is a
     /// side remark and steps back.
@@ -442,11 +409,10 @@ struct ImportCard: View {
                 // moves nothing below.
                 .frame(minHeight: BadgeShape.size.height)
             }
-            .zIndex(1)
             if !stages.isEmpty {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(stages.enumerated()), id: \.offset) { i, stage in
-                        StageRow(stage: stage, row: i, last: i == stages.count - 1, keepsArrow: keepsArrow && stage.kind == .upload,
+                        StageRow(stage: stage, last: i == stages.count - 1, keepsArrow: keepsArrow && stage.kind == .upload,
                                  after: handover && i > 0 ? Motion.wakes : 0)
                     }
                 }
@@ -456,7 +422,6 @@ struct ImportCard: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(ImportCard.padding)                // its own rounded card, as System Settings groups a row
-        .coordinateSpace(name: ImportCard.space)
         .background(shape.fill(Color.primary.opacity(0.045)))
         .clipShape(shape)
         .overlay(shape.strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))

@@ -1,8 +1,9 @@
 // How things move in the progress window: the curves, in one place, and text that rearranges its words.
 //
-// Nothing here cross-fades one picture into another. What stays the same between two states is the same object and
-// travels (a word, a ring, the card's symbol); what is new rolls in from below as what is over rolls out at the top. Everything is a spring, so a state that arrives in the middle of a movement takes it over
-// at the speed it had. With Reduce Motion on, nothing moves: states change at once.
+// What stays the same between two states is the same object and travels (a word, a ring, the card's symbol). Words that
+// are over fade as they start to rise, and the new ones come up from just below as they fade in: nothing is ever cut off
+// by an edge. Everything is a spring, so a state that arrives in the middle of a movement takes it over at the speed it
+// had. With Reduce Motion on, nothing moves: states change at once.
 
 import AppKit
 import SwiftUI
@@ -31,9 +32,8 @@ enum Motion {
     static func words(after delay: Double) -> Animation? { spring(0.42, 0.92, after: delay) }
     static func leaves(after delay: Double) -> Animation? { spring(0.34, after: delay) }
 
-    // The verdict. Both stages stay ticked off for a moment (`hold`), then fold up into the card's symbol, which turns
-    // into the verdict as they reach it, its color spreading from where they come in. The window closes up along the
-    // same spring.
+    // The verdict. Both stages stay ticked off for a moment (`hold`), then fade where they are, gone before the closing
+    // window reaches them, and the card's symbol turns into the verdict.
     static let hold = 1.05
     static let foldResponse = 0.52
     static var fold: Animation? { spring(foldResponse) }
@@ -48,7 +48,7 @@ enum Motion {
 // MARK: Text
 
 /// Text whose words are objects. When it changes, the words it keeps travel to their new places and the others roll over,
-/// each within its own line, the way the digits of a counter do. "Importing from your 32 GB card" to "Don't format your
+/// fading, the way the digits of a counter do. "Importing from your 32 GB card" to "Don't format your
 /// 32 GB card yet" moves "your 32 GB card" over; "Uploading" to "Uploaded" only turns its ending.
 struct MorphText: View {
     enum Keeps {
@@ -183,8 +183,8 @@ struct MorphText: View {
     private func width(_ s: String) -> CGFloat { NSAttributedString(string: s, attributes: [.font: font]).size().width }
 }
 
-/// A word rolling over in its line: 1 is below it, 0 in place, -1 above. It is seen through its own line only, whose
-/// edges are soft.
+/// A word rolling over in its line: 1 is below it, 0 in place, -1 above. It is out of sight well before it has got there,
+/// so that it is never seen over the line above or below, and needs no edge to go behind.
 private struct Roll: ViewModifier, Animatable {
     var turned: CGFloat
     var height: CGFloat
@@ -194,16 +194,9 @@ private struct Roll: ViewModifier, Animatable {
     }
     func body(content: Content) -> some View {
         content
-            .offset(y: turned * height)
-            .mask {
-                VStack(spacing: 0) {
-                    LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: 3)
-                    Color.black
-                    LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 3)
-                }
-                .padding(.horizontal, -60)      // sideways it is free to move
-                .padding(.vertical, -2)
-            }
+            .blur(radius: min(1, abs(turned)) * 2)
+            .opacity(Double(max(0, 1 - abs(turned) / 0.7)))
+            .offset(y: turned * height * 0.6)
     }
 }
 
