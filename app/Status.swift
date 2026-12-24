@@ -6,7 +6,7 @@
 // shown only when the importer says safe, which it does only from the code that sends that notification.
 //
 // The window opens when a card starts copying, without taking the keyboard from what you are doing (it is ordered in
-// front, not activated). Close it or send it behind other windows: the import goes on, and so do the notifications.
+// front, not activated), and closes by itself a few seconds after everything is uploaded. Close it (⌘W, Esc) or send it behind other windows: the import goes on, and so do the notifications.
 // The live activity (LiveActivity.swift) follows the same file.
 
 import AppKit
@@ -79,7 +79,7 @@ extension CardStatus {
 private struct CardView: View {
     let card: CardStatus
     var body: some View {
-        ImportCard(phase: card.phase, title: card.title, text: card.shownText, stages: card.stages, boxed: true)
+        ImportCard(phase: card.phase, title: card.title, text: card.shownText, stages: card.stages)
     }
 }
 
@@ -131,6 +131,7 @@ final class StatusCenter: NSObject, NSWindowDelegate {
     private var last: [String: CardStatus] = [:]
     private var shownAt = Date.distantFuture
     private var shownIDs = Set<String>()            // the cards in the window, to redraw it when one ages out
+    private var closing: Timer?                     // counting down to close a window with nothing left to do
 
     /// enabled: the "Progress window" setting. Starts watching status.json.
     func start(enabled: Bool) {
@@ -164,7 +165,7 @@ final class StatusCenter: NSObject, NSWindowDelegate {
     /// poll that had not come round yet.
     func finalSync(done: @escaping () -> Void) {
         apply(readStatus(), mayOpen: false)       // no window for a card that began copying as the app leaves
-        LiveActivities.shared.drain(timeout: 5, done: done)
+        LiveActivities.shared.drain(timeout: 9, done: done)       // long enough for a verdict's hold in the menu bar
     }
 
     func apply(_ cards: [String: CardStatus], mayOpen: Bool = true) {
@@ -179,6 +180,23 @@ final class StatusCenter: NSObject, NSWindowDelegate {
         }
         if isShowing { fill(cards.values.filter { $0.shown(now: now, preview: false) }) }
         LiveActivities.shared.sync(cards, canRequest: canRequestActivity && mayOpen)
+        closeWhenUploaded()
+    }
+
+    /// Once every card in the window is uploaded there is nothing left to watch: it closes, after time to read the
+    /// verdict (the notification and the live activity keep it). A problem, or anything still running, keeps it open.
+    private func closeWhenUploaded() {
+        let finished = isShowing && !model.cards.isEmpty
+            && model.cards.allSatisfy { $0.phase == "safe" || $0.phase == "uploaded" }
+        guard finished else {
+            closing?.invalidate()
+            closing = nil
+            return
+        }
+        guard closing == nil else { return }
+        let t = Timer(timeInterval: 6, repeats: false) { [weak self] _ in self?.window?.close() }
+        RunLoop.main.add(t, forMode: .common)
+        closing = t
     }
 
     /// A live activity may be started while the app is in the foreground, which macOS takes the window being up for.
@@ -239,6 +257,8 @@ final class StatusCenter: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        closing?.invalidate()
+        closing = nil
         dismissed.formUnion(last.values.map { $0.session })
         if !(settingsWindow?.isVisible ?? false) { NSApp.setActivationPolicy(.accessory) }
         DispatchQueue.main.async { self.onClose?() }       // once the window is gone: isShowing is still true until then

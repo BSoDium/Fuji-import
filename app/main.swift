@@ -608,7 +608,24 @@ if args.count > 1 && args[1] == "activities" {      // development: what the liv
     print(LiveActivities.shared.describe())
     exit(0)
 }
+/// The menu bar while a window is up and the app is active: without it, ⌘W, ⌘M and ⌘Q do nothing.
+func mainMenu() -> NSMenu {
+    let main = NSMenu()
+    func add(_ title: String, _ items: [(String, Selector, String)]) {
+        let menu = NSMenu(title: title)
+        for (name, action, key) in items { menu.addItem(withTitle: name, action: action, keyEquivalent: key) }
+        let item = NSMenuItem()
+        item.submenu = menu
+        main.addItem(item)
+    }
+    add("Fuji Import", [("Quit Fuji Import", #selector(NSApplication.terminate(_:)), "q")])
+    add("File", [("Close Window", #selector(NSWindow.performClose(_:)), "w")])
+    add("Window", [("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m")])
+    return main
+}
+
 let launch = Launch()
 NSApplication.shared.setActivationPolicy(.accessory)
+NSApplication.shared.mainMenu = mainMenu()
 NSApplication.shared.delegate = launch
 NSApplication.shared.run()

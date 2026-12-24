@@ -10,7 +10,7 @@ import ActivityKit
 private extension ImportActivityAttributes.ContentState {
     var look: ActivityLook {
         ActivityLook(phase: phase.rawValue, headline: headline, done: done, total: total, copied: copied,
-                     copyTotal: copyTotal, uploaded: uploaded, uploadTotal: uploadTotal, drive: drive)
+                     copyTotal: copyTotal, uploaded: uploaded, uploadTotal: uploadTotal, drive: drive, note: note)
     }
 }
 
@@ -33,6 +33,8 @@ struct ImportLiveActivity: Widget {
             } minimal: {
                 ActivityMinimal(look: context.state.look)
             }
+            // The same margin above, below and before the ring, so it shares a centre with the pill's rounded end.
+            .contentMargins([.leading, .vertical], 3, for: .compactLeading)
         }
     }
 }
