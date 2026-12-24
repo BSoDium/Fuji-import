@@ -5,6 +5,7 @@ import CoreImage
 import ImageIO
 import QuartzCore
 import SwiftUI
+import Vision
 
 // MARK: - Previews (the JPEG, or a RAW's embedded preview when the RAW is on this Mac)
 
@@ -453,6 +454,19 @@ final class CullModel: ObservableObject {
             keepSelectionVisible()
         }
     }
+    /// What K keeps of a RAW+JPEG pair (Settings). A photo with one file is just kept.
+    @Published var keepKind: KeepKind = KeepKind(rawValue: UserDefaults.standard.string(forKey: KeepKind.key) ?? "") ?? .both {
+        didSet { UserDefaults.standard.set(keepKind.rawValue, forKey: KeepKind.key) }
+    }
+    /// K: keeps the selected photo as `keepKind` says. For a selection, each photo that has both files gets it;
+    /// a lone file is kept as it is.
+    func keep() {
+        guard !trashBusy else { return }
+        if bulk { mark(keepKind.mark); return }
+        guard let p = selected else { mark(.pick); return }
+        mark(keepKind.mark(for: p))
+    }
+
     /// The longest pause between two frames of one burst, in seconds.
     @Published var burstGap: Double = {
         let v = UserDefaults.standard.double(forKey: Stacks.gapKey)
@@ -1282,7 +1296,7 @@ final class CullModel: ObservableObject {
             guard let url = photo(id)?.jpeg else { continue }
             measuring.insert(id)
             measureQueue.addOperation { [weak self] in
-                let v = FullImages.sharpness(url)
+                let v = FullImages.sharpness(url, raw: self?.photo(id)?.raw)
                 DispatchQueue.main.async {
                     guard let self else { return }
                     self.measuring.remove(id)
@@ -1383,7 +1397,7 @@ final class CullModel: ObservableObject {
     /// takes it all back). Only marks change: nothing is moved to the Trash until ⌘⌫ lists it. A frame that was picked
     /// stays picked, and the status line says so. In the grid the selected closed stack stands for its cover.
     /// ⇧J and ⇧R do the same but keep only that frame's JPEG or only its RAW (`as`), for a burst shot to edit one file.
-    func keepOnlyThisFrame(as keepMark: Mark = .pick) {
+    func keepOnlyThisFrame(as keepMark: Mark? = nil) {
         guard !trashBusy, let s = session else { return }
         if bulk {
             status = "Select one photo of the burst to keep. Several are selected."
@@ -1402,6 +1416,7 @@ final class CullModel: ObservableObject {
             NSSound.beep()
             return
         }
+        let keepMark = keepMark ?? keepKind.mark(for: p)
         guard Session.valid(keepMark, for: p) else {
             status = "\(p.stem) has only one file, so \(keepMark.label) doesn't apply to it."
             NSSound.beep()
@@ -3471,9 +3486,31 @@ final class FullImages: @unchecked Sendable {
     }
 
     /// The sharpness score of a JPEG, measured on a 1600-pixel version (fine enough to tell a missed focus).
-    static func sharpness(_ url: URL) -> Double? {
+    /// Where the subject is decides what is measured: the face nearest the camera's focus area, else a window
+    /// around that area, else the whole frame (see Sharpness.region).
+    static func sharpness(_ url: URL, raw: URL? = nil) -> Double? {
         guard let g = gray1600(url) else { return nil }
+        let focus = focusArea(jpeg: url, raw: raw)
+        let faces = faceRects(gray: g.0, width: g.1, height: g.2)
+        if let region = Sharpness.region(faces: faces, focus: focus) {
+            return Sharpness.score(gray: g.0, width: g.1, height: g.2, region: region)
+        }
         return Sharpness.score(gray: g.0, width: g.1, height: g.2, tile: 48)
+    }
+
+    /// Faces Vision finds in the 8-bit luminance picture, normalised with a top-left origin.
+    static func faceRects(gray: [UInt8], width w: Int, height h: Int) -> [CGRect] {
+        guard let provider = CGDataProvider(data: Data(gray) as CFData),
+              let img = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: w,
+                                space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGBitmapInfo(rawValue: 0),
+                                provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+        else { return [] }
+        let request = VNDetectFaceRectanglesRequest()
+        guard (try? VNImageRequestHandler(cgImage: img, options: [:]).perform([request])) != nil else { return [] }
+        return (request.results ?? []).map { f in
+            let b = f.boundingBox          // Vision's origin is bottom-left
+            return CGRect(x: b.minX, y: 1 - b.maxY, width: b.width, height: b.height)
+        }
     }
 
     /// The JPEG, upright, at most 1600 pixels, as 8-bit luminance.
@@ -4135,7 +4172,7 @@ struct ActionRow: View {
                     }
                 }
                 Spacer(minLength: 8)
-                KeyCap(key: key, title: nil, onAccent: checked)
+                if !key.isEmpty { KeyCap(key: key, title: nil, onAccent: checked) }
             }
             .font(.subheadline)
             .foregroundStyle(checked ? Color.white : Color.primary)
@@ -4218,7 +4255,7 @@ struct InfoPanel: View {
             ForEach(Mark.allCases, id: \.self) { m in
                 let st = Self.style(m)
                 ActionRow(icon: .symbol(st.symbol), title: m.label(for: p).replacingOccurrences(of: "Delete both", with: "Delete JPEG and RAW"),
-                          key: m == .pick ? "K" : m == .reject ? "X" : m == .jpegOnly ? "J" : "R",
+                          key: m == .reject ? "X" : m == model.keepKind.mark(for: p) ? "K" : m == .pick ? "" : m == .jpegOnly ? "J" : "R",
                           checked: !model.bulk && model.marks[p.id] == m, destructive: m == .reject, tip: st.tip) { model.mark(m) }
                     .disabled(model.bulk || !Session.valid(m, for: p))
             }
@@ -5637,7 +5674,7 @@ struct ContentView: View {
             case "k", "p", ".":      // P, the key's old name (Pick), still works; "." is Photos' Favorite
                 switch KeepKey.action(characters: press.characters, shift: press.modifiers.contains(.shift)) {
                 case .keepOnlyThisFrame?: model.keepOnlyThisFrame()
-                default: model.mark(.pick)
+                default: model.keep()
                 }
             case "j" where press.modifiers.contains(.shift): model.keepOnlyThisFrame(as: .jpegOnly)
             case "r" where press.modifiers.contains(.shift): model.keepOnlyThisFrame(as: .rawOnly)
@@ -5815,6 +5852,19 @@ struct SettingsView: View {
                 }
                 Toggle("Show photos sorted earlier", isOn: $model.showSorted)
                     .disabled(model.newStyle != .sections)
+            }
+            Section {
+                Picker("K keeps", selection: $model.keepKind) {
+                    ForEach(KeepKind.allCases) { k in Text(k.title).tag(k) }
+                }
+            } header: {
+                Text("Keeping")
+            } footer: {
+                Text("What K and ⇧K keep of a photo with both a JPEG and a RAW. The other file is marked for the Trash, "
+                     + "and nothing moves until you confirm with ⌘⌫. J and R always keep only the JPEG or only the RAW, "
+                     + "and the Photo menu's Keep Both keeps both. A photo with one file is simply kept.")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Section {
                 Toggle("Stack bursts", isOn: $model.stackBursts)

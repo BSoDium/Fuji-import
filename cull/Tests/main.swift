@@ -581,6 +581,27 @@ test("sharpness: detail scores higher than its blurred copy, flat scores zero") 
     check(Sharpness.score(gray: [], width: 0, height: 0) == 0, "empty")
 }
 
+test("sharpness: judged where the subject is") {
+    // A sharp left half and a soft right half: the region decides which one the score sees.
+    let w = 160, h = 96
+    let sharp = pattern(w, h, blur: 0), soft = pattern(w, h, blur: 3)
+    var g = sharp
+    for y in 0..<h { for x in 80..<w { g[y * w + x] = soft[y * w + x] } }
+    let onSharp = Sharpness.score(gray: g, width: w, height: h, region: CGRect(x: 0.05, y: 0.1, width: 0.4, height: 0.8))
+    let onSoft = Sharpness.score(gray: g, width: w, height: h, region: CGRect(x: 0.55, y: 0.1, width: 0.4, height: 0.8))
+    check(onSharp > onSoft * 2, "the soft half scores low even though the other half is sharp: \(onSharp) \(onSoft)")
+    check(Sharpness.score(gray: g, width: w, height: h, region: CGRect(x: 0, y: 0, width: 0.02, height: 0.02)) == Sharpness.score(gray: g, width: w, height: h), "a region too small for a tile falls back to the whole frame")
+    let a = FocusArea(center: CGPoint(x: 0.7, y: 0.5), size: CGSize(width: 0.05, height: 0.05))
+    let faces = [CGRect(x: 0.1, y: 0.2, width: 0.25, height: 0.35), CGRect(x: 0.6, y: 0.3, width: 0.2, height: 0.3)]
+    let r = Sharpness.region(faces: faces, focus: a)!
+    check(r.midX > 0.6 && r.midX < 0.8, "the face nearest the focus area")
+    check(Sharpness.region(faces: faces, focus: nil)!.minX < 0.2, "no focus area: the largest face")
+    let win = Sharpness.region(faces: [], focus: a)!
+    check(abs(win.midX - 0.7) < 0.001 && win.width >= 0.12, "no face: a window around the focus area")
+    check(Sharpness.region(faces: [], focus: nil) == nil, "nothing recorded: whole frame")
+    check(Sharpness.region(faces: [], focus: FocusArea(center: CGPoint(x: 0.99, y: 0.5), size: nil))!.maxX <= 1, "the window stays inside the frame")
+}
+
 test("sharpness: a small sharp subject on a soft background still scores high") {
     var g = pattern(128, 128, blur: 3)
     let detail = pattern(128, 128, blur: 0)
@@ -1001,6 +1022,10 @@ test("keep keys: a full stop keeps whatever Shift says (AZERTY), only Shift-K an
     check(KeepKey.action(characters: ".", shift: false) == .keep && KeepKey.action(characters: ".", shift: true) == .keep, "a full stop is always a plain keep")
     check(KeepKey.action(characters: "J", shift: true) == .keepOnlyJPEG && KeepKey.action(characters: "R", shift: true) == .keepOnlyRAW, "⇧J, ⇧R")
     check(KeepKey.action(characters: "j", shift: false) == nil && KeepKey.action(characters: "r", shift: false) == nil, "J, R alone are marks, not this group's")
+    let pair = Photo(id: "p", stem: "p", jpeg: URL(fileURLWithPath: "/x/p.JPG"), raw: URL(fileURLWithPath: "/x/p.RAF"), date: Date())
+    let lone = Photo(id: "l", stem: "l", jpeg: URL(fileURLWithPath: "/x/l.JPG"), raw: nil, date: Date())
+    check(KeepKind.both.mark(for: pair) == .pick && KeepKind.jpeg.mark(for: pair) == .jpegOnly && KeepKind.raw.mark(for: pair) == .rawOnly, "K keeps what the setting says for a pair")
+    check(KeepKind.jpeg.mark(for: lone) == .pick && KeepKind.raw.mark(for: lone) == .pick, "a lone file is simply kept")
     check(KeepKey.action(characters: "x", shift: false) == nil, "other keys are not this group's")
 }
 

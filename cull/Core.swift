@@ -549,6 +549,30 @@ enum EditFollow {
 /// A selection of several grid entries, and what a mark or E does to all of it. Pure: the app's model applies it.
 /// What a key of the mark group means, apart from its modifiers: "." (Photos' Favorite) is Keep whatever Shift says,
 /// since on some layouts (AZERTY) a full stop needs Shift; only K and P (its old name) with Shift keep one frame of a burst.
+/// What K (and ⇧K) keep of a RAW+JPEG pair: both files, or only one of them. A photo with a single file is
+/// always just kept, whatever this says.
+enum KeepKind: String, CaseIterable, Identifiable {
+    case both, jpeg, raw
+    static let key = "keepKind"
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .both: return "JPEG and RAW (default)"
+        case .jpeg: return "JPEG only"
+        case .raw: return "RAW only"
+        }
+    }
+    var mark: Mark {
+        switch self {
+        case .both: return .pick
+        case .jpeg: return .jpegOnly
+        case .raw: return .rawOnly
+        }
+    }
+    /// The mark K gives `p`: the chosen one where the photo has both files, else a plain keep.
+    func mark(for p: Photo) -> Mark { p.hasPair ? mark : .pick }
+}
+
 enum KeepKey {
     enum Action: Equatable { case keep, keepOnlyThisFrame, keepOnlyJPEG, keepOnlyRAW }
     static func action(characters: String, shift: Bool) -> Action? {
@@ -891,6 +915,40 @@ enum Sharpness {
         guard !tiles.isEmpty else { return 0 }
         tiles.sort()
         return tiles[min(tiles.count - 1, Int(Double(tiles.count - 1) * percentile))]
+    }
+
+    /// The sharpness of one part of the picture: `region` is normalised 0...1 (top-left origin), the face or the
+    /// camera's focus area. Frames of a burst are compared where the subject is, so a sharp background can't make a
+    /// frame whose subject is soft look sharp. Tiles are smaller (a face is a small part of the frame) and the whole
+    /// region counts, with a lower percentile than the whole-frame score. Falls back to the whole frame when the
+    /// region is too small to hold a tile.
+    static func score(gray: [UInt8], width w: Int, height h: Int, region: CGRect) -> Double {
+        let x0 = max(0, Int((region.minX * Double(w)).rounded(.down))), y0 = max(0, Int((region.minY * Double(h)).rounded(.down)))
+        let x1 = min(w, Int((region.maxX * Double(w)).rounded(.up))), y1 = min(h, Int((region.maxY * Double(h)).rounded(.up)))
+        let rw = x1 - x0, rh = y1 - y0
+        guard rw >= 24, rh >= 24, gray.count >= w * h else { return score(gray: gray, width: w, height: h) }
+        var crop = [UInt8](repeating: 0, count: rw * rh)
+        for y in 0..<rh { for x in 0..<rw { crop[y * rw + x] = gray[(y0 + y) * w + x0 + x] } }
+        return score(gray: crop, width: rw, height: rh, tile: 16, percentile: 0.75)
+    }
+
+    /// The part of the picture to judge: the face nearest the camera's focus area (the largest face when the camera
+    /// recorded none), else the focus area itself grown to a window the size of a head, else nil (whole frame).
+    /// Rectangles are normalised, top-left origin.
+    static func region(faces: [CGRect], focus: FocusArea?) -> CGRect? {
+        func clamp(_ r: CGRect) -> CGRect { r.intersection(CGRect(x: 0, y: 0, width: 1, height: 1)) }
+        if !faces.isEmpty {
+            let face: CGRect
+            if let f = focus {
+                face = faces.min { hypot($0.midX - f.center.x, $0.midY - f.center.y) < hypot($1.midX - f.center.x, $1.midY - f.center.y) }!
+            } else {
+                face = faces.max { $0.width * $0.height < $1.width * $1.height }!
+            }
+            return clamp(face.insetBy(dx: -face.width * 0.1, dy: -face.height * 0.1))
+        }
+        guard let f = focus else { return nil }
+        let side = max(0.12, (f.size.map { max($0.width, $0.height) } ?? 0) * 2.5)
+        return clamp(CGRect(x: f.center.x - side / 2, y: f.center.y - side / 2, width: side, height: side))
     }
 
     /// Where the picture holds the most fine detail: the centre of the best tile, normalised to 0...1 (top-left
