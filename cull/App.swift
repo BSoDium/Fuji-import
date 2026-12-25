@@ -6178,6 +6178,11 @@ enum SelfSnapshot {
             f.origin.y += f.size.height - h; f.size.height = h
             window.setFrame(f, display: true)
             if env["FUJI_CULL_SNAPSHOT_INFO"] == "1" { NotificationCenter.default.post(name: details, object: nil) }
+            // FUJI_CULL_SNAPSHOT_ADJUST=1: the selected photo turned right and given a camera name.
+            if env["FUJI_CULL_SNAPSHOT_ADJUST"] == "1" {
+                CullModel.current?.rotate(clockwise: 1)
+                CullModel.current?.assignCamera("Kodak Charmera")
+            }
             if let st = env["FUJI_CULL_SNAPSHOT_STACK"] { NotificationCenter.default.post(name: stacks, object: st) }
             // FUJI_CULL_SNAPSHOT_NEW=sections|divider (demo only): that style, a third of the new photos looked at.
             // FUJI_CULL_SNAPSHOT_LOUPE=burst (demo only): the loupe on a frame of a burst, with its strip.
