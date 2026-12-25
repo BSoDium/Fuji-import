@@ -1,45 +1,13 @@
-<h1 align="center">Fuji Import</h1>
+# Fuji Import
 
-<p align="center"><b>Put the card in. The photos copy themselves to your cloud folder.<br>Your Mac tells you when it's safe to format the card.</b></p>
-
-<table>
-<tr>
-<td width="33%" align="center">
+Copies the photos from a camera's SD card to a folder in your cloud drive when you put the card in, and tells you when the card can be formatted.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/import-copying-dark.png">
-  <img src="docs/images/import-copying-light.png" alt="The progress window while photos are copied: importing from a 64 GB card, step one of two running">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/import-dark.webp">
+  <img src="docs/images/import-light.webp" alt="The progress window during an import: the card is copied to the Mac, the card is ejected, the files upload to Nextcloud, and the window ends on 'Your 32 GB card is safe to format'" width="400">
 </picture>
 
-**Copying.** Every file is read, written and read back.
-
-</td>
-<td width="33%" align="center">
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/import-uploading-dark.png">
-  <img src="docs/images/import-uploading-light.png" alt="The progress window while photos upload: don't format your 32 GB card yet, copied to this Mac, 121 of 311 uploading to Nextcloud">
-</picture>
-
-**Uploading.** The card can already be out. Not formatted.
-
-</td>
-<td width="33%" align="center">
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/import-safe-dark.png">
-  <img src="docs/images/import-safe-light.png" alt="The progress window once everything is on the cloud drive: your 32 GB card is safe to format">
-</picture>
-
-**Safe to format.** Only when every file is on the server.
-
-</td>
-</tr>
-</table>
-
-<p align="center">
-<a href="https://github.com/BSoDium/Fuji-import/releases/latest"><b>⬇&nbsp;Download for Mac</b></a>&nbsp;&nbsp;·&nbsp;&nbsp;free&nbsp;&nbsp;·&nbsp;&nbsp;MIT&nbsp;&nbsp;·&nbsp;&nbsp;<a href="#install">How to install</a>
-</p>
+[Download for Mac](https://github.com/BSoDium/Fuji-import/releases/latest) · free · MIT · [How to install](#install)
 
 > [!NOTE]
 > **The first time, macOS will refuse to open the download.** These free apps aren't signed by Apple. It takes one click in System Settings or one line in Terminal: see [Opening a downloaded app or installer](#opening-a-downloaded-app-or-installer).

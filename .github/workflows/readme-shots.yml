@@ -98,11 +98,8 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/out"
           export DEMO_FILES=30 DEMO_DELAY=0.22 DEMO_PAUSE=1.2
-          defaults delete -g AppleInterfaceStyle 2>/dev/null || true; sleep 2
-          tests/status-film.sh "$RUNNER_TEMP/Fuji Import.app" "$RUNNER_TEMP/out/import-light.mov" 24
-          defaults write -g AppleInterfaceStyle Dark; sleep 3
-          tests/status-film.sh "$RUNNER_TEMP/Fuji Import.app" "$RUNNER_TEMP/out/import-dark.mov" 24
-          defaults delete -g AppleInterfaceStyle || true
+          FUJI_IMPORT_APPEARANCE=light tests/status-film.sh "$RUNNER_TEMP/Fuji Import.app" "$RUNNER_TEMP/out/import-light.mov" 24
+          FUJI_IMPORT_APPEARANCE=dark tests/status-film.sh "$RUNNER_TEMP/Fuji Import.app" "$RUNNER_TEMP/out/import-dark.mov" 24
       - name: Films in the log (base64 in chunks)
         if: always()
         run: |

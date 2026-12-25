@@ -117,6 +117,10 @@ func presentInFront() {
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
     // A snapshot is drawn in the appearance asked for (FUJI_IMPORT_SNAPSHOT_APPEARANCE=dark), light by default.
+    // Development: FUJI_IMPORT_APPEARANCE=dark|light, for filming the windows in each look whatever the system's.
+    if let look = ProcessInfo.processInfo.environment["FUJI_IMPORT_APPEARANCE"] {
+        app.appearance = NSAppearance(named: look == "dark" ? .darkAqua : .aqua)
+    }
     if ProcessInfo.processInfo.environment["FUJI_IMPORT_SNAPSHOT"] != nil {
         let dark = ProcessInfo.processInfo.environment["FUJI_IMPORT_SNAPSHOT_APPEARANCE"] == "dark"
         app.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)

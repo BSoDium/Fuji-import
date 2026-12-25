@@ -114,3 +114,53 @@ for look in ("light", "dark"):
         im = clip(lights(find(folder, f"{src}-{look}")), 52 if folder == "keep-2x" else 26)
         save_webp(lift(im, blur=30, dy=16, opacity=80), f"keep-{name}-{look}.webp")
     save_webp(lift(lights(find("keep", f"trash-{look}", "trash-dialog")), blur=30, dy=16, opacity=80), f"keep-trash-{look}.webp")
+
+
+# The progress window, filmed on the build machine (import-light.mov, import-dark.mov in RAW/film): cut to the window,
+# clear round corners where the desktop was, a shadow, and looped as an animated WebP, which GitHub plays inline.
+def film(look, fps=20, hold_end=2.5):
+    import numpy as np, subprocess, tempfile
+    src = sorted(glob.glob(os.path.join(RAW, "film", f"*import-{look}.mov")))
+    if not src:
+        return
+    tmp = tempfile.mkdtemp()
+    # the window sits in this part of the 1600x1200 screen (the menu bar and Dock are outside it)
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", src[0], "-vf", f"fps={fps},crop=1000:650:300:150",
+                    os.path.join(tmp, "f%04d.png")], check=True)
+    names = sorted(glob.glob(os.path.join(tmp, "f*.png")))
+    frames, present = [], []
+    for n in names:
+        im = Image.open(n).convert("RGB")
+        a = np.array(im).max(axis=2) > 6
+        frames.append(im)
+        present.append(int(a.sum()))
+    on = [i for i, p in enumerate(present) if p > 60000]
+    first, last = on[0], on[-1]
+    stop = last - int(1.2 * fps)             # the window closes by itself a few seconds after the end: stop before that
+    sel = frames[max(0, first - 3): stop]
+    masks = [np.array(f).max(axis=2) > 6 for f in sel]
+    boxes = []
+    for m in masks:
+        ys, xs = np.where(m)
+        boxes.append((xs.min(), ys.min(), xs.max() + 1, ys.max() + 1) if len(xs) > 5000 else None)
+    real = [b for b in boxes if b]
+    ox, oy = min(b[0] for b in real), min(b[1] for b in real)
+    cw, ch = max(b[2] for b in real) - ox, max(b[3] for b in real) - oy
+    pad = 64
+    out = []
+    for f, b in zip(sel, boxes):
+        canvas = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+        if b:                                 # the window as it is now: it changes height with what it says
+            w = f.crop(b).convert("RGBA")
+            full = Image.new("L", w.size, 0)
+            ImageDraw.Draw(full).rounded_rectangle((0, 0, w.width - 1, w.height - 1), 36, fill=255)
+            w.putalpha(full.filter(ImageFilter.GaussianBlur(0.5)))
+            canvas.alpha_composite(w, (b[0] - ox, b[1] - oy))
+        out.append(lift(canvas))
+    name = os.path.join(OUT, f"import-{look}.webp")
+    out[0].save(name, save_all=True, append_images=out[1:], duration=int(1000 / fps), loop=0, quality=80, method=4, lossless=False)
+    print(f"import-{look}.webp", out[0].size, len(out), "frames", os.path.getsize(name) // 1024, "KB")
+
+
+for look in ("light", "dark"):
+    film(look)
