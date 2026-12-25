@@ -632,6 +632,9 @@ func mainMenu() -> NSMenu {
 
 let launch = Launch()
 NSApplication.shared.setActivationPolicy(.accessory)
+if let look = ProcessInfo.processInfo.environment["FUJI_IMPORT_APPEARANCE"] {      // development, for filming each look
+    NSApplication.shared.appearance = NSAppearance(named: look == "dark" ? .darkAqua : .aqua)
+}
 NSApplication.shared.mainMenu = mainMenu()
 NSApplication.shared.delegate = launch
 NSApplication.shared.run()
