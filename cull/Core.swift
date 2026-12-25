@@ -1327,15 +1327,125 @@ enum ScrollThumb {
 struct FocusArea: Equatable {
     var center: CGPoint
     var size: CGSize?
+    /// How far the frame can be trusted, from the camera's own focus settings (unknown when they weren't readable).
+    var context: FocusContext?
+    var trust: FocusTrust { context?.trust ?? .unknown }
+}
+
+/// What the recorded AF frame really tells you. The camera saves where its AF frame was when it locked, not where the
+/// subject is: with the camera moved afterwards (focus and recompose), a subject that moved (AF-C), or the camera
+/// choosing the spot itself (zone, wide/tracking, face detection), the frame can sit nowhere near what looks sharp.
+enum FocusTrust: Equatable {
+    case exact          // single-point AF-S: the frame is where the camera focused
+    case approximate    // the camera picked the spot, or it was tracking: the frame is only a region
+    case manual         // focused by hand: the frame is a leftover, not a focus point
+    case unknown        // focus settings not readable (other cameras, edited files)
+}
+
+struct FocusContext: Equatable {
+    var manual = false
+    var continuous = false
+    /// 0 single point, 1 zone, 2 wide/tracking (Fujifilm's FocusSettings).
+    var areaMode: Int?
+    var faces = 0
+    var known = true
+
+    var trust: FocusTrust {
+        if manual { return .manual }
+        if !known { return .unknown }
+        if continuous || faces > 0 || (areaMode ?? 0) > 0 { return .approximate }
+        return .exact
+    }
+
+    /// "AF-S, single point", for the details panel.
+    var summary: String {
+        if manual { return "Manual focus" }
+        var parts = [continuous ? "AF-C" : "AF-S"]
+        switch areaMode { case 1?: parts.append("zone"); case 2?: parts.append("wide/tracking"); default: parts.append("single point") }
+        if faces > 0 { parts.append(faces == 1 ? "1 face detected" : "\(faces) faces detected") }
+        return parts.joined(separator: ", ")
+    }
+
+    /// Why the frame may not sit on the subject; nil when it can be taken at its word.
+    var caveat: String? {
+        switch trust {
+        case .exact: return nil
+        case .approximate:
+            if faces > 0 { return "Face detection chose the spot, so the frame is only the area it worked in." }
+            if (areaMode ?? 0) > 0 { return "The camera chose the spot inside a zone, so the frame is only the area it worked in." }
+            return "AF-C follows a moving subject, so the frame is where focus last was, not necessarily the subject."
+        case .manual: return "Focused by hand: the camera has no focus point for this photo."
+        case .unknown: return "This camera's focus settings can't be read, so the frame may not match the subject."
+        }
+    }
+}
+
+/// Reads Fujifilm's focus settings straight from the start of a JPEG (its Exif block, then the maker note), because
+/// ImageIO doesn't expose them all. Tags (ExifTool's FujiFilm table): 0x1021 FocusMode (1 = manual), 0x102d
+/// FocusSettings (bits 0-3: 0 AF-M, 1 AF-S, 2 AF-C; bits 8-11: area, 0 single, 1 zone, 2 wide/tracking),
+/// 0x4100 FacesDetected. Reads bytes only; returns nil if the file holds no Fujifilm maker note.
+enum FujiMakerNote {
+    static func context(from data: Data) -> FocusContext? {
+        let b = [UInt8](data)
+        func u16(_ o: Int, _ le: Bool) -> Int? {
+            guard o >= 0, o + 2 <= b.count else { return nil }
+            return le ? Int(b[o]) | Int(b[o + 1]) << 8 : Int(b[o]) << 8 | Int(b[o + 1])
+        }
+        func u32(_ o: Int, _ le: Bool) -> Int? {
+            guard let a = u16(o, le), let c = u16(o + 2, le) else { return nil }
+            return le ? a | c << 16 : a << 16 | c
+        }
+        /// tag → (type, offset of its 4-byte value field) for the IFD at `ifd`.
+        func entries(_ ifd: Int, _ le: Bool) -> [Int: (type: Int, field: Int)] {
+            guard let n = u16(ifd, le), n < 500 else { return [:] }
+            var out: [Int: (type: Int, field: Int)] = [:]
+            for k in 0..<n {
+                let p = ifd + 2 + 12 * k
+                if let tag = u16(p, le), let type = u16(p + 2, le) { out[tag] = (type: type, field: p + 8) }
+            }
+            return out
+        }
+        guard b.count > 16, b[0] == 0xFF, b[1] == 0xD8 else { return nil }
+        var i = 2
+        while i + 4 < b.count, b[i] == 0xFF, let len = u16(i + 2, false) {
+            if b[i + 1] == 0xDA { return nil }
+            if b[i + 1] == 0xE1, i + 10 <= b.count, Array(b[i + 4..<i + 10]) == [0x45, 0x78, 0x69, 0x66, 0, 0] {
+                let t = i + 10
+                guard t + 8 <= b.count else { return nil }
+                let le = b[t] == 0x49
+                guard let ifd0 = u32(t + 4, le), let exifPtr = entries(t + ifd0, le)[0x8769],
+                      let exifOff = u32(exifPtr.field, le), let note = entries(t + exifOff, le)[0x927C],
+                      let noteOff = u32(note.field, le) else { return nil }
+                let m = t + noteOff
+                guard m + 12 <= b.count, Array(b[m..<m + 8]) == Array("FUJIFILM".utf8), let first = u32(m + 8, true) else { return nil }
+                let tags = entries(m + first, true)
+                func short(_ tag: Int) -> Int? { tags[tag].flatMap { $0.type == 3 ? u16($0.field, true) : nil } }
+                let mode = short(0x1021)
+                var c = FocusContext()
+                var settings: Int?
+                if let s = tags[0x102D], s.type == 4 { settings = u32(s.field, true) }
+                if let s = settings {
+                    c.continuous = s & 0xF == 2
+                    c.areaMode = (s >> 8) & 0xF
+                }
+                c.manual = mode == 1 || (mode == nil && settings.map { $0 & 0xF == 0 } == true)
+                c.faces = short(0x4100) ?? 0
+                c.known = mode != nil || settings != nil
+                return c
+            }
+            i += 2 + len
+        }
+        return nil
+    }
 }
 
 enum FocusPoint {
-    /// Fujifilm's maker note "FocusPixel" (tag 0x1031): x, y in the unrotated image. Returns it normalised to 0...1
+    /// Fujifilm's maker note "FocusPixel" (tag 0x1023, not 0x1031, which is the picture mode): x, y in the unrotated image. Returns it normalised to 0...1
     /// in the upright image, or nil if it is missing or doesn't fit the image. How ImageIO exposes the tag (name or
     /// number) is a guess, so both are tried.
     static func normalised(makerFuji: [String: Any]?, width: Int, height: Int, orientation: Int) -> CGPoint? {
         guard let d = makerFuji, width > 0, height > 0 else { return nil }
-        let raw = d["FocusPixel"] ?? d["4145"] ?? d["0x1031"]
+        let raw = d["FocusPixel"] ?? d["4131"] ?? d["0x1023"]
         let nums: [Double]
         if let a = raw as? [NSNumber] { nums = a.map(\.doubleValue) }
         else if let a = raw as? [Double] { nums = a }

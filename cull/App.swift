@@ -1276,8 +1276,9 @@ final class CullModel: ObservableObject {
     }
 
     func zoomToFocus() {
-        guard let f = focusPoint else { zoomToSharpest(); return }
-        status = "Focus point recorded by the camera"; focusStatus = status
+        guard let f = focusPoint, f.trust != .manual else { zoomToSharpest(manual: focusPoint?.trust == .manual); return }
+        status = f.context?.caveat.map { "Focus frame: \($0)" } ?? "Focus point recorded by the camera. If you recomposed after focusing, the subject may be elsewhere."
+        focusStatus = status
         zoomCenter = f.center
         actualSize = true
         recenter += 1
@@ -1285,7 +1286,7 @@ final class CullModel: ObservableObject {
 
     /// For photos without a recorded focus point (other makes, edited or converted JPEGs): zoom to where the picture
     /// is sharpest instead, and say so.
-    private func zoomToSharpest() {
+    private func zoomToSharpest(manual: Bool = false) {
         guard let p = selected, let jpeg = p.jpeg else {
             status = "No focus point recorded, and no JPEG to look for the sharpest area in."; focusStatus = status
             NSSound.beep()
@@ -1299,7 +1300,9 @@ final class CullModel: ObservableObject {
             zoomCenter = spot
             actualSize = true
             recenter += 1
-            status = "This photo has no recorded focus point (not every camera saves one): showing its sharpest area instead."; focusStatus = status
+            status = manual ? "Focused by hand, so there is no focus point: showing the sharpest area instead."
+                                : "This photo has no recorded focus point (not every camera saves one): showing its sharpest area instead."
+            focusStatus = status
         }
     }
 
@@ -1738,6 +1741,21 @@ final class CullModel: ObservableObject {
         syncMarks()
         loupe = true
         selection = b[2]
+    }
+
+    /// For the self-snapshots of the focus frame (demo only, FUJI_CULL_SNAPSHOT_LOUPE=focus-exact|focus-area|focus-manual):
+    /// the loupe on a demo photo with a made-up focus frame and the camera settings that go with it.
+    var snapshotFocus: FocusArea?
+    func snapshotLoupeFocus(_ how: String) {
+        guard isDemo, let first = navigationIDs.first else { return }
+        let size = CGSize(width: 0.05, height: 0.05)
+        switch how {
+        case "focus-exact": snapshotFocus = FocusArea(center: CGPoint(x: 0.42, y: 0.5), size: size, context: FocusContext())
+        case "focus-area": snapshotFocus = FocusArea(center: CGPoint(x: 0.42, y: 0.5), size: size, context: FocusContext(continuous: true, areaMode: 2))
+        default: snapshotFocus = FocusArea(center: CGPoint(x: 0.42, y: 0.5), size: size, context: FocusContext(manual: true))
+        }
+        loupe = true
+        selection = first
     }
 
     /// For the self-snapshots of bulk marking (demo only, FUJI_CULL_SNAPSHOT_BULK=select|mark): a run of new entries
@@ -3401,18 +3419,35 @@ final class FullImages: @unchecked Sendable {
             guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
             return CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]
         }
+        func head(_ url: URL) -> Data? {   // the Exif block sits in the first bytes: nothing like the whole file is read
+            guard let h = try? FileHandle(forReadingFrom: url) else { return nil }
+            defer { try? h.close() }
+            return try? h.read(upToCount: 256 * 1024)
+        }
+        /// The focus settings, from the maker note; the {ExifAux} FocusMode (1 = manual) when that can't be read.
+        func context(_ url: URL, aux: [String: Any]?) -> FocusContext? {
+            if let c = head(url).flatMap({ FujiMakerNote.context(from: $0) }) { return c }
+            if let m = (aux?["FocusMode"] as? NSNumber)?.intValue ?? (aux?["FocusMode"] as? String).flatMap(Int.init), m == 1 {
+                return FocusContext(manual: true)
+            }
+            return nil
+        }
         if let jpeg, let p = properties(jpeg) {
             let orientation = p[kCGImagePropertyOrientation] as? Int ?? 1
-            if let a = FocusPoint.area(exifAux: p[kCGImagePropertyExifAuxDictionary] as? [String: Any],
-                                       orientation: orientation) { return a }
+            let aux = p[kCGImagePropertyExifAuxDictionary] as? [String: Any]
+            let ctx = context(jpeg, aux: aux)
+            if var a = FocusPoint.area(exifAux: aux, orientation: orientation) { a.context = ctx; return a }
             if let c = FocusPoint.normalised(makerFuji: p[kCGImagePropertyMakerFujiDictionary] as? [String: Any],
                                              width: p[kCGImagePropertyPixelWidth] as? Int ?? 0,
                                              height: p[kCGImagePropertyPixelHeight] as? Int ?? 0,
-                                             orientation: orientation) { return FocusArea(center: c, size: nil) }
+                                             orientation: orientation) { return FocusArea(center: c, size: nil, context: ctx) }
         }
         if let raw, isLocal(raw), let p = properties(raw) {
-            return FocusPoint.area(exifAux: p[kCGImagePropertyExifAuxDictionary] as? [String: Any],
-                                   orientation: p[kCGImagePropertyOrientation] as? Int ?? 1)
+            let aux = p[kCGImagePropertyExifAuxDictionary] as? [String: Any]
+            if var a = FocusPoint.area(exifAux: aux, orientation: p[kCGImagePropertyOrientation] as? Int ?? 1) {
+                a.context = context(raw, aux: aux)   // the RAF has no JPEG header: this reads its ExifAux FocusMode only
+                return a
+            }
         }
         return nil
     }
@@ -3546,8 +3581,11 @@ final class ImageCanvas: NSView {
             let side = max(bounds.width, bounds.height) * 0.035
             // At least 26 screen points across, so a small AF point is still seen in the fitted view.
             let minSide = 26 / m
-            let w = max(minSide, f.size.map { $0.width * bounds.width } ?? side)
-            let h = max(minSide, f.size.map { $0.height * bounds.height } ?? side)
+            // Only a single-point AF-S frame is a point. Otherwise it is drawn as a wider, fainter region: the camera chose
+            // the spot or was following a subject, so the exact centre would promise more than the file knows.
+            let region: CGFloat = f.trust == .exact ? 1 : 2.5
+            let w = max(minSide, f.size.map { $0.width * bounds.width } ?? side) * region
+            let h = max(minSide, f.size.map { $0.height * bounds.height } ?? side) * region
             // Whole screen points, so each line falls on whole pixels on a 1x display too.
             func snap(_ v: CGFloat) -> CGFloat { (v * m).rounded() / m }
             let frame = CGRect(x: snap(f.center.x * bounds.width - w / 2), y: snap(f.center.y * bounds.height - h / 2),
@@ -3556,7 +3594,7 @@ final class ImageCanvas: NSView {
             markers.outer.frame = frame.insetBy(dx: -dark, dy: -dark); markers.outer.borderWidth = dark
             markers.white.frame = frame; markers.white.borderWidth = white
             markers.inner.frame = frame.insetBy(dx: white, dy: white); markers.inner.borderWidth = dark
-            rings.forEach { $0.isHidden = false }
+            rings.forEach { $0.isHidden = false; $0.opacity = f.trust == .exact ? 1 : 0.55 }
         } else {
             rings.forEach { $0.isHidden = true }
         }
@@ -3714,7 +3752,7 @@ struct LoupePane: View {
         if let p = model.selected {
             VStack(spacing: 0) {
                 ZoomView(image: model.loupeShownID == p.id || stand == p.id || !slowLoad ? display(p) : nil, actualSize: model.actualSize, center: model.zoomCenter,
-                         recenter: model.recenter, focus: model.showFocus && model.loupeShownID == p.id ? model.focusPoint : nil,
+                         recenter: model.recenter, focus: model.showFocus && model.loupeShownID == p.id && model.focusPoint?.trust != .manual ? model.focusPoint : nil,
                          onClick: { pt in model.toggleZoom(at: pt) },
                          onCenterChange: { pt in model.zoomCenter = pt })
                 .overlay(alignment: .topLeading) {
@@ -3785,6 +3823,7 @@ struct LoupePane: View {
                 model.requestSharpness(p)
                 let (jpeg, raw) = (p.jpeg, p.raw)
                 model.focusPoint = nil
+                if let fake = model.snapshotFocus { model.focusPoint = fake; return }
                 model.focusPoint = await Task.detached { FullImages.focusArea(jpeg: jpeg, raw: raw) }.value
             }
         } else {
@@ -4070,12 +4109,17 @@ enum Details {
                 let (W, H) = o >= 5 ? (h, w) : (w, h)
                 pic.append(.init(label: "Size", value: "\(W) × \(H) (\(String(format: "%.1f", Double(W * H) / 1e6)) MP)"))
             }
-            let o = props[kCGImagePropertyOrientation] as? Int ?? 1
-            if let a = FocusPoint.area(exifAux: aux, orientation: o) {
+            let focus = FullImages.focusArea(jpeg: p.jpeg, raw: p.raw)
+            if let a = focus, a.trust != .manual {
                 pic.append(.init(label: "Focus point", value: String(format: "%.0f%% across, %.0f%% down", a.center.x * 100, a.center.y * 100)))
+            } else if focus != nil {
+                pic.append(.init(label: "Focus point", value: "None: focused by hand"))
             } else {
                 pic.append(.init(label: "Focus point", value: "Not recorded (F shows the sharpest area)"))
             }
+            if let c = focus?.context { pic.append(.init(label: "Focus mode", value: c.summary)) }
+            if let note = focus?.context?.caveat { pic.append(.init(label: "Focus frame", value: note)) }
+            else if focus?.trust == .exact { pic.append(.init(label: "Focus frame", value: "Where the camera focused. If you recomposed after focusing, the subject may be elsewhere.")) }
             if !pic.isEmpty { out.append(.init(title: "Photo", rows: pic)) }
         } else if p.jpeg == nil {
             out.append(.init(title: "Photo", rows: [.init(label: "Details", value: "In the RAW, which isn't on this Mac (not downloaded for this)")]))
@@ -6107,6 +6151,7 @@ enum SelfSnapshot {
             if env["FUJI_CULL_SNAPSHOT_LOUPE"] == "burst" { CullModel.current?.snapshotLoupeBurst() }
             // "loading" (demo only): the loupe with its spinner held on, over the photo's grid thumbnail.
             if env["FUJI_CULL_SNAPSHOT_LOUPE"] == "loading" { CullModel.current?.loupe = true }
+            if let f = env["FUJI_CULL_SNAPSHOT_LOUPE"], f.hasPrefix("focus-") { CullModel.current?.snapshotLoupeFocus(f) }
             if let b = env["FUJI_CULL_SNAPSHOT_BULK"] { CullModel.current?.snapshotBulk(b) }
             var report = "window: \(Int(window.frame.width))x\(Int(window.frame.height)) title: \(window.title) subtitle: \(window.subtitle)"
                 + " screen: \(NSScreen.main.map { "\(Int($0.frame.width))x\(Int($0.frame.height))" } ?? "none")\n"
