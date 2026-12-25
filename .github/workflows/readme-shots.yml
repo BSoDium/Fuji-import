@@ -34,6 +34,12 @@ jobs:
           FUJI_CULL_DEMO_PHOTOS: ${{ runner.temp }}/photos
           ONLY: grid marked loupe details-burst trash welcome
         run: cull/snapshots.sh "cull/build/Fuji Keep.app" "$RUNNER_TEMP/shots/keep" new
+      - name: The window drawn by itself, at 2x (the runner's screen is 1x and small)
+        env:
+          FUJI_CULL_DEMO_PHOTOS: ${{ runner.temp }}/photos
+          FUJI_CULL_SNAPSHOT_SELFDRAW: "1"
+          ONLY: grid marked details-burst
+        run: cull/snapshots.sh "cull/build/Fuji Keep.app" "$RUNNER_TEMP/shots/keep-2x" new
       - name: Pictures in the log (PNG, base64 in chunks)
         run: |
           cd "$RUNNER_TEMP/shots"
