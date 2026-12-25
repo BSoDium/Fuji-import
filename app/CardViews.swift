@@ -339,17 +339,19 @@ struct VerdictIcon: View {
             ZStack {
                 Color.secondary
                 if safe || uploaded || problem {
-                    // Safe to format is the only solid green disc. Uploaded is a blue ring with a check in it:
-                    // everything is on the drive, but nothing was said about formatting the card.
-                    ZStack {
-                        Circle().foregroundColor(problem ? .orange : uploaded ? .accentColor : .green)
-                        if uploaded { Circle().frame(width: 62, height: 62).blendMode(.destinationOut) }
-                    }
-                    .compositingGroup()
-                    .frame(width: 84, height: 84)
-                    .transition(.scale(scale: 0.001).animation(Motion.spread))
+                    Circle().foregroundColor(problem ? .orange : uploaded ? .accentColor : .green)
+                        .frame(width: 84, height: 84)
+                        .transition(.scale(scale: 0.001).animation(Motion.spread))
+                }
+                // Safe to format is the only solid green disc. Uploaded is a blue ring with a check in it: everything
+                // is on the drive, but nothing was said about formatting the card. The hole is cut through the card's
+                // grey too, hence the group.
+                if uploaded {
+                    Circle().frame(width: 62, height: 62).blendMode(.destinationOut)
+                        .transition(.scale(scale: 0.001).animation(Motion.spread))
                 }
             }
+            .compositingGroup()
             .frame(width: 84, height: 110)
             .position(x: 15, y: 18)
             .mask(shape.fill(style: FillStyle(eoFill: true)))
