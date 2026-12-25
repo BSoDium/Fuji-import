@@ -1,39 +1,179 @@
 <h1 align="center">Fuji Import</h1>
 
-<p align="center"><b>Put your camera's card in your Mac. Your photos copy themselves to your cloud folder,<br>and you're told when the card is safe to format.</b></p>
+<p align="center"><b>Put the card in. The photos copy themselves to your cloud folder.<br>Your Mac tells you when it's safe to format the card.</b></p>
 
-<p align="center">
+<table>
+<tr>
+<td width="33%" align="center">
+
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/keep-grid-dark.jpg">
-  <img src="docs/images/keep-grid-light.jpg" alt="Fuji Keep window: a grid of photos, some marked Pick, To Edit or Delete both, with filters along the top and a Move 479 to Trash button" width="900">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/import-copying-dark.png">
+  <img src="docs/images/import-copying-light.png" alt="The progress window while photos are copied: importing from a 64 GB card, step one of two running">
 </picture>
-</p>
 
-- 📥 **Imports on its own.** Insert an SD card and new photos are copied to your Nextcloud folder, each one checked against the card.
-- ✅ **Tells you when it's safe.** One notification per card follows the upload and says "safe to format" only once every photo is on the server.
-- 🗂️ **Helps you keep the best.** The companion app, [Fuji Keep](#fuji-keep-preview) (above), shows each JPEG and RAW as one photo: keep both, one, or neither with a single key, then move the rest to the Trash.
+**Copying.** Every file is read, written and read back.
+
+</td>
+<td width="33%" align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/import-uploading-dark.png">
+  <img src="docs/images/import-uploading-light.png" alt="The progress window while photos upload: don't format your 32 GB card yet, copied to this Mac, 121 of 311 uploading to Nextcloud">
+</picture>
+
+**Uploading.** The card can already be out. Not formatted.
+
+</td>
+<td width="33%" align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/import-safe-dark.png">
+  <img src="docs/images/import-safe-light.png" alt="The progress window once everything is on the cloud drive: your 32 GB card is safe to format">
+</picture>
+
+**Safe to format.** Only when every file is on the server.
+
+</td>
+</tr>
+</table>
 
 <p align="center">
-<a href="https://github.com/BSoDium/Fuji-import/releases/latest"><b>⬇&nbsp;Download for Mac</b></a>&nbsp;&nbsp;·&nbsp;&nbsp;free&nbsp;&nbsp;·&nbsp;&nbsp;<a href="#install">How to install</a>
+<a href="https://github.com/BSoDium/Fuji-import/releases/latest"><b>⬇&nbsp;Download for Mac</b></a>&nbsp;&nbsp;·&nbsp;&nbsp;free&nbsp;&nbsp;·&nbsp;&nbsp;MIT&nbsp;&nbsp;·&nbsp;&nbsp;<a href="#install">How to install</a>
 </p>
 
 > [!NOTE]
-> **The first time, macOS will refuse to open the download.** That's expected: these free apps aren't signed by Apple. It takes one click in System Settings, or one command in Terminal: see [Opening a downloaded app or installer](#opening-a-downloaded-app-or-installer).
-
-Made for Fujifilm cameras and Nextcloud, and meant to work with any cloud drive on your Mac. Cards from [other camera makes](docs/how-it-works.md#other-cameras) should work too, but haven't been tried with a real camera.
+> **The first time, macOS will refuse to open the download.** These free apps aren't signed by Apple. It takes one click in System Settings or one line in Terminal: see [Opening a downloaded app or installer](#opening-a-downloaded-app-or-installer).
 
 > [!IMPORTANT]
-> **Never format a card until Fuji Import says it is safe to format.** Until then, the card may hold the only copy of some photos.
-> When you first try Fuji Import, test it with a card whose photos you also have somewhere else.
+> **Never format a card until Fuji Import says it is safe to format.** Until then the card may hold the only copy of some photos. When you first try it, use a card whose photos also exist somewhere else.
 
-## What you need
+## Why this exists
+
+Getting photos off an SD card is the easy part. The hard part is knowing when you can wipe it.
+
+Drag the files into a synced folder and the Finder says "done" long before your cloud client has uploaded anything. If the Wi-Fi drops, the laptop sleeps or the sync client chokes on a file, that card is still your only copy, and the next thing you do with it is format it in the camera.
+
+Fuji Import is built around that gap. It copies the card, then keeps watching until the cloud drive itself reports every file as uploaded, and only then says "safe to format". Nothing is ever written to the card, and nothing in your photo folder is overwritten.
+
+It was written for a Fujifilm X-T4 and a Nextcloud folder. It reads upload state through macOS's File Provider, so any cloud drive that shows up in the Finder sidebar should work, and cards from [other cameras](docs/how-it-works.md#other-cameras) should too. Only Fujifilm and Nextcloud have been tried with the real thing.
+
+## What happens when you insert a card
+
+1. **Copy.** Each new file is read from the card (bypassing the RAM cache), written to a staging folder, flushed to disk with `F_FULLFSYNC`, then read back from both the card and the copy. All three checksums have to match.
+2. **File.** The copy moves into your photo folder without ever overwriting: if a different file has the same name (the camera's counter wrapped), the new one gets a date suffix. The checksum goes into an import history, so a photo you delete later doesn't come back.
+3. **Wait for the upload.** Fuji Import asks macOS for each file's upload state, the same one behind the little cloud icons in the Finder. A file counts once it's reported uploaded *and* still has the checksum it was copied with.
+4. **Say so.** The card is called safe only when every file on it is confirmed. Still waiting, lost track of after a crash, imported on another Mac, a file it doesn't recognise: none of these is ever "safe".
+
+You get one notification per card, and it updates itself as things move. If you close the lid or lose the connection, the import picks up where it stopped. The slow details (crash recovery, deleted-before-upload photos, a card that was pulled mid-import) are in [how it works](docs/how-it-works.md).
+
+### Watching it
+
+A **progress window** opens when a card starts copying. It shows up in front of your other windows without taking the keyboard from whatever you're typing in, lists the two steps, copying and uploading, with how many files are done, and closes itself a few seconds after everything is uploaded. Close it earlier with ⌘W or Esc if it's in the way; the import carries on regardless. It only ever says "safe to format" when the notification does.
+
+On macOS 27.3 or later the same progress also appears as a **live activity** in the menu bar: a small ring with a word and a percentage while it works, and the full card when you click it.
+
+<table>
+<tr>
+<td align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/live-pills-dark.png">
+  <img src="docs/images/live-pills-light.png" alt="The live activity in the menu bar in four states: Copying 25%, Uploading, Safe to format, Check card" width="420">
+</picture>
+
+</td>
+<td align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/live-panel-uploading-dark.png">
+  <img src="docs/images/live-panel-uploading-light.png" alt="The live activity opened: don't format your 256 GB card yet, uploading to Nextcloud, 4 of 28" width="420">
+</picture>
+
+</td>
+</tr>
+</table>
+
+<sub>Drawn by the app on a macOS 27 build machine with made-up cards; the menu bar around the pills is left out.</sub>
+
+### What the notification says
+
+| Headline | What it means |
+|---|---|
+| **Importing from your 32 GB card** | Photos are being copied to your Mac. Keep the card in. |
+| **Don't format your 32 GB card yet** | Copied, now uploading. If the body starts with *Ejected, you can take it out*, every photo is on the Mac and checked, and the upload carries on without the card. **Don't format it.** |
+| **Your 32 GB card is fully uploaded** | The upload finished after you took the card out. Fuji Import can't see the card any more, so format it only if you haven't shot on it since (its last photo in playback should be the one named). Or put it back in and let it check. |
+| **Your 32 GB card is safe to format** | Every photo on it is on your cloud drive and the card is ejected. |
+| **32 GB card safe to format, not ejected** | Safe, but macOS couldn't eject it (or the Mac was locked). Eject it in the Finder first. |
+| **No photos on your 32 GB card** | Nothing to import: no `DCIM` folder, or an empty one. If you shot something, check which slot the camera saved to. Shown once per insertion, with an **Eject Card** button. |
+| **Don't format your 32 GB card** | Something went wrong. An alert stays up until you close it. |
+| **Check before formatting your 32 GB card** | Some files may not be on your cloud drive: a video type Fuji Import doesn't copy, or a photo you deleted before it finished uploading. The message lists them. |
+
+Headlines are short and lead with the verdict, because a banner only shows the title on one line. Only "safe to format" and problems make a sound.
+
+Once photos are copied, the notification has a **Review Photos** button that opens [Fuji Keep](#fuji-keep) on them, so you can sort while they upload. A card you eject yourself gets an **Eject Card** button. Ejecting never makes a card safe to format: wait for the verdict.
+
+**To check where things stand,** open **Fuji Import** from Spotlight or your `Applications` folder in your home directory: it imports any card that's in and tells you whether uploads have finished. Its window also has the settings: when cards are ejected (as soon as they're copied, only once they're safe to format, or never), and what happens once photos are copied (a Review Photos button, Fuji Keep opening by itself, or nothing).
+
+### Formatting the right card
+
+The camera's format menu only says Slot 1 or Slot 2, and SD cards all look alike. So the "safe to format" message ends with the card's **last photo**: its number and time, as playback shows them (*Last photo: 101-1122, 4 Dec 18:08*).
+
+Before you format, play back the last photo of that slot on the camera. It has to match the message. On the X-T4, playback shows the slot and photo number (`101-1122`) at the top right, and holding the playback button switches slots. FORMAT (set-up menu ▸ USER SETTING) then asks which slot: pick the one you just checked.
+
+Take new photos on the card and it's no longer safe until those are imported and uploaded too.
+
+## Fuji Keep
+
+Importing is half the job; the other half is deciding what to keep. **Fuji Keep** is a separate, smaller app for going through what Fuji Import brought in. It shows each JPEG and RAW pair as one photo, folds bursts into stacks, and lets you keep both, only the JPEG, only the RAW, or neither with a single key. Nothing leaves the folder until you move it to the Trash, after a summary, and ⌘Z puts it back. It never touches a photo that hasn't finished uploading, so it can't undo a "safe to format".
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/keep-marked-dark.webp">
+  <img src="docs/images/keep-marked-light.webp" alt="Fuji Keep: a grid of photos with some marked Keep Both, Delete both or Keep RAW only, filters along the top and a Move to Trash button" width="900">
+</picture>
+
+<sub>Fuji Keep's demo library (Help ▸ Open Demo Library), with free sample photos from Pexels ([credits](docs/images/CREDITS.md)). Your photos never leave your Mac or your cloud folder.</sub>
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/keep-details-dark.webp">
+  <img src="docs/images/keep-details-light.webp" alt="The details panel next to the grid: file sizes, the mark buttons with their keys, and a burst of four frames">
+</picture>
+
+*The panel shows the pair's files and every mark with its key. Bursts open as a strip: the app points at the sharpest frame and warns about the soft ones.*
+
+</td>
+<td width="50%" valign="top">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/keep-trash-dark.webp">
+  <img src="docs/images/keep-trash-light.webp" alt="The Move to Trash summary: how many photos lose both files, their RAW or their JPEG, with thumbnails and Cancel and Move to Trash buttons">
+</picture>
+
+*Nothing is deleted until you've seen this. It says exactly what goes, down to the file.*
+
+</td>
+</tr>
+</table>
+
+Fuji Keep is a preview: it needs macOS 14 or later and a Mac with Apple silicon. To try it, download **Fuji-Keep-….zip** from the [latest release](https://github.com/BSoDium/Fuji-import/releases/latest) (releases before 1.2 call it **Fuji-Cull-….zip**), drag **Fuji Keep** into Applications and open it as described in [Opening a downloaded app](#opening-a-downloaded-app-or-installer). If a release has no Fuji Keep download, it isn't ready yet. The Fuji Import installer doesn't set it up.
+
+It comes with a desktop widget showing how many photos are left to sort: open the app once, right-click the desktop, choose **Edit Widgets** and search "Fuji". *Help ▸ Open Demo Library* gives you made-up photos to practise on, so you can try the keys without risking yours. More in [cull/README.md](cull/README.md).
+
+*Fuji Keep used to be called Fuji Cull. Your marks and settings carry over. If **Fuji Cull.app** is still in Applications, drag it to the Trash once Fuji Keep is in.*
+
+## Install
+
+### What you need
 
 - A Mac with macOS 12 (Monterey) or later.
 - A **cloud drive** that shows up in the Finder sidebar: Nextcloud, iCloud Drive, Dropbox, Google Drive or OneDrive, with its app signed in. Fuji Import reads the upload state from there, the same state the Finder's little cloud icons show. Only Nextcloud has been tested so far.
 - Apple's free **Command Line Tools**. The installer builds Fuji Import on your Mac with the Python and Swift they contain. If they're missing, the installer asks macOS to offer them: click **Install** and allow about 1 GB of download and 10 minutes or more. Already installed Xcode? Then you have them. To get them ahead of time, open Terminal and run `xcode-select --install`.
 - About 10 minutes, and an internet connection for the first install.
 
-## Install
+### Steps
 
 1. **Download.** Go to the [latest release](https://github.com/BSoDium/Fuji-import/releases/latest) and click **Fuji-Import-….zip** under *Assets*. Your Mac unzips it into a **Fuji Import** folder in Downloads (if it doesn't, double-click the zip).
 2. **Run the installer.** In that folder, double-click **Install Fuji Import**.
@@ -87,95 +227,6 @@ This removes the "downloaded from the internet" mark that macOS puts on these fi
 
    Folder somewhere else? Type `xattr -dr com.apple.quarantine ` (with the space at the end), drag the folder or app from the Finder into the Terminal window, and press Return.
 3. Double-click the installer or the app as usual. It now opens without the warning.
-
-## Everyday use
-
-Insert a card. That's it. Each card gets **one notification that updates itself** as it goes:
-
-| You see | Meaning |
-|---|---|
-| 📥 **Importing from your 32 GB card** | Photos are being copied to your Mac. Keep the card in. |
-| ☁️ **Don't format your 32 GB card yet** | Copied, now uploading. When the message starts with *Ejected, you can take it out*, every photo is copied to the Mac and checked, and the upload carries on without the card. **Don't format it.** |
-| ✅ **Your 32 GB card is fully uploaded** | The upload finished after you took the card out. Fuji Import can't see the card any more, so format it only if you haven't shot on it since (its last photo in playback should still be the one named). Or put it back in and Fuji Import checks it. |
-| ✅ **Your 32 GB card is safe to format** | Every photo on it is on your cloud drive. The card is ejected, so you can put it back in the camera and format it. |
-| ✅ **32 GB card safe to format, not ejected** | Safe, but macOS couldn't eject the card (or the Mac was locked). Eject it in the Finder before you take it out. |
-| **No photos on your 32 GB card** | Nothing to import (no `DCIM` folder, or an empty one). If you took photos, check which card the camera saved them to. Shown once each time the card goes in, with an **Eject Card** button. |
-| ⚠️ **Don't format your 32 GB card** | Something went wrong. An alert stays up until you close it, so it can't be missed; the notification only updates quietly, so you don't get it twice. |
-| ⚠️ **Check before formatting your 32 GB card** | Some files on the card may not be on your cloud drive (for example a video type Fuji Import doesn't copy, or a photo you deleted before it finished uploading). The message lists them. |
-
-The same words appear in a **progress window** that opens when a card starts copying, in front of other windows but without taking the keyboard from what you are typing in: the two steps, copying and uploading, with how many files are done. It closes by itself a few seconds after everything is uploaded. Close it before that (⌘W or Esc), or leave it behind other windows: nothing changes about the import, the live activity or the notifications. It shows "safe to format" only when the notification does. On macOS 27.3 or later the progress also shows as a **live activity** in the menu bar, for as long as the window was opened for it (see below).
-
-Headlines are short and lead with the verdict, because a banner shows its title on one line.
-
-Only "safe to format" and problems make a sound. If you close the lid or lose the connection, Fuji Import carries on where it left off.
-
-Once photos are copied, the notification has a **Review Photos** button, which opens [Fuji Keep](#fuji-keep-preview) on them (when it is installed) so you can sort them while they upload. A card left in because you eject cards yourself gets an **Eject Card** button. When the button ejects the card, its notification quietly updates to say so (still "Don't format" until it is safe to format), without a second banner; only a card that couldn't be ejected is told about again. Ejecting a card never makes it safe to format: wait for "safe to format".
-
-**To check where things stand,** open **Fuji Import** from Spotlight or `Applications` in your home folder. It imports any card that's in, and tells you whether uploads are finished.
-
-**To change when cards are ejected** (as soon as they are copied, only once safe to format, or never), **or what happens once photos are copied** (a Review Photos button, Fuji Keep opening by itself, or nothing), open **Fuji Import**: its window has both choices.
-
-### Formatting the right card
-
-The camera's format menu only says Slot 1 or Slot 2, and cards look alike. So the "safe to format" message ends with the card's **last photo**: its number and time, as the camera shows them in playback (for example *Last photo: 101-1122, 4 Dec 18:08*).
-
-**Before formatting,** play back the last photo of that slot on the camera. It must match the message.
-
-On the X-T4: playback shows the slot and the photo number (`101-1122`) at the top right. Press and hold the playback button to switch slots. FORMAT (set-up menu ▸ USER SETTING) then asks for the slot: pick the one you just checked.
-
-If you take new photos on a card, it is no longer safe to format until those are imported and uploaded too.
-
-## Fuji Keep (preview)
-
-Fuji Keep is a separate app for going through the photos Fuji Import brought in. It shows each JPEG and RAW pair as one photo, and lets you keep both, only the JPEG, only the RAW, or neither, with one key each. Marked photos only go to the Trash when you say so, after a summary, and ⌘Z puts them back.
-
-It never deletes a photo that hasn't finished uploading, so it can't undo a "safe to format".
-
-*Fuji Keep used to be called Fuji Cull. Your marks and settings carry over. If you still have **Fuji Cull.app** in Applications, drag it to the Trash once Fuji Keep is in.*
-
-*The grid at the top of this page: each tile shows whether its JPEG and RAW will be kept, bursts fold into stacks (the small number on a tile), and the bar at the top right shows how many new photos you've sorted.*
-
-<table>
-<tr>
-<td width="50%">
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/keep-full-screen-dark.jpg">
-  <img src="docs/images/keep-full-screen-light.jpg" alt="A single photo shown large, with its file name and RAW label below">
-</picture>
-
-*Space shows one photo large. Z zooms to 100% to check focus, Tab switches between the JPEG and the RAW.*
-
-</td>
-<td width="50%">
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/keep-trash-dark.jpg">
-  <img src="docs/images/keep-trash-light.jpg" alt="The Move to Trash summary: how many photos lose both files, their RAW or their JPEG, with thumbnails and Cancel and Move to Trash buttons">
-</picture>
-
-*Nothing is deleted until you say so. Move to Trash first shows exactly what will go, and ⌘Z puts it back.*
-
-</td>
-</tr>
-</table>
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/keep-welcome-dark.jpg">
-  <img src="docs/images/keep-welcome-light.jpg" alt="The welcome sheet explaining the keys: look through photos, decide on each one, set aside the ones to edit, clean up when done" width="720">
-</picture>
-
-*The first time you open it, Fuji Keep explains its handful of keys.*
-
-<sub>Screenshots of the demo library, with free sample photos from Pexels ([credits](docs/images/CREDITS.md)). Your own photos never leave your Mac or Nextcloud.</sub>
-
-Fuji Keep is still a preview: it needs macOS 14 or later and a Mac with Apple silicon (M1 or later). To try it, download **Fuji-Keep-….zip** from the [latest release](https://github.com/BSoDium/Fuji-import/releases/latest) (releases before 1.2 call it **Fuji-Cull-….zip**, and the app inside is named Fuji Cull), drag **Fuji Keep** into Applications, and open it as described in [Opening a downloaded app](#opening-a-downloaded-app-or-installer) (System Settings, or the Fuji Keep line for Terminal). If a release has no Fuji Keep download, it isn't ready yet.
-
-**Desktop widget.** Fuji Keep comes with a widget showing how many photos are left to sort. Open the app once, then right-click the desktop, choose **Edit Widgets** and search "Fuji". The numbers update while Fuji Keep is open.
-
-Fuji Keep isn't set up by the Fuji Import installer. More about it, and its keyboard keys, in [cull/README.md](cull/README.md).
-
-**Try it on a copy first.** *Help ▸ Open Demo Library* opens a library of made-up photos to practise on, without touching yours.
 
 ## Remove Fuji Import
 

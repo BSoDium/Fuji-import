@@ -6,9 +6,6 @@ name: README pictures
 
 on:
   workflow_dispatch:
-  push:
-    branches: ['claude/project-thread-7gyxpj']
-    paths: ['.github/workflows/readme-shots.yml', 'docs/images/demo-photos.txt']
 
 permissions:
   contents: read
