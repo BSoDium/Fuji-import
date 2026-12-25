@@ -117,6 +117,10 @@ func presentInFront() {
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
     // A snapshot is drawn in the appearance asked for (FUJI_IMPORT_SNAPSHOT_APPEARANCE=dark), light by default.
+    // Development: FUJI_IMPORT_APPEARANCE=dark|light, for filming the windows in each look whatever the system's.
+    if let look = ProcessInfo.processInfo.environment["FUJI_IMPORT_APPEARANCE"] {
+        app.appearance = NSAppearance(named: look == "dark" ? .darkAqua : .aqua)
+    }
     if ProcessInfo.processInfo.environment["FUJI_IMPORT_SNAPSHOT"] != nil {
         let dark = ProcessInfo.processInfo.environment["FUJI_IMPORT_SNAPSHOT_APPEARANCE"] == "dark"
         app.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
@@ -425,6 +429,8 @@ func settingsOnly() -> Never {
 func statusPreview() -> Never {
     presentInFront()
     let window = StatusCenter.shared.preview(readStatus())
+    // A picture is of the window as it looks in use: lit, not greyed as a window that isn't in front.
+    if ProcessInfo.processInfo.environment["FUJI_IMPORT_SNAPSHOT"] != nil { window.makeKeyAndOrderFront(nil) }
     snapshotWhenShown(window)
     NSApp.run()
     exit(0)
@@ -626,6 +632,9 @@ func mainMenu() -> NSMenu {
 
 let launch = Launch()
 NSApplication.shared.setActivationPolicy(.accessory)
+if let look = ProcessInfo.processInfo.environment["FUJI_IMPORT_APPEARANCE"] {      // development, for filming each look
+    NSApplication.shared.appearance = NSAppearance(named: look == "dark" ? .darkAqua : .aqua)
+}
 NSApplication.shared.mainMenu = mainMenu()
 NSApplication.shared.delegate = launch
 NSApplication.shared.run()
