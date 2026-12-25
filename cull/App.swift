@@ -3830,7 +3830,7 @@ struct TonePanel: View {
                     .controlSize(.small)
                     .disabled(tone.isNeutral)
                     Spacer()
-                    Text("O").font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
+                    Text("O").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
                 }
                 // A tone tweak usually means the frame needs a real edit: the To Edit mark is offered, lit, until it is set.
                 if !tone.isNeutral || model.toEdit.contains(p.id) {
@@ -3839,13 +3839,14 @@ struct TonePanel: View {
                         HStack {
                             Label(inEdit ? "In To Edit" : "Needs an edit? Add to To Edit", systemImage: inEdit ? "checkmark" : "slider.horizontal.3")
                             Spacer()
-                            Text("E").font(.system(size: 11, design: .monospaced)).opacity(0.7)
+                            Text("E").font(.system(size: 11, weight: .medium)).opacity(0.7)
                         }
                         .frame(maxWidth: .infinity)
                     }
-                    .controlSize(.regular)
-                    .buttonStyle(.borderedProminent)
-                    .tint(inEdit ? .gray : .accentColor)
+                    .buttonStyle(.plain)
+                    .padding(.horizontal, 10).padding(.vertical, 7)
+                    .foregroundStyle(inEdit ? Color.primary : Color.white)
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(inEdit ? Color.primary.opacity(0.12) : Color.accentColor))
                     .help("The tone here is only a look. To Edit puts the photo in the list to open in Affinity.")
                 }
                 Text("A quick look to judge the frame. Nothing is written to the photo.")
