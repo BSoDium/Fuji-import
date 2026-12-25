@@ -337,21 +337,20 @@ struct VerdictIcon: View {
         let shape = BadgeShape(disc: safe || uploaded ? 1 : 0, triangle: problem ? 1 : 0)
         ZStack {
             ZStack {
-                Color.secondary
-                if safe || uploaded || problem {
-                    Circle().foregroundColor(problem ? .orange : uploaded ? .accentColor : .green)
+                Color.secondary.opacity(uploaded ? 0 : 1)       // the ring below is all that is left of the card
+                if safe || problem {
+                    Circle().foregroundColor(problem ? .orange : .green)
                         .frame(width: 84, height: 84)
                         .transition(.scale(scale: 0.001).animation(Motion.spread))
                 }
                 // Safe to format is the only solid green disc. Uploaded is a blue ring with a check in it: everything
-                // is on the drive, but nothing was said about formatting the card. The hole is cut through the card's
-                // grey too, hence the group.
+                // is on the drive, but nothing was said about formatting the card.
                 if uploaded {
-                    Circle().frame(width: 62, height: 62).blendMode(.destinationOut)
+                    Circle().strokeBorder(Color.accentColor, lineWidth: 11)
+                        .frame(width: 84, height: 84)
                         .transition(.scale(scale: 0.001).animation(Motion.spread))
                 }
             }
-            .compositingGroup()
             .frame(width: 84, height: 110)
             .position(x: 15, y: 18)
             .mask(shape.fill(style: FillStyle(eoFill: true)))
