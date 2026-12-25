@@ -376,7 +376,8 @@ final class CullModel: ObservableObject {
     /// A small grey copy of the picture in the loupe, which Auto reads.
     var toneLuma: [UInt8] = []
     /// V: the viewfinder, the focus area as a camera's brackets and the shooting data along the bottom edge.
-    @Published var showViewfinder = UserDefaults.standard.bool(forKey: "viewfinder") {
+    /// On unless it was turned off. It is the one switch for the focus frame and the camera's settings (the G key and V key).
+    @Published var showViewfinder = UserDefaults.standard.object(forKey: "viewfinder") as? Bool ?? true {
         didSet { if !isDemo { UserDefaults.standard.set(showViewfinder, forKey: "viewfinder") } }
     }
     /// What the camera recorded about the photo in the loupe, for the viewfinder.
@@ -385,7 +386,7 @@ final class CullModel: ObservableObject {
     var zoomCenter = CGPoint(x: 0.5, y: 0.5) // kept from photo to photo, to compare the same spot in a burst
     @Published var recenter = 0             // bumped to move the 100% view to zoomCenter
     @Published var focusPoint: FocusArea?   // of the photo in the loupe, if the camera recorded it
-    @Published var showFocus = true
+    var showFocus: Bool { get { showViewfinder } set { showViewfinder = newValue } }
     /// Open or closed as you left it: the panel comes back at the next launch. Snapshot runs neither read nor write it.
     private static let remembersInfo = ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT"] == nil
     /// The details panel in the full-screen view: open by default (the loupe has the room, and it holds what the chips
@@ -1286,7 +1287,7 @@ final class CullModel: ObservableObject {
     /// V.
     func toggleViewfinder() {
         showViewfinder.toggle()
-        status = showViewfinder ? "Viewfinder on: focus brackets and the camera's settings in full screen" : "Viewfinder off"
+        status = showViewfinder ? "Viewfinder on: the focus frame and the camera's settings" : "Viewfinder off"
     }
 
     func toggleOriginal() {
@@ -3690,7 +3691,18 @@ final class ImageCanvas: NSView {
             layer?.addSublayer(l)
             return l
         }
-        return (shape(NSColor.black.withAlphaComponent(0.5)), shape(.white))
+        return (shape(NSColor.black.withAlphaComponent(0.6)), shape(Self.afGreen))
+    }()
+    /// The green a Fujifilm camera draws its frame in once focus is confirmed.
+    private static let afGreen = NSColor(srgbRed: 0.25, green: 0.86, blue: 0.40, alpha: 1)
+    /// The whole square, as a hairline behind the thicker corners, as on the camera's screen.
+    private lazy var hairline: CAShapeLayer = {
+        let l = CAShapeLayer()
+        l.fillColor = nil
+        l.strokeColor = Self.afGreen.withAlphaComponent(0.55).cgColor
+        l.actions = ["path": NSNull(), "lineWidth": NSNull(), "position": NSNull(), "bounds": NSNull(), "opacity": NSNull()]
+        layer?.addSublayer(l)
+        return l
     }()
 
     /// White frame between two dark hairlines, so it stands out on light and dark parts of a photo alike.
@@ -3713,7 +3725,7 @@ final class ImageCanvas: NSView {
             let m = max(magnification, 0.01)
             let side = max(bounds.width, bounds.height) * 0.035
             // At least 26 screen points across, so a small AF point is still seen in the fitted view.
-            let minSide = 26 / m
+            let minSide = (brackets ? 44 : 26) / m
             // Only a single-point AF-S frame is a point. Otherwise it is drawn as a wider, fainter region: the camera chose
             // the spot or was following a subject, so the exact centre would promise more than the file knows.
             let region: CGFloat = f.trust == .exact ? 1 : 2.5
@@ -3734,7 +3746,7 @@ final class ImageCanvas: NSView {
             if brackets {
                 // Each corner's two arms, drawn in the layer's own space. The four corners together look the same
                 // upside down, so the layer's flipped geometry can't show.
-                let arm = min(max(min(frame.width, frame.height) * 0.3, 6 / m), min(frame.width, frame.height) / 2)
+                let arm = min(max(min(frame.width, frame.height) * 0.34, 8 / m), min(frame.width, frame.height) / 2)
                 let r = CGRect(origin: .zero, size: frame.size)
                 let path = CGMutablePath()
                 let corners: [(CGPoint, CGFloat, CGFloat)] = [(CGPoint(x: r.minX, y: r.minY), 1, 1), (CGPoint(x: r.maxX, y: r.minY), -1, 1),
@@ -3744,15 +3756,19 @@ final class ImageCanvas: NSView {
                     path.addLine(to: corner)
                     path.addLine(to: CGPoint(x: corner.x, y: corner.y + dy * arm))
                 }
-                for (l, w) in [(b.shadow, 4 / m), (b.line, 2 / m)] {
+                for (l, w) in [(b.shadow, 6 / m), (b.line, 3 / m)] {
                     l.frame = frame
                     l.path = path
                     l.lineWidth = w
                 }
+                hairline.isHidden = false; hairline.opacity = faint
+                hairline.frame = frame
+                hairline.path = CGPath(rect: r, transform: nil)
+                hairline.lineWidth = 1 / m
             }
         } else {
             rings.forEach { $0.isHidden = true }
-            bracketLayers.shadow.isHidden = true; bracketLayers.line.isHidden = true
+            bracketLayers.shadow.isHidden = true; bracketLayers.line.isHidden = true; hairline.isHidden = true
         }
         CATransaction.commit()
     }
@@ -3815,6 +3831,22 @@ struct TonePanel: View {
                     .disabled(tone.isNeutral)
                     Spacer()
                     Text("O").font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
+                }
+                // A tone tweak usually means the frame needs a real edit: the To Edit mark is offered, lit, until it is set.
+                if !tone.isNeutral || model.toEdit.contains(p.id) {
+                    let inEdit = model.toEdit.contains(p.id)
+                    Button { model.toggleEdit() } label: {
+                        HStack {
+                            Label(inEdit ? "In To Edit" : "Needs an edit? Add to To Edit", systemImage: inEdit ? "checkmark" : "slider.horizontal.3")
+                            Spacer()
+                            Text("E").font(.system(size: 11, design: .monospaced)).opacity(0.7)
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .controlSize(.regular)
+                    .buttonStyle(.borderedProminent)
+                    .tint(inEdit ? .gray : .accentColor)
+                    .help("The tone here is only a look. To Edit puts the photo in the list to open in Affinity.")
                 }
                 Text("A quick look to judge the frame. Nothing is written to the photo.")
                     .font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -4131,7 +4163,7 @@ struct LoupePane: View {
             VStack(spacing: 0) {
                 ZoomView(image: model.loupeShownID == p.id || stand == p.id || !slowLoad ? display(p) : nil, actualSize: model.actualSize, center: model.zoomCenter,
                          recenter: model.recenter, focus: model.showFocus && model.loupeShownID == p.id && model.focusPoint?.trust != .manual ? model.focusPoint : nil,
-                         brackets: model.showViewfinder,
+                         brackets: true,
                          onClick: { pt in model.toggleZoom(at: pt) },
                          onCenterChange: { pt in model.zoomCenter = pt })
                 .overlay(alignment: .topLeading) {
@@ -4716,10 +4748,8 @@ struct InfoPanel: View {
                     .disabled(!hasBoth)
                 ActionRow(icon: .symbol("plus.magnifyingglass"), title: "Actual Size", key: "Z", checked: model.actualSize,
                           tip: "One photo pixel per screen pixel. Click the photo to switch too.") { model.toggleZoom() }
-                ActionRow(icon: .symbol("scope"), title: "Focus Frame", key: "G", checked: model.showFocus,
-                          tip: "Shows or hides the frame where the camera focused.") { model.showFocus.toggle() }
                 ActionRow(icon: .symbol("viewfinder"), title: "Viewfinder", key: "V", checked: model.showViewfinder,
-                          tip: "Draws the focus area as a camera's brackets and shows the camera's settings along the bottom edge.") { model.toggleViewfinder() }
+                          tip: "Shows where the camera focused, as its own frame, and the camera's settings along the bottom edge.") { model.toggleViewfinder() }
                 if !model.toneInInspector {
                     ActionRow(icon: .symbol("slider.horizontal.3"), title: "Tone", key: "T", checked: model.showTonePanel,
                               tip: "Sliders, presets and Auto to judge a frame that is too dark, too bright or flat. Nothing is written to the photo.") { model.toggleTonePanel() }
@@ -5527,7 +5557,7 @@ enum KeyList {
                   ("Z", "Actual size (in full screen)"), ("⌘=  ⌘−  ⌘0", "Zoom in, out, to fit (full screen)"), ("F", "Focus point (in full screen)"), ("Tab", "Developed RAW (in full screen)"),
                   ("Esc", "Back to the grid")]),
         ("Tone and viewfinder (in full screen)", [("T", "Tone panel: sliders, presets, Auto"), ("O", "Show the original"),
-                  ("V", "Viewfinder: focus brackets and the camera's settings")]),
+                  ("V  G", "Viewfinder: the focus frame and the camera's settings")]),
         ("Files", [("A", "Open in Affinity"), ("⇧⌘R", "Show in Finder"), ("⌘⌫", "Move marked photos to the Trash"), ("⌘Z", "Undo")]),
         ("Filters", [("⌘1 – ⌘5", "All, Unmarked, Kept, To Remove, To Edit")]),
     ]
@@ -6121,7 +6151,7 @@ struct ContentView: View {
             case "a": model.openInAffinity()
             case "e": model.toggleEdit()
             case "f": if model.loupe { model.zoomToFocus() } else { model.loupe = true; model.zoomToFocus() }
-            case "g": model.showFocus.toggle()
+            case "g": model.toggleViewfinder()      // G, the focus frame's old key, is the same switch now
             case "i": model.toggleDetails()
             case "z": if model.loupe { model.toggleZoom() } else { model.loupe = true; model.actualSize = true }
             case "s": withAnimation(Motion.stack) { model.toggleStack() }
