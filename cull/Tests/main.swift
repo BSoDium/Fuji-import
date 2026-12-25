@@ -1112,7 +1112,52 @@ test("tone: steps stay in range, round cleanly, and a neutral tone isn't stored"
     check(Tone().nudged(.exposure, -1).exposure == -0.25, "exposure steps a quarter EV")
     check(Tone().nudged(.exposure, -1).nudged(.exposure, 1).isNeutral, "up and down returns to neutral")
     check(Tone().nudged(.exposure, 1).describe(.exposure) == "Exposure +0.25 EV", Tone().nudged(.exposure, 1).describe(.exposure))
-    check(!Tone.quickFix.isNeutral && Tone.quickFix.highlights <= 0, "quick fix")
+    check(Tone.presets.map { $0.name } == ["Night", "Underexposed", "Overexposed", "Backlit"], "four presets")
+    for preset in Tone.presets {
+        let (name, p) = (preset.name, preset.tone)
+        check(!p.isNeutral && p.highlights <= 0, "\(name) is a real fix")
+        check(Tone.Adjust.allCases.allSatisfy { Tone.range($0).contains(p.value($0)) }, "\(name) stays in range")
+        check(p.presetName == name, "\(name) is recognised")
+    }
+    check(Tone.presets[0].tone.setting(.shadows, to: 0.3).presetName == nil, "a moved slider leaves the preset")
+    check(Tone().setting(.exposure, to: 9).exposure == 2 && Tone().setting(.highlights, to: 0.5).isNeutral, "sliders stay in range")
+    check(Tone().setting(.shadows, to: 0.123456).shadows == 0.12, "slider values round to hundredths")
+}
+
+/// A made-up picture of grey values for Auto: `n` pixels with the given darkest, middle and lightest values.
+func lumaSet(dark: Double, mid: Double, bright: Double, n: Int = 1000) -> [UInt8] {
+    (0..<n).map { i in
+        let f = Double(i) / Double(n - 1)
+        let v = f < 0.5 ? dark + (mid - dark) * f * 2 : mid + (bright - mid) * (f - 0.5) * 2
+        return UInt8(min(max(v * 255, 0), 255).rounded())
+    }
+}
+
+test("tone: auto brightens a dark frame, pulls a bright one down, leaves an even one alone") {
+    let even = Tone.auto(luma: lumaSet(dark: 0.12, mid: 0.42, bright: 0.9))
+    check(even.isNeutral, "an even frame needs nothing: \(even)")
+    let dark = Tone.auto(luma: lumaSet(dark: 0.0, mid: 0.12, bright: 0.5))
+    check(dark.exposure > 0.3 && dark.shadows > 0, "a dark frame is brightened and lifted: \(dark)")
+    let bright = Tone.auto(luma: lumaSet(dark: 0.5, mid: 0.8, bright: 1.0))
+    check(bright.exposure < 0 && bright.highlights < 0, "a bright frame comes down: \(bright)")
+    let flat = Tone.auto(luma: lumaSet(dark: 0.35, mid: 0.45, bright: 0.6))
+    check(flat.contrast > 0, "a flat frame gets contrast: \(flat)")
+    check(Tone.auto(luma: []).isNeutral, "nothing to look at")
+    check(Tone.Adjust.allCases.allSatisfy { Tone.range($0).contains(dark.value($0)) }, "inside the sliders' ranges")
+}
+
+test("viewfinder: the readout says what a camera's does") {
+    check(Viewfinder.shutter(1.0 / 250) == "1/250" && Viewfinder.shutter(2) == "2\"" && Viewfinder.shutter(0.5) == "1/2" && Viewfinder.shutter(1.3) == "1.3\"", "shutter")
+    check(Viewfinder.aperture(5.6) == "F5.6" && Viewfinder.aperture(8) == "F8", "aperture")
+    check(Viewfinder.iso(400) == "ISO 400" && Viewfinder.focal(23.0) == "23MM" && Viewfinder.focal(15.9) == "16MM", "iso, focal length")
+    check(Viewfinder.bias(0) == "±0" && Viewfinder.bias(0.67) == "+0.7" && Viewfinder.bias(-1.33) == "-1.3" && Viewfinder.bias(0.02) == "±0", "bias in thirds")
+    check(Viewfinder.biasTick(0) == 9 && Viewfinder.biasTick(-3) == 0 && Viewfinder.biasTick(3) == 18 && Viewfinder.biasTick(4) == nil, "scale position")
+    check(Viewfinder.exposure(ShotData(shutter: 0.004, aperture: 5.6, iso: 800)) == ["1/250", "F5.6", "ISO 800"], "order")
+    check(Viewfinder.exposure(ShotData(aperture: 2)) == ["F2"] && ShotData().isEmpty, "missing values are left out")
+    check(Viewfinder.focusMode(FocusContext()) == "AF-S", "single point")
+    check(Viewfinder.focusMode(FocusContext(continuous: true, areaMode: 2)) == "AF-C WIDE", "wide tracking")
+    check(Viewfinder.focusMode(FocusContext(manual: true)) == "MF", "manual")
+    check(Viewfinder.focusMode(FocusContext(known: false)) == nil && Viewfinder.focusMode(nil) == nil, "unknown says nothing")
 }
 
 test("tone store: kept per folder in its own file, never in the marks file") {
@@ -1120,16 +1165,16 @@ test("tone store: kept per folder in its own file, never in the marks file") {
     try fm.createDirectory(at: dir, withIntermediateDirectories: true)
     let store = ToneStore(url: dir.appendingPathComponent("tone.json"))
     let a = dir.appendingPathComponent("A"), b = dir.appendingPathComponent("B")
-    try store.save(["x": Tone.quickFix], for: a)
+    try store.save(["x": Tone.presets[0].tone], for: a)
     try store.save(["y": Tone().nudged(.exposure, 1)], for: b)
-    check(store.load(for: a)["x"] == Tone.quickFix && store.load(for: a)["y"] == nil, "folder A")
+    check(store.load(for: a)["x"] == Tone.presets[0].tone && store.load(for: a)["y"] == nil, "folder A")
     check(store.load(for: b)["y"]?.exposure == 0.25, "folder B")
     try store.save([:], for: a)
     check(store.load(for: a).isEmpty && !store.load(for: b).isEmpty, "clearing A leaves B")
     check(!fm.fileExists(atPath: dir.appendingPathComponent("marks.json").path), "no marks file touched")
     try Data("not json".utf8).write(to: store.url)
     var threw = false
-    do { try store.save(["x": Tone.quickFix], for: a) } catch { threw = true }
+    do { try store.save(["x": Tone.presets[0].tone], for: a) } catch { threw = true }
     check(threw, "a damaged file is not written over")
 }
 

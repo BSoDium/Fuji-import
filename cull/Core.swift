@@ -736,10 +736,57 @@ struct Tone: Codable, Equatable, Hashable {
 
     var isNeutral: Bool { self == Tone() }
 
-    /// What T does: the usual first fixes for a flat or dark RAW.
-    static let quickFix = Tone(exposure: 0, shadows: 0.5, highlights: -0.4, contrast: 0.15, vibrance: 0.15)
+    /// The presets in the tone panel: where a photo of that kind usually starts. Starting points to judge a frame by,
+    /// not a look: the sliders move from here.
+    struct Preset: Identifiable {
+        let name: String
+        let symbol: String      // SF Symbol
+        let tone: Tone
+        var id: String { name }
+    }
+    static let presets: [Preset] = [
+        Preset(name: "Night", symbol: "moon.stars", tone: Tone(exposure: 0.5, shadows: 0.6, highlights: -0.3, contrast: -0.1, vibrance: 0.1)),
+        Preset(name: "Underexposed", symbol: "sun.min", tone: Tone(exposure: 1.0, shadows: 0.4, highlights: -0.2, contrast: 0, vibrance: 0.1)),
+        Preset(name: "Overexposed", symbol: "sun.max", tone: Tone(exposure: -0.75, shadows: 0, highlights: -0.7, contrast: 0.1, vibrance: 0)),
+        Preset(name: "Backlit", symbol: "sun.horizon", tone: Tone(exposure: 0.25, shadows: 0.8, highlights: -0.5, contrast: 0.1, vibrance: 0.1)),
+    ]
 
-    private static func range(_ a: Adjust) -> ClosedRange<Double> {
+    /// The preset these values are exactly, if any (the panel marks it).
+    var presetName: String? { Tone.presets.first { $0.tone == self }?.name }
+
+    /// Auto: from a small grey copy of the picture (0 = black, 255 = white, as displayed), the fixes a quick look would
+    /// make. Exposure moves the middle grey toward a mid tone, shadows lift when much of the frame is near black,
+    /// highlights come down when much is near white, and a flat frame gets contrast. Neutral for an even frame.
+    static func auto(luma: [UInt8]) -> Tone {
+        guard luma.count >= 16 else { return Tone() }
+        var hist = [Int](repeating: 0, count: 256)
+        for v in luma { hist[Int(v)] += 1 }
+        let n = Double(luma.count)
+        func percentile(_ q: Double) -> Double {
+            var acc = 0.0
+            for (i, c) in hist.enumerated() { acc += Double(c); if acc / n >= q { return Double(i) / 255 } }
+            return 1
+        }
+        let median = max(percentile(0.5), 0.02)
+        let dark = Double(hist[0...30].reduce(0, +)) / n         // under about 12%
+        let bright = Double(hist[240...255].reduce(0, +)) / n    // over about 94%
+        let range = percentile(0.99) - percentile(0.01)
+        // Middle grey as light, 0.42 as displayed (a touch under the middle: a photo is judged a little dim).
+        var ev = log2(pow(0.42, 2.2) / pow(median, 2.2)) * 0.7
+        ev = min(max(ev, -1.5), 1.5)
+        if abs(ev) < 0.2 { ev = 0 }
+        var t = Tone()
+        t.exposure = (ev * 20).rounded() / 20
+        // Brightening shows the dark parts too, so only what is still dark after it asks for lifting.
+        let lift = ev > 0 ? dark * 0.6 : dark
+        t.shadows = lift > 0.08 ? (min(0.8, lift * 1.6) * 10).rounded() / 10 : 0
+        t.highlights = bright > 0.04 ? -(min(0.8, bright * 3) * 10).rounded() / 10 : 0
+        t.contrast = range < 0.7 ? (min(0.3, (0.7 - range) * 0.8) * 10).rounded() / 10 : 0
+        t.vibrance = t.isNeutral ? 0 : 0.1
+        return t
+    }
+
+    static func range(_ a: Adjust) -> ClosedRange<Double> {
         switch a {
         case .exposure: return -2...2
         case .highlights: return -1...0
@@ -747,6 +794,24 @@ struct Tone: Codable, Equatable, Hashable {
         }
     }
     static func step(_ a: Adjust) -> Double { a == .exposure ? 0.25 : 0.1 }
+
+    /// The slider's name in the panel.
+    static func title(_ a: Adjust) -> String { a.rawValue.capitalized }
+
+    /// A slider's value moved to `v`, kept in range and rounded to hundredths.
+    func setting(_ a: Adjust, to v: Double) -> Tone {
+        let r = Tone.range(a)
+        let x = (min(max(v, r.lowerBound), r.upperBound) * 100).rounded() / 100
+        var t = self
+        switch a {
+        case .exposure: t.exposure = x
+        case .shadows: t.shadows = x
+        case .highlights: t.highlights = x
+        case .contrast: t.contrast = x
+        case .vibrance: t.vibrance = x
+        }
+        return t
+    }
 
     func value(_ a: Adjust) -> Double {
         switch a {
@@ -1605,6 +1670,59 @@ struct SyncSummary: Equatable {
         if let e = states.first(where: \.isError) { return e }
         if let p = states.first(where: \.isPending) { return p }
         return states.first
+    }
+}
+
+// MARK: - Viewfinder readout
+
+/// What the camera recorded about the shot, for the viewfinder readout over the photo (any field may be missing).
+struct ShotData: Equatable {
+    var shutter: Double?        // seconds
+    var aperture: Double?       // f-number
+    var iso: Int?
+    var bias: Double?           // exposure compensation, EV
+    var focalLength: Double?    // mm
+
+    var isEmpty: Bool { shutter == nil && aperture == nil && iso == nil && bias == nil && focalLength == nil }
+}
+
+/// The words of the readout, in the plain upper-case a camera's viewfinder uses. Kept apart from how they are drawn.
+enum Viewfinder {
+    static func shutter(_ s: Double) -> String {
+        guard s > 0 else { return "" }
+        if s >= 1 { return s == s.rounded() ? "\(Int(s))\"" : String(format: "%.1f\"", s) }
+        return "1/\(Int((1 / s).rounded()))"
+    }
+    static func aperture(_ f: Double) -> String { f == f.rounded() ? "F\(Int(f))" : String(format: "F%.1f", f) }
+    static func iso(_ v: Int) -> String { "ISO \(v)" }
+    static func focal(_ mm: Double) -> String { "\(Int(mm.rounded()))MM" }
+    static func bias(_ ev: Double) -> String {
+        let r = (ev * 3).rounded() / 3     // cameras step in thirds
+        if abs(r) < 0.05 { return "±0" }
+        return String(format: "%@%.1f", r > 0 ? "+" : "-", abs(r))
+    }
+
+    /// The camera's focus mode and area as the viewfinder would name it: "AF-S", "AF-C", "AF-C WIDE", "MF". nil when the
+    /// file doesn't say.
+    static func focusMode(_ c: FocusContext?) -> String? {
+        guard let c else { return nil }
+        if c.manual { return "MF" }
+        guard c.known else { return nil }
+        var s = c.continuous ? "AF-C" : "AF-S"
+        switch c.areaMode { case 1?: s += " ZONE"; case 2?: s += " WIDE"; default: break }
+        if c.faces > 0 { s += " FACE" }
+        return s
+    }
+
+    /// The three values in the middle of the readout, in the order of a camera's: shutter, aperture, ISO.
+    static func exposure(_ d: ShotData) -> [String] {
+        [d.shutter.map(shutter), d.aperture.map(aperture), d.iso.map(iso)].compactMap { $0 }.filter { !$0.isEmpty }
+    }
+
+    /// Where the exposure compensation marker sits on the scale of -3...+3 EV in thirds: 0...18, nil outside the scale.
+    static func biasTick(_ ev: Double) -> Int? {
+        let t = Int((ev * 3).rounded()) + 9
+        return (0...18).contains(t) ? t : nil
     }
 }
 
