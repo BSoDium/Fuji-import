@@ -6,6 +6,9 @@ name: README pictures
 
 on:
   workflow_dispatch:
+  push:
+    branches: ['claude/project-thread-7gyxpj']
+    paths: ['.github/workflows/readme-shots.yml']
 
 permissions:
   contents: read
@@ -68,6 +71,43 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/shots"
           find . -name '*.png' | sort | while read -r f; do
+            base64 -i "$f" | tr -d '\n' | fold -w 60000 | awk -v n="$f" '{ print "IMG " n " " NR " " $0 }'
+          done
+          echo "IMG-END"
+
+  film:
+    name: Fuji Import progress window, filmed (macOS 27, light and dark)
+    runs-on: xcode-27
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build
+        run: |
+          # Motion on (the runner has Reduce Motion on, which would turn the window's animation off).
+          defaults write com.apple.universalaccess reduceMotion -bool false || sudo defaults write "$HOME/Library/Preferences/com.apple.universalaccess" reduceMotion -bool false || true
+          defaults write com.apple.Accessibility ReduceMotionEnabled -bool false || true
+          killall cfprefsd universalaccessd || true; sleep 2
+          app/dev-bundle.sh "$RUNNER_TEMP/Fuji Import.app"
+      - name: A sharp (2x) screen
+        run: |
+          clang -fobjc-arc -framework AppKit -framework CoreGraphics tools/hidpi.m -o "$RUNNER_TEMP/hidpi"
+          (nohup "$RUNNER_TEMP/hidpi" > "$RUNNER_TEMP/hidpi.log" 2>&1 &)
+          sleep 5; cat "$RUNNER_TEMP/hidpi.log"
+          screencapture -x "$RUNNER_TEMP/s.png" && sips -g pixelWidth "$RUNNER_TEMP/s.png"
+      - name: Film, light then dark
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          export DEMO_FILES=30 DEMO_DELAY=0.22 DEMO_PAUSE=1.2
+          defaults delete -g AppleInterfaceStyle 2>/dev/null || true; sleep 2
+          tests/status-film.sh "$RUNNER_TEMP/Fuji Import.app" "$RUNNER_TEMP/out/import-light.mov" 24
+          defaults write -g AppleInterfaceStyle Dark; sleep 3
+          tests/status-film.sh "$RUNNER_TEMP/Fuji Import.app" "$RUNNER_TEMP/out/import-dark.mov" 24
+          defaults delete -g AppleInterfaceStyle || true
+      - name: Films in the log (base64 in chunks)
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP/out"
+          for f in $(find . -type f -size -30M | sort); do
             base64 -i "$f" | tr -d '\n' | fold -w 60000 | awk -v n="$f" '{ print "IMG " n " " NR " " $0 }'
           done
           echo "IMG-END"
