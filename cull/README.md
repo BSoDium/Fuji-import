@@ -45,6 +45,7 @@ Photos that came in since you last sorted are **new**. By default they come firs
 | E | To Edit: a flag on a kept photo. On a photo with no mark it keeps it (Keep Both) too, and one ⌘Z takes both back. Delete both takes it off, and so does clearing the mark |
 | ⌘⌫ | Move everything marked to the Trash, after a summary that lists the files |
 | ⌘Z | Undo the last mark, or put back the files of the last ⌘⌫ (until you quit: undo isn't kept between launches) |
+| ⌘] / ⌘[ | Turn the photo (or every selected photo) a quarter turn right / left, for cameras that write no orientation (the Kodak Charmera). Only how Fuji Keep shows it: kept in `adjustments.json` beside the marks, never in the file or on the card. Photo ▸ Assign Camera names the camera for photos that don't say (shown in Details as "Kodak Charmera (assigned)") |
 | I or ⌘I | Details panel: exposure, lens, focal length, ISO, date, focus point, and each file's size and Nextcloud state |
 | Home / End | First / last photo |
 | ⌘= ⌘− ⌘0 | Large view: zoom in (100%) / out / to fit |

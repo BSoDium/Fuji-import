@@ -12,6 +12,7 @@ enum Demo {
     static var trash: URL { root.appendingPathComponent("Trash") }
     static var marks: MarkStore { MarkStore(url: root.appendingPathComponent("marks.json")) }
     static var trashLog: TrashLog { TrashLog(url: root.appendingPathComponent("trash-log.jsonl")) }
+    static var adjustments: AdjustStore { AdjustStore(url: root.appendingPathComponent("adjustments.json")) }
     static var review: ReviewStore { ReviewStore(url: root.appendingPathComponent("sorted.json")) }
     static let photoCount = 1500
     static let firstFrame = 2001

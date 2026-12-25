@@ -721,6 +721,102 @@ struct MarkStore {
     }
 }
 
+// MARK: - Rotation and camera labels
+
+/// Quarter turns, clockwise, on top of whatever orientation the file records. Some cameras (the Kodak Charmera) write
+/// none, so their portraits lie on their side; the turn is kept beside the marks and never written into a file.
+enum Turn {
+    static func normal(_ q: Int) -> Int { ((q % 4) + 4) % 4 }
+
+    /// A point in an upright image (0...1, y down) where it lands after `q` clockwise quarter turns.
+    static func point(_ p: CGPoint, turns q: Int) -> CGPoint {
+        switch normal(q) {
+        case 1: return CGPoint(x: 1 - p.y, y: p.x)
+        case 2: return CGPoint(x: 1 - p.x, y: 1 - p.y)
+        case 3: return CGPoint(x: p.y, y: 1 - p.x)
+        default: return p
+        }
+    }
+
+    static func size(_ s: CGSize, turns q: Int) -> CGSize { normal(q) % 2 == 1 ? CGSize(width: s.height, height: s.width) : s }
+
+    /// How the Details panel says it; nil when the photo is as the camera wrote it.
+    static func label(_ q: Int) -> String? {
+        switch normal(q) { case 1: return "Turned right"; case 2: return "Upside down"; case 3: return "Turned left"; default: return nil }
+    }
+}
+
+extension FocusArea {
+    func turned(_ q: Int) -> FocusArea {
+        FocusArea(center: Turn.point(center, turns: q), size: size.map { Turn.size($0, turns: q) })
+    }
+}
+
+/// The turn of each photo on screen, by file path, for the code that decodes images off the main thread. The model
+/// sets it whenever the turns change; a cached picture is keyed by it, so a turned photo never shows its old pose.
+final class Rotations: @unchecked Sendable {
+    static let shared = Rotations()
+    private let lock = NSLock()
+    private var byPath: [String: Int] = [:]
+
+    func turns(_ url: URL) -> Int { lock.lock(); defer { lock.unlock() }; return byPath[url.path] ?? 0 }
+    func replace(_ all: [String: Int]) { lock.lock(); byPath = all; lock.unlock() }
+}
+
+/// What was set on one photo: a turn and/or a camera name, valid while its files are as they were (Photo.signature).
+struct PhotoAdjust: Codable, Equatable {
+    var turns: Int = 0
+    var camera: String?
+    var files: String
+    var isEmpty: Bool { Turn.normal(turns) == 0 && camera == nil }
+}
+
+/// Everything adjustments.json holds: the camera names you have used, whether one is used for new photos that have
+/// no camera of their own, and per folder the photos' turns and camera names.
+struct Adjustments: Codable, Equatable {
+    var known: [String] = []
+    var fallback: String?
+    var folders: [String: [String: PhotoAdjust]] = [:]
+
+    mutating func learn(_ camera: String) {
+        guard !known.contains(camera) else { return }
+        known.append(camera)
+    }
+}
+
+struct AdjustStore {
+    let url: URL
+
+    static var standard: AdjustStore { AdjustStore(url: AppSupport.dir.appendingPathComponent("adjustments.json")) }
+
+    /// nil when the file exists but can't be read: saving then sets it aside instead of writing over it.
+    func load() -> Adjustments? {
+        guard FileManager.default.fileExists(atPath: url.path) else { return Adjustments() }
+        guard let data = try? Data(contentsOf: url), let a = try? JSONDecoder().decode(Adjustments.self, from: data) else { return nil }
+        return a
+    }
+
+    func save(_ a: Adjustments) throws {
+        if FileManager.default.fileExists(atPath: url.path), load() == nil {
+            let aside = url.deletingLastPathComponent()
+                .appendingPathComponent("adjustments-unreadable-\(Int(Date().timeIntervalSince1970)).json")
+            try FileManager.default.moveItem(at: url, to: aside)
+        }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try enc.encode(a).write(to: url, options: .atomic)
+    }
+
+    /// The photos' adjustments in a folder that still apply: a photo whose files changed since (a different picture
+    /// that took the same name) keeps nothing.
+    static func valid(_ saved: [String: PhotoAdjust], photos: [Photo]) -> [String: PhotoAdjust] {
+        var out: [String: PhotoAdjust] = [:]
+        for p in photos { if let a = saved[p.id], a.files == p.signature, !a.isEmpty { out[p.id] = a } }
+        return out
+    }
+}
+
 // MARK: - Trash log
 
 /// Every file moved to the Trash, appended to a log that survives quitting (⌘Z doesn't, and the Finder's Put Back

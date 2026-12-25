@@ -19,7 +19,10 @@ final class Previews: @unchecked Sendable {
     /// of tiles, and running them all at once only makes every one of them late.
     private let gate = DecodeGate(width: max(2, min(6, ProcessInfo.processInfo.activeProcessorCount / 2)))
 
-    private static func key(_ url: URL, _ maxPixels: Int) -> NSString { "\(url.path)#\(maxPixels)" as NSString }
+    /// Keyed by the photo's turn too, so a photo you turned is decoded again and the old pose is never drawn.
+    private static func key(_ url: URL, _ maxPixels: Int, turns: Int? = nil) -> NSString {
+        "\(url.path)#\(maxPixels)@\(Turn.normal(turns ?? Rotations.shared.turns(url)))" as NSString
+    }
 
     /// The image if it is already decoded: a tile that scrolls back into view shows it in its first frame, with no
     /// spinner and no task.
@@ -32,11 +35,12 @@ final class Previews: @unchecked Sendable {
     private let backdrops: NSCache<NSString, CGImage> = { let c = NSCache<NSString, CGImage>(); c.countLimit = 3000; return c }()
     private let blurContext = CIContext(options: [.cacheIntermediates: false])
 
-    func cachedBackdrop(_ url: URL) -> CGImage? { backdrops.object(forKey: url.path as NSString) }
+    private static func backdropKey(_ url: URL) -> NSString { "\(url.path)@\(Turn.normal(Rotations.shared.turns(url)))" as NSString }
+    func cachedBackdrop(_ url: URL) -> CGImage? { backdrops.object(forKey: Self.backdropKey(url)) }
 
     /// The blurred photo for the chips of `url`'s tile, made from its thumbnail off the main thread (once per photo).
     func backdrop(_ url: URL, from thumbnail: CGImage) async -> CGImage? {
-        let key = url.path as NSString
+        let key = Self.backdropKey(url)
         if let hit = backdrops.object(forKey: key) { return hit }
         let ctx = blurContext
         let made: CGImage? = await Task.detached(priority: .utility) { Self.blurred(thumbnail, ctx) }.value
@@ -69,7 +73,8 @@ final class Previews: @unchecked Sendable {
     /// already on this Mac, so drawing a tile never downloads one. A request whose tile has scrolled away before its
     /// turn (the calling task is cancelled) is dropped without reading the file.
     func image(_ url: URL, maxPixels: Int, rawOnly: Bool = false) async -> CGImage? {
-        let key = Self.key(url, maxPixels)
+        let turns = Rotations.shared.turns(url)
+        let key = Self.key(url, maxPixels, turns: turns)
         if let hit = cache.object(forKey: key) { return hit }
         guard await gate.enter() else { return nil }
         defer { Task { await gate.leave() } }
@@ -86,10 +91,30 @@ final class Previews: @unchecked Sendable {
                 kCGImageSourceThumbnailMaxPixelSize: maxPixels,
                 kCGImageSourceShouldCacheImmediately: true,
             ]
-            return CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
+            guard let decoded = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
+            return decoded.turned(clockwise: turns)
         }.value
         if let img { cache.setObject(img, forKey: key, cost: img.bytesPerRow * img.height) }
         return img
+    }
+}
+
+extension CGImage {
+    /// The picture turned by `q` clockwise quarter turns (nil only if a bitmap can't be made); self for none.
+    func turned(clockwise q: Int) -> CGImage? {
+        let t = Turn.normal(q)
+        if t == 0 { return self }
+        let (w, h) = (width, height)
+        let (outW, outH) = t == 2 ? (w, h) : (h, w)
+        var space = colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!
+        if space.model != .rgb { space = CGColorSpace(name: CGColorSpace.sRGB)! }
+        guard let ctx = CGContext(data: nil, width: outW, height: outH, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        ctx.interpolationQuality = .high
+        ctx.translateBy(x: CGFloat(outW) / 2, y: CGFloat(outH) / 2)
+        ctx.rotate(by: -CGFloat.pi / 2 * CGFloat(t))      // CoreGraphics turns counter-clockwise for positive angles
+        ctx.draw(self, in: CGRect(x: -CGFloat(w) / 2, y: -CGFloat(h) / 2, width: CGFloat(w), height: CGFloat(h)))
+        return ctx.makeImage()
     }
 }
 
@@ -134,6 +159,8 @@ struct PreviewImage: View {
     var onBackdrop: ((CGImage?) -> Void)? = nil
     @State private var image: CGImage?
     @State private var failed = false
+    /// Redraws the tile when a photo is turned (the decode itself is keyed by the turn).
+    @ObservedObject private var turnSignal = RotationSignal.shared
     /// Slow enough that a spinner is worth showing: a tile that fills in within 200 ms never shows one.
     @State private var waited = false
 
@@ -156,7 +183,7 @@ struct PreviewImage: View {
             }
         }
         .animation(.easeOut(duration: 0.15), value: waited)
-        .task(id: "\(url?.path ?? "")#\(maxPixels)") {
+        .task(id: "\(url?.path ?? "")#\(maxPixels)@\(url.map { Rotations.shared.turns($0) } ?? 0)") {
             waited = false
             let grace = Task { try? await Task.sleep(nanoseconds: 200_000_000); if !Task.isCancelled { waited = true } }
             defer { grace.cancel() }
@@ -174,6 +201,12 @@ struct PreviewImage: View {
             if let img, let b = await Previews.shared.backdrop(url, from: img) { onBackdrop(b) } else { onBackdrop(nil) }
         }
     }
+}
+
+/// Bumped when a photo is turned, for the views that draw it.
+final class RotationSignal: ObservableObject {
+    static let shared = RotationSignal()
+    @Published var revision = 0
 }
 
 // MARK: - Model
@@ -482,6 +515,7 @@ final class CullModel: ObservableObject {
     /// Photos to edit later (E): the To Edit view.
     @Published private(set) var toEdit: Set<String> = [] { didSet { layoutRevision &+= 1 } }
     private var reviewStore = ReviewStore.standard
+    private var adjustStore = AdjustStore.standard
     /// Set while the app picks a photo by itself (opening a folder, a filter), which isn't looking at it.
     private var autoSelecting = false
     @Published var newStyle = NewStyle(rawValue: UserDefaults.standard.string(forKey: "newStyle") ?? "") ?? .sections {
@@ -751,6 +785,7 @@ final class CullModel: ObservableObject {
         session = Session(folder: url, saved: store.load(for: url))
         if remember { UserDefaults.standard.set(url.path, forKey: Self.lastFolderKey) }
         sortedIDs = []; toEdit = []
+        loadAdjustments()
         reload()
         loadReview()
         selectStart()
@@ -874,6 +909,7 @@ final class CullModel: ObservableObject {
             status = "Can't read \(s.folder.lastPathComponent): \(error.localizedDescription)"
         }
         sync()
+        applyAdjustments()
         keepSelectionVisible()
         refreshCloud()
     }
@@ -1307,6 +1343,114 @@ final class CullModel: ObservableObject {
         for j in [i + 1, i - 1] where v.indices.contains(j) {
             if let url = v[j].jpeg { Task.detached(priority: .utility) { _ = await FullImages.shared.jpeg(url) } }
         }
+    }
+
+    // MARK: Rotation and camera labels
+
+    /// What you set on photos the camera left bare (no orientation, no model): kept in adjustments.json beside the
+    /// marks, never in a photo file or on the card.
+    private var adjustments = Adjustments()
+    @Published private(set) var adjust: [String: PhotoAdjust] = [:]
+    @Published private(set) var knownCameras: [String] = []
+    @Published private(set) var fallbackCamera: String?
+
+    func turns(_ id: String) -> Int { Turn.normal(adjust[id]?.turns ?? 0) }
+    /// Changes whenever a turn or a camera name does, for what is worked out from them.
+    private(set) var adjustRevision = 0
+
+    /// The camera name set on the selected photo, if any (the one a menu ticks).
+    var assignedCamera: String? { selected.flatMap { adjust[$0.id]?.camera } }
+
+    private func loadAdjustments() {
+        adjustments = adjustStore.load() ?? Adjustments()     // a damaged file is set aside at the next save
+        knownCameras = adjustments.known
+        fallbackCamera = adjustments.fallback
+        applyAdjustments()
+    }
+
+    /// Keeps the adjustments that still fit the photos on disk and tells the image code about the turns.
+    private func applyAdjustments() {
+        let saved = folder.flatMap { adjustments.folders[$0.standardizedFileURL.path] } ?? [:]
+        adjust = AdjustStore.valid(saved, photos: photos)
+        adjustRevision &+= 1
+        syncRotations()
+    }
+
+    private func syncRotations() {
+        var byPath: [String: Int] = [:]
+        for p in photos { let t = turns(p.id); if t != 0 { for u in p.members { byPath[u.path] = t } } }
+        Rotations.shared.replace(byPath)
+        RotationSignal.shared.revision &+= 1
+    }
+
+    /// The photos a turn or a camera goes on: the whole selection, or the photo in focus.
+    private var adjustTargets: [String] { bulk ? selectedPhotoIDs : (selected.map { [$0.id] } ?? []) }
+
+    private func change(_ ids: [String], _ edit: (inout PhotoAdjust) -> Void) {
+        guard let f = folder else { return }
+        var all = adjust
+        for id in ids {
+            guard let p = photo(id) else { continue }
+            var a = all[id] ?? PhotoAdjust(files: p.signature)
+            a.files = p.signature
+            edit(&a)
+            all[id] = a.isEmpty ? nil : a
+        }
+        adjust = all
+        adjustRevision &+= 1
+        adjustments.folders[f.standardizedFileURL.path] = all.isEmpty ? nil : all
+        persistAdjustments()
+        syncRotations()
+    }
+
+    private func persistAdjustments() {
+        adjustments.known = knownCameras
+        adjustments.fallback = fallbackCamera
+        do { try adjustStore.save(adjustments) } catch { status = "Couldn't save the change: \(error.localizedDescription)" }
+    }
+
+    /// ⌘] and ⌘[: turn the photo, or all the selected photos, a quarter turn. Only how Fuji Keep shows them.
+    func rotate(clockwise q: Int) {
+        let ids = adjustTargets
+        guard !trashBusy, !ids.isEmpty else { return }
+        change(ids) { $0.turns = Turn.normal($0.turns + q) }
+        let n = ids.count
+        status = n == 1 ? "\(photo(ids[0])?.stem ?? "Photo") turned \(q > 0 ? "right" : "left"). Only here: the file isn't changed."
+                        : "\(n) photos turned \(q > 0 ? "right" : "left"). Only here: the files aren't changed."
+    }
+
+    /// Sets the camera name shown for the photo, or all the selected photos (nil removes it).
+    func assignCamera(_ name: String?) {
+        let ids = adjustTargets
+        guard !trashBusy, !ids.isEmpty else { return }
+        if let name, !knownCameras.contains(name) { knownCameras.append(name) }
+        change(ids) { $0.camera = name }
+        let what = ids.count == 1 ? (photo(ids[0])?.stem ?? "Photo") : "\(ids.count) photos"
+        status = name.map { "\(what): camera set to \($0). Only here: the file isn't changed." } ?? "\(what): assigned camera removed."
+    }
+
+    /// Photos without a camera name of their own (and none set on them) show this one.
+    func setFallbackCamera(_ name: String?) {
+        fallbackCamera = name
+        adjustRevision &+= 1
+        persistAdjustments()
+        RotationSignal.shared.revision &+= 1
+    }
+
+    func promptNewCamera() {
+        guard !adjustTargets.isEmpty else { return }
+        let alert = NSAlert()
+        alert.messageText = "Which camera took these photos?"
+        alert.informativeText = "Fuji Keep shows the name in the details of photos that don't say. The files aren't changed."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        field.placeholderString = "Kodak Charmera"
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Assign")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !name.isEmpty { assignCamera(name) }
     }
 
     // MARK: Marks
@@ -1870,6 +2014,7 @@ final class CullModel: ObservableObject {
     private func enterDemo() {
         store = Demo.marks
         reviewStore = Demo.review
+        adjustStore = Demo.adjustments
         trasher = DemoTrash()
         trashLog = Demo.trashLog
         isDemo = true
@@ -1910,6 +2055,7 @@ final class CullModel: ObservableObject {
         ReviewSaver.shared.flush()
         store = .standard
         reviewStore = .standard
+        adjustStore = .standard
         trasher = SystemTrash()
         trashLog = .standard
         isDemo = false
@@ -3322,12 +3468,14 @@ final class FullImages: @unchecked Sendable {
               let w = p[kCGImagePropertyPixelWidth] as? Int, let h = p[kCGImagePropertyPixelHeight] as? Int
         else { return nil }
         let o = p[kCGImagePropertyOrientation] as? Int ?? 1
-        return o >= 5 ? CGSize(width: h, height: w) : CGSize(width: w, height: h)
+        let upright = o >= 5 ? CGSize(width: h, height: w) : CGSize(width: w, height: h)
+        return Turn.size(upright, turns: Rotations.shared.turns(url))
     }
 
     /// The whole JPEG, upright, at full resolution.
     func jpeg(_ url: URL) async -> CGImage? {
-        let key = "jpeg:\(url.path)" as NSString
+        let turns = Rotations.shared.turns(url)
+        let key = "jpeg:\(url.path)@\(Turn.normal(turns))" as NSString
         if let hit = cache.object(forKey: key) { return hit }
         let img: CGImage? = await Task.detached(priority: .userInitiated) {
             guard let src = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
@@ -3339,7 +3487,7 @@ final class FullImages: @unchecked Sendable {
                 kCGImageSourceThumbnailMaxPixelSize: Int(max(size.width, size.height)),
                 kCGImageSourceShouldCacheImmediately: true,
             ]
-            return CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
+            return CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)?.turned(clockwise: turns)
         }.value
         if let img { cache.setObject(img, forKey: key, cost: img.bytesPerRow * img.height) }
         return img
@@ -3349,6 +3497,12 @@ final class FullImages: @unchecked Sendable {
     /// RAF's AF area, but only if the RAF is already on this Mac: reading an online-only file would make Nextcloud
     /// download it. nil if not recorded.
     static func focusArea(jpeg: URL?, raw: URL?) -> FocusArea? {
+        // Where the camera focused is recorded upright; a photo turned here has the frame turned with it.
+        guard let a = recordedFocusArea(jpeg: jpeg, raw: raw) else { return nil }
+        return a.turned((jpeg ?? raw).map { Rotations.shared.turns($0) } ?? 0)
+    }
+
+    private static func recordedFocusArea(jpeg: URL?, raw: URL?) -> FocusArea? {
         func properties(_ url: URL) -> [CFString: Any]? {
             guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
             return CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]
@@ -3380,6 +3534,7 @@ final class FullImages: @unchecked Sendable {
     static func sharpestSpot(_ url: URL) -> CGPoint? {
         guard let g = gray1600(url) else { return nil }
         return Sharpness.sharpestSpot(gray: g.0, width: g.1, height: g.2, tile: 48)
+            .map { Turn.point($0, turns: Rotations.shared.turns(url)) }
     }
 
     /// The sharpness score of a JPEG, measured on a 1600-pixel version (fine enough to tell a missed focus).
@@ -3411,13 +3566,14 @@ final class FullImages: @unchecked Sendable {
     /// The RAW developed by macOS (neutral settings, not Fujifilm's film simulation). Reading it makes Nextcloud
     /// download the whole RAF, so it is only called when asked for.
     func raw(_ url: URL) async -> CGImage? {
-        let key = "raw:\(url.path)" as NSString
+        let turns = Rotations.shared.turns(url)
+        let key = "raw:\(url.path)@\(Turn.normal(turns))" as NSString
         if let hit = cache.object(forKey: key) { return hit }
         let img: CGImage? = await Task.detached(priority: .userInitiated) {
             guard let filter = CIRAWFilter(imageURL: url), let out = filter.outputImage else { return nil }
             let ctx = CIContext(options: [.cacheIntermediates: false])
             return ctx.createCGImage(out, from: out.extent, format: .RGBA8,
-                                     colorSpace: CGColorSpace(name: CGColorSpace.displayP3))
+                                     colorSpace: CGColorSpace(name: CGColorSpace.displayP3))?.turned(clockwise: turns)
         }.value
         if let img { cache.setObject(img, forKey: key, cost: img.bytesPerRow * img.height) }
         return img
@@ -3694,8 +3850,8 @@ struct LoupePane: View {
                 .foregroundStyle(.white.opacity(0.85))
                 .background(Color(white: 0.1))
             }
-            .task(id: "\(p.id)#\(model.showRAW)") { await load(p) }
-            .task(id: p.id) {
+            .task(id: "\(p.id)#\(model.showRAW)#\(model.turns(p.id))") { await load(p) }
+            .task(id: "\(p.id)#\(model.turns(p.id))") {
                 model.requestSharpness(p)
                 let (jpeg, raw) = (p.jpeg, p.raw)
                 model.focusPoint = nil
@@ -3912,9 +4068,33 @@ struct BurstStrip: View {
 
 // MARK: - Details panel
 
+/// The cameras you have named, to pick one for the selected photos, and to name a new one. In the Photo menu and in
+/// the Details panel's Model row.
+struct CameraMenuItems: View {
+    @ObservedObject var model: CullModel
+
+    var body: some View {
+        ForEach(model.knownCameras, id: \.self) { name in
+            Toggle(name, isOn: Binding(get: { model.assignedCamera == name }, set: { _ in model.assignCamera(name) }))
+        }
+        if !model.knownCameras.isEmpty { Divider() }
+        Button("New Camera…") { model.promptNewCamera() }
+        if model.assignedCamera != nil { Button("Remove Assigned Camera") { model.assignCamera(nil) } }
+        if let fallback = model.fallbackCamera {
+            Divider()
+            Button("Stop Assuming \(fallback) for Other Photos") { model.setFallbackCamera(nil) }
+        } else if let name = model.assignedCamera {
+            Divider()
+            Button("Assume \(name) for Photos Without a Camera") { model.setFallbackCamera(name) }
+        }
+    }
+}
+
 struct DetailRow: Identifiable {
     let label: String
     let value: String
+    /// Drawn as a menu to pick the camera, for a photo that doesn't say which took it.
+    var assign = false
     var id: String { label }
 }
 
@@ -3927,7 +4107,8 @@ struct DetailSection: Identifiable {
 enum Details {
     /// Shooting details from the JPEG (or a RAF already on this Mac, for a RAW-only photo), and the files' sizes
     /// and cloud state. File sizes come from the file system: nothing is downloaded for them.
-    static func load(_ p: Photo, cloud: [URL: CloudState]) -> [DetailSection] {
+    static func load(_ p: Photo, cloud: [URL: CloudState], assigned: String? = nil, fallback: String? = nil,
+                     turns: Int = 0) -> [DetailSection] {
         var out: [DetailSection] = []
         let source = p.jpeg ?? p.raw.flatMap { FullImages.isLocal($0) ? $0 : nil }
         if let url = source, let src = CGImageSourceCreateWithURL(url as CFURL, nil),
@@ -3953,7 +4134,15 @@ enum Details {
             let make = (tiff[kCGImagePropertyTIFFMake] as? String ?? "").trimmingCharacters(in: .whitespaces)
             let model = (tiff[kCGImagePropertyTIFFModel] as? String ?? "").trimmingCharacters(in: .whitespaces)
             let camera = model.lowercased().hasPrefix(make.lowercased().prefix(4)) ? model : "\(make) \(model)"
-            if !camera.trimmingCharacters(in: .whitespaces).isEmpty { gear.append(.init(label: "Model", value: camera.capitalizedFujifilm)) }
+            if !camera.trimmingCharacters(in: .whitespaces).isEmpty {
+                gear.append(.init(label: "Model", value: camera.capitalizedFujifilm))
+            } else if let assigned {
+                gear.append(.init(label: "Model", value: "\(assigned) (assigned)"))
+            } else if let fallback {
+                gear.append(.init(label: "Model", value: "\(fallback) (assumed)", assign: true))
+            } else {
+                gear.append(.init(label: "Model", value: "Assign…", assign: true))
+            }
             if let lens = exif[kCGImagePropertyExifLensModel] as? String ?? aux["LensModel"] as? String {
                 gear.append(.init(label: "Lens", value: lens))
             }
@@ -3963,11 +4152,13 @@ enum Details {
             if let d = exif[kCGImagePropertyExifDateTimeOriginal] as? String { pic.append(.init(label: "Taken", value: prettyDate(d))) }
             if let w = props[kCGImagePropertyPixelWidth] as? Int, let h = props[kCGImagePropertyPixelHeight] as? Int {
                 let o = props[kCGImagePropertyOrientation] as? Int ?? 1
-                let (W, H) = o >= 5 ? (h, w) : (w, h)
+                let (uw, uh) = o >= 5 ? (h, w) : (w, h)
+                let (W, H) = Turn.normal(turns) % 2 == 1 ? (uh, uw) : (uw, uh)
                 pic.append(.init(label: "Size", value: "\(W) × \(H) (\(String(format: "%.1f", Double(W * H) / 1e6)) MP)"))
             }
+            if let r = Turn.label(turns) { pic.append(.init(label: "Rotation", value: r)) }
             let o = props[kCGImagePropertyOrientation] as? Int ?? 1
-            if let a = FocusPoint.area(exifAux: aux, orientation: o) {
+            if let a = FocusPoint.area(exifAux: aux, orientation: o)?.turned(turns) {
                 pic.append(.init(label: "Focus point", value: String(format: "%.0f%% across, %.0f%% down", a.center.x * 100, a.center.y * 100)))
             } else {
                 pic.append(.init(label: "Focus point", value: "Not recorded (F shows the sharpest area)"))
@@ -4226,6 +4417,15 @@ struct InfoPanel: View {
                                         Text(r.value).font(.subheadline).foregroundStyle(.secondary)
                                     }
                                     .frame(maxWidth: .infinity, alignment: .leading)
+                                } else if r.assign {
+                                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                                        Text(r.label).foregroundStyle(.secondary).fixedSize()
+                                        Spacer(minLength: 0)
+                                        Menu(r.value) { CameraMenuItems(model: model) }
+                                            .menuStyle(.borderlessButton).fixedSize()
+                                            .accessibilityHint("Choose which camera took this photo")
+                                    }
+                                    .font(.subheadline)
                                 } else {
                                     HStack(alignment: .firstTextBaseline, spacing: 12) {
                                         Text(r.label).foregroundStyle(.secondary).fixedSize()
@@ -4257,14 +4457,15 @@ struct InfoPanel: View {
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .task(id: "\(model.selection ?? "")#\(model.cloudRevision)") {
+        .task(id: "\(model.selection ?? "")#\(model.cloudRevision)#\(model.adjustRevision)") {
             guard let p = model.selected else { sections = []; return }
             // Holding an arrow key changes the photo thirty times a second: read a photo's details once it stays.
             try? await Task.sleep(for: .milliseconds(120))
             guard !Task.isCancelled else { return }
             let cloud = model.fileCloud
             if let url = p.raw ?? p.jpeg { editor = EditorApp.find(for: url) }
-            sections = await Task.detached { Details.load(p, cloud: cloud) }.value
+            let (camera, fallback, turns) = (model.adjust[p.id]?.camera, model.fallbackCamera, model.turns(p.id))
+            sections = await Task.detached { Details.load(p, cloud: cloud, assigned: camera, fallback: fallback, turns: turns) }.value
         }
     }
 }
@@ -4963,6 +5164,7 @@ enum KeyList {
                     ("Drag", "Select what the rectangle covers"), ("Esc", "Select one photo again")]),
         ("Look", [("Space", "Look closer"), ("S", "Open or close a stack"), ("I  ⌘I", "Details"), ("←  →  ↑  ↓", "Move"),
                   ("Home  End", "First, last photo"),
+                  ("⌘]  ⌘[", "Turn right, left (only in Fuji Keep)"),
                   ("Z", "Actual size (in full screen)"), ("⌘=  ⌘−  ⌘0", "Zoom in, out, to fit (full screen)"), ("F", "Focus point (in full screen)"), ("Tab", "Developed RAW (in full screen)"),
                   ("Esc", "Back to the grid")]),
         ("Files", [("A", "Open in Affinity"), ("⇧⌘R", "Show in Finder"), ("⌘⌫", "Move marked photos to the Trash"), ("⌘Z", "Undo")]),
@@ -5638,6 +5840,10 @@ struct FujiCullApp: App {
                 Divider()
                 Button("Add to or Remove from To Edit") { model.toggleEdit() }
                 Button("Open in Affinity") { model.openInAffinity() }
+                Divider()
+                Button("Rotate Right") { model.rotate(clockwise: 1) }.keyboardShortcut("]")
+                Button("Rotate Left") { model.rotate(clockwise: -1) }.keyboardShortcut("[")
+                Menu("Assign Camera") { CameraMenuItems(model: model) }
                 Button(model.infoOpen ? "Hide Details" : "Show Details") { model.toggleDetails() }.keyboardShortcut("i")
                 Button("Show in Finder") { model.showInFinder() }.keyboardShortcut("r", modifiers: [.command, .shift])
                 Divider()

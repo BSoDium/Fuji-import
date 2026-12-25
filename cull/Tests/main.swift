@@ -1063,6 +1063,48 @@ test("scroll thumb: position follows the offset and stays inside the view") {
     check(ScrollThumb.center(offset: 0, content: 400_000, view: 800) == 14, "minimum thumb length")
 }
 
+test("turns: points, sizes and labels follow clockwise quarter turns") {
+    let tl = CGPoint(x: 0, y: 0), p = CGPoint(x: 0.25, y: 0.75)
+    check(Turn.point(tl, turns: 1) == CGPoint(x: 1, y: 0), "top left goes to top right after a right turn")
+    check(Turn.point(tl, turns: 3) == CGPoint(x: 0, y: 1), "top left goes to bottom left after a left turn")
+    check(Turn.point(p, turns: 2) == CGPoint(x: 0.75, y: 0.25), "upside down")
+    check(Turn.point(p, turns: 0) == p && Turn.point(p, turns: 4) == p, "no turn")
+    var q = p
+    for _ in 0..<4 { q = Turn.point(q, turns: 1) }
+    check(q == p, "four right turns are no turn")
+    check(Turn.point(Turn.point(p, turns: 1), turns: -1) == p, "a left turn undoes a right turn")
+    check(Turn.normal(-1) == 3 && Turn.normal(5) == 1, "normal")
+    check(Turn.size(CGSize(width: 4, height: 3), turns: 1) == CGSize(width: 3, height: 4), "sideways swaps")
+    check(Turn.size(CGSize(width: 4, height: 3), turns: 2) == CGSize(width: 4, height: 3), "upside down keeps")
+    check(Turn.label(0) == nil && Turn.label(1) == "Turned right" && Turn.label(2) == "Upside down" && Turn.label(-1) == "Turned left", "labels")
+    check(FocusArea(center: CGPoint(x: 0.2, y: 0.4), size: CGSize(width: 0.1, height: 0.2)).turned(1)
+          == FocusArea(center: CGPoint(x: 0.6, y: 0.2), size: CGSize(width: 0.2, height: 0.1)), "focus area")
+}
+
+test("adjustments: saved beside the marks, dropped when the files changed, a damaged file set aside") {
+    let dir = tempDir("adj")
+    let store = AdjustStore(url: dir.appendingPathComponent("adjustments.json"))
+    check(store.load() == Adjustments(), "no file reads as empty")
+    var a = Adjustments()
+    a.learn("Kodak Charmera"); a.learn("Kodak Charmera"); a.learn("Ricoh GR II")
+    check(a.known == ["Kodak Charmera", "Ricoh GR II"], "a name is learned once")
+    a.fallback = "Kodak Charmera"
+    a.folders["/x"] = ["img_1": PhotoAdjust(turns: 1, camera: "Kodak Charmera", files: "IMG_1.JPG:1:2")]
+    try store.save(a)
+    check(store.load() == a, "round trip")
+    let photos = [Photo(id: "img_1", stem: "IMG_1", jpeg: dir.appendingPathComponent("IMG_1.JPG"), date: Date(),
+                        stamps: ["IMG_1.JPG": "1:2"])]
+    check(AdjustStore.valid(a.folders["/x"]!, photos: photos)["img_1"]?.turns == 1, "valid while the file is as it was")
+    var changed = photos; changed[0].stamps = ["IMG_1.JPG": "9:9"]
+    check(AdjustStore.valid(a.folders["/x"]!, photos: changed).isEmpty, "a different picture with the same name keeps nothing")
+    check(AdjustStore.valid(["img_1": PhotoAdjust(turns: 4, camera: nil, files: "IMG_1.JPG:1:2")], photos: photos).isEmpty, "four turns is nothing")
+    try "not json".write(to: store.url, atomically: true, encoding: .utf8)
+    check(store.load() == nil, "damaged file reads as nil")
+    try store.save(a)
+    let aside = try fm.contentsOfDirectory(atPath: dir.path).filter { $0.hasPrefix("adjustments-unreadable-") }
+    check(aside.count == 1 && store.load() == a, "damaged file set aside, new one written")
+}
+
 try? fm.removeItem(at: runRoot)
 print("\n\(passed) checks passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)
