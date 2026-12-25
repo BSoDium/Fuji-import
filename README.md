@@ -72,7 +72,7 @@ On macOS 27.3 or later the same progress also appears as a **live activity** in 
 | **Your 32 GB card is fully uploaded** | The upload finished after you took the card out. Fuji Import can't see the card any more, so format it only if you haven't shot on it since (its last photo in playback should be the one named). Or put it back in and let it check. |
 | **Your 32 GB card is safe to format** | Every photo on it is on your cloud drive and the card is ejected. |
 | **32 GB card safe to format, not ejected** | Safe, but macOS couldn't eject it (or the Mac was locked). Eject it in the Finder first. |
-| **No photos on your 32 GB card** | Nothing to import: no `DCIM` folder, or an empty one. If you shot something, check which slot the camera saved to. Shown once per insertion, with an **Eject Card** button. |
+| **No photos on your 32 GB card** | Nothing to import: no `DCIM` folder, or an empty one. If you shot something, check which slot the camera saved to. If the card holds files of a kind Fuji Import doesn't copy, it says so instead ("can't copy anything from your card") and never calls the card empty. Shown once per insertion, with an **Eject Card** button. |
 | **Don't format your 32 GB card** | Something went wrong. An alert stays up until you close it. |
 | **Check before formatting your 32 GB card** | Some files may not be on your cloud drive: a video type Fuji Import doesn't copy, or a photo you deleted before it finished uploading. The message lists them. |
 
