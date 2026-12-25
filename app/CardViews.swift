@@ -200,7 +200,6 @@ struct StageNode: View {
     var kind: ImportStage.Kind
     var progress: ImportStage.Progress
     var fraction: Double?
-    var keepsArrow = false          // a done stage with its arrow still on it (see ImportCard)
     var after: Double = 0           // its turn, when more than one thing happens at once
     var size: CGFloat = 22
 
@@ -240,7 +239,7 @@ struct StageNode: View {
 
     private func arrow(_ done: Bool) -> some View {
         let em = size * 0.45
-        return ArrowCheck(up: kind == .upload, check: done && !keepsArrow ? 1 : 0)
+        return ArrowCheck(up: kind == .upload, check: done ? 1 : 0)
             .stroke(style: StrokeStyle(lineWidth: em * ArrowCheck.stroke, lineCap: .round, lineJoin: .round))
             .frame(width: em, height: em)
             .frame(width: size, height: size)
@@ -275,7 +274,6 @@ private struct Folding: ViewModifier, Animatable {
 private struct StageRow: View {
     var stage: ImportStage
     var last: Bool                  // no line down to a next stage
-    var keepsArrow: Bool
     var after: Double               // its turn, when the stage above it has just ended
 
     static let node: CGFloat = 22
@@ -296,7 +294,7 @@ private struct StageRow: View {
                     .frame(width: 2, height: StageRow.gap - 8)
                     .offset(y: StageRow.node + 4)
                 }
-                StageNode(kind: stage.kind, progress: stage.progress, fraction: stage.fraction, keepsArrow: keepsArrow,
+                StageNode(kind: stage.kind, progress: stage.progress, fraction: stage.fraction,
                           after: after, size: StageRow.node)
             }
             .frame(width: BadgeShape.size.width, height: StageRow.node, alignment: .top)
@@ -341,19 +339,22 @@ struct VerdictIcon: View {
             ZStack {
                 Color.secondary
                 if safe || uploaded || problem {
-                    Circle().foregroundColor(problem ? .orange : .green)
-                        .frame(width: 84, height: 84)
-                        .transition(.scale(scale: 0.001).animation(Motion.spread))
+                    // Safe to format is the only solid green disc. Uploaded is a blue ring with a check in it:
+                    // everything is on the drive, but nothing was said about formatting the card.
+                    ZStack {
+                        Circle().foregroundColor(problem ? .orange : uploaded ? .accentColor : .green)
+                        if uploaded { Circle().frame(width: 62, height: 62).blendMode(.destinationOut) }
+                    }
+                    .compositingGroup()
+                    .frame(width: 84, height: 84)
+                    .transition(.scale(scale: 0.001).animation(Motion.spread))
                 }
             }
             .frame(width: 84, height: 110)
             .position(x: 15, y: 18)
             .mask(shape.fill(style: FillStyle(eoFill: true)))
-            glyph(safe, 0.155, Strokes(lines: [[CGPoint(x: -0.387, y: 0.055), CGPoint(x: -0.105, y: 0.402), CGPoint(x: 0.387, y: -0.367)]]))
-            // Fully uploaded, but not called safe to format: the upload's arrow, not a check mark.
-            glyph(uploaded, 0.155, Strokes(lines: [[CGPoint(x: 0, y: 0.437), CGPoint(x: 0, y: -0.437)]]))
-            glyph(uploaded, 0.155, Strokes(lines: [[CGPoint(x: 0, y: -0.437), CGPoint(x: -0.337, y: -0.10)]]))
-            glyph(uploaded, 0.155, Strokes(lines: [[CGPoint(x: 0, y: -0.437), CGPoint(x: 0.337, y: -0.10)]]))
+            glyph(safe, 0.155, check)
+            glyph(uploaded, 0.155, check, color: .accentColor)
             glyph(problem, 0.17, Strokes(lines: [[CGPoint(x: 0, y: -0.355), CGPoint(x: 0, y: 0.165)]]))
             glyph(problem, 0.21, Strokes(lines: [[CGPoint(x: 0, y: 0.47), CGPoint(x: 0, y: 0.4701)]]))
         }
@@ -363,9 +364,11 @@ struct VerdictIcon: View {
     }
 
     /// A stroke cut out of the verdict, drawn from its start once the outline is there.
-    private func glyph(_ on: Bool, _ width: CGFloat, _ shape: Strokes) -> some View {
+    private let check = Strokes(lines: [[CGPoint(x: -0.387, y: 0.055), CGPoint(x: -0.105, y: 0.402), CGPoint(x: 0.387, y: -0.367)]])
+
+    private func glyph(_ on: Bool, _ width: CGFloat, _ shape: Strokes, color: Color = Color(nsColor: .windowBackgroundColor)) -> some View {
         shape.trim(from: 0, to: on ? 1 : 0)
-            .stroke(Color(nsColor: .windowBackgroundColor), style: StrokeStyle(lineWidth: 14.75 * width, lineCap: .round, lineJoin: .round))
+            .stroke(color, style: StrokeStyle(lineWidth: 14.75 * width, lineCap: .round, lineJoin: .round))
             .frame(width: 29.5, height: 29.5)
             .position(x: 15, y: 18)
             .animation(on ? Motion.draw : Motion.undraw, value: on)
@@ -381,9 +384,6 @@ struct ImportCard: View {
     let title: String
     var text: String = ""
     let stages: [ImportStage]
-    /// Everything is on the drive but the card is not called safe to format: the upload's arrow stays on its node, and
-    /// becomes the verdict's. No check mark that could be taken for "safe".
-    var keepsArrow = false
     /// The first stage has just ended: what the next one does waits for the line between them to reach it.
     var handover = false
 
@@ -412,7 +412,7 @@ struct ImportCard: View {
             if !stages.isEmpty {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(stages.enumerated()), id: \.offset) { i, stage in
-                        StageRow(stage: stage, last: i == stages.count - 1, keepsArrow: keepsArrow && stage.kind == .upload,
+                        StageRow(stage: stage, last: i == stages.count - 1,
                                  after: handover && i > 0 ? Motion.wakes : 0)
                     }
                 }

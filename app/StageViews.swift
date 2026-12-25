@@ -89,7 +89,8 @@ struct StageRing: View {
 
     var tint: Color {
         switch look {
-        case .safe, .uploaded: return .green
+        case .safe: return .green
+        case .uploaded: return .accentColor
         case .problem: return .orange
         default: return .accentColor
         }
@@ -99,7 +100,7 @@ struct StageRing: View {
         case .copying: return "arrow.down"
         case .uploading: return "arrow.up"
         case .safe: return "checkmark"
-        case .uploaded: return "arrow.up"         // fully uploaded, not "safe to format": the upload's arrow, ring closed
+        case .uploaded: return "checkmark"        // on the drive, not "safe to format": same check, but the ring is blue, not green
         case .problem: return "exclamationmark"
         }
     }
