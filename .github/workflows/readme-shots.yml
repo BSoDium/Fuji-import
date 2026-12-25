@@ -1,0 +1,70 @@
+# The pictures in the README, drawn by the apps themselves on a macOS 27 runner: Fuji Keep's demo library (with the
+# free sample photos listed in docs/images/demo-photos.txt) and Fuji Import's progress window and live activity.
+# Run it by hand, read the pictures from the log (artifacts can't always be downloaded), then compose them with
+# docs/images/make.py. Nothing real is read or moved.
+name: README pictures
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['claude/project-thread-7gyxpj']
+    paths: ['.github/workflows/readme-shots.yml', 'docs/images/demo-photos.txt']
+
+permissions:
+  contents: read
+
+jobs:
+  keep:
+    name: Fuji Keep (demo library)
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - name: Sample photos
+        run: |
+          mkdir -p "$RUNNER_TEMP/photos"
+          grep -E '^[0-9]+$' docs/images/demo-photos.txt | while read -r id; do
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/photos/$id.jpg" "https://images.pexels.com/photos/$id/pexels-photo-$id.jpeg?auto=compress&cs=tinysrgb&w=2000" || echo "::warning::no photo $id"
+          done
+          ls "$RUNNER_TEMP/photos" | wc -l
+      - name: Build
+        run: cull/build.sh
+      - name: Pictures
+        env:
+          FUJI_CULL_DEMO_PHOTOS: ${{ runner.temp }}/photos
+          ONLY: grid marked loupe details-burst trash welcome
+        run: cull/snapshots.sh "cull/build/Fuji Keep.app" "$RUNNER_TEMP/shots/keep" new
+      - name: Pictures in the log (PNG, base64 in chunks)
+        run: |
+          cd "$RUNNER_TEMP/shots"
+          find . -name '*.png' | sort | while read -r f; do
+            base64 -i "$f" | tr -d '\n' | fold -w 60000 | awk -v n="$f" '{ print "IMG " n " " NR " " $0 }'
+          done
+          echo "IMG-END"
+
+  import:
+    name: Fuji Import (progress window, live activity)
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - name: Progress window in each state
+        run: |
+          app="$RUNNER_TEMP/Fuji Import.app"; mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+          app/compile.sh "$app/Contents/MacOS/Fuji Import"
+          printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' '<plist version="1.0"><dict>' \
+            '<key>CFBundleIdentifier</key><string>local.fuji-import.ci</string>' '<key>CFBundleName</key><string>Fuji Import</string>' \
+            '<key>CFBundleExecutable</key><string>Fuji Import</string>' \
+            '<key>CFBundlePackageType</key><string>APPL</string>' '<key>LSUIElement</key><true/>' '</dict></plist>' > "$app/Contents/Info.plist"
+          tests/status-shots.sh "$app" "$RUNNER_TEMP/shots/status"
+      - name: Live activity pieces
+        run: |
+          swiftc -O -parse-as-library app/StageViews.swift app/widget/ActivityViews.swift app/widget/Preview.swift -o "$RUNNER_TEMP/activity-preview"
+          "$RUNNER_TEMP/activity-preview" "$RUNNER_TEMP/shots/activity"
+      - name: Pictures in the log (PNG, base64 in chunks)
+        run: |
+          cd "$RUNNER_TEMP/shots"
+          find . -name '*.png' | sort | while read -r f; do
+            base64 -i "$f" | tr -d '\n' | fold -w 60000 | awk -v n="$f" '{ print "IMG " n " " NR " " $0 }'
+          done
+          echo "IMG-END"

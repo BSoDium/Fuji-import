@@ -425,6 +425,8 @@ func settingsOnly() -> Never {
 func statusPreview() -> Never {
     presentInFront()
     let window = StatusCenter.shared.preview(readStatus())
+    // A picture is of the window as it looks in use: lit, not greyed as a window that isn't in front.
+    if ProcessInfo.processInfo.environment["FUJI_IMPORT_SNAPSHOT"] != nil { window.makeKeyAndOrderFront(nil) }
     snapshotWhenShown(window)
     NSApp.run()
     exit(0)
