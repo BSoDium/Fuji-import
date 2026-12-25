@@ -4152,8 +4152,15 @@ struct LoupePane: View {
                 // The viewfinder's data line, along the bottom edge: shown with its own photo only.
                 .overlay(alignment: .bottom) {
                     if model.showViewfinder, model.loupeShownID == p.id {
-                        ViewfinderReadout(data: model.shotData, focusMode: Viewfinder.focusMode(model.focusPoint?.context))
-                            .allowsHitTesting(false)
+                        // As wide as the photo, not the pane: the words sit on the picture, never in the black beside it.
+                        GeometryReader { geo in
+                            let ratio = (shown?.fullSize).map { $0.height > 0 ? $0.width / $0.height : 1 } ?? 1
+                            let w = model.actualSize ? geo.size.width : min(geo.size.width, geo.size.height * ratio)
+                            ViewfinderReadout(data: model.shotData, focusMode: Viewfinder.focusMode(model.focusPoint?.context))
+                                .frame(width: w)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                        }
+                        .allowsHitTesting(false)
                     }
                 }
                 .overlay(alignment: .trailing) {
