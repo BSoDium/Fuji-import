@@ -340,6 +340,7 @@ final class CullModel: ObservableObject {
         didSet {
             guard selection != oldValue else { return }
             showRAW = false
+            compareOriginal = false
             if !focusStatus.isEmpty, status == focusStatus { status = "" }   // what F said was about the previous photo
             if !stackStatus.isEmpty, status == stackStatus { status = "" }
             describeStack()
@@ -360,11 +361,16 @@ final class CullModel: ObservableObject {
     @Published var loupe = false {
         didSet {
             if loupe { multi = []; anchor = nil }     // full screen shows one photo: marks go on that one
-            if !loupe { actualSize = false; showRAW = false; loupeShownID = nil; revealSelection() }
+            if !loupe { actualSize = false; showRAW = false; compareOriginal = false; loupeShownID = nil; revealSelection() }
         }
     }
     @Published var actualSize = false       // loupe at 100%
     @Published var showRAW = false          // loupe shows the developed RAW (downloads it); reset on every move
+    /// Quick tone fixes per photo (B D H C V T keys in the large view): how the loupe draws, kept in tone.json. Never
+    /// written to the photo's files, and not part of marks, undo or the Trash plan.
+    @Published private(set) var tones: [String: Tone] = [:]
+    @Published var compareOriginal = false  // O: the loupe shows the photo without its tone; reset on every move
+    private var toneStore = ToneStore.standard
     var zoomCenter = CGPoint(x: 0.5, y: 0.5) // kept from photo to photo, to compare the same spot in a burst
     @Published var recenter = 0             // bumped to move the 100% view to zoomCenter
     @Published var focusPoint: FocusArea?   // of the photo in the loupe, if the camera recorded it
@@ -749,6 +755,7 @@ final class CullModel: ObservableObject {
         openStacks = []
         multi = []; anchor = nil
         session = Session(folder: url, saved: store.load(for: url))
+        tones = toneStore.load(for: url); compareOriginal = false
         if remember { UserDefaults.standard.set(url.path, forKey: Self.lastFolderKey) }
         sortedIDs = []; toEdit = []
         reload()
@@ -1220,6 +1227,47 @@ final class CullModel: ObservableObject {
     func toggleZoom(at point: CGPoint? = nil) {
         if let point, !actualSize { zoomCenter = point }
         actualSize.toggle()
+    }
+
+    func tone(for id: String) -> Tone { tones[id] ?? Tone() }
+
+    /// A tone key. Only in the large view (the grid's thumbnails are never adjusted).
+    func adjustTone(_ a: Tone.Adjust, _ direction: Int) {
+        guard let t = toneTarget() else { return }
+        let n = tone(for: t).nudged(a, direction)
+        setTone(n, for: t, say: n.describe(a))
+    }
+
+    func quickFixTone() {
+        guard let t = toneTarget() else { return }
+        setTone(.quickFix, for: t, say: "Quick fix: shadows lifted, highlights lowered")
+    }
+
+    func resetTone() {
+        guard let t = toneTarget() else { return }
+        setTone(Tone(), for: t, say: "Tone reset")
+    }
+
+    func toggleOriginal() {
+        guard let t = toneTarget() else { return }
+        guard !tone(for: t).isNeutral else { status = "No tone adjustments on this photo."; return }
+        compareOriginal.toggle()
+        status = compareOriginal ? "Showing the original" : "Showing with tone adjustments"
+    }
+
+    private func toneTarget() -> String? {
+        guard loupe, let p = selected else {
+            status = "Open the photo in full screen (Space) to adjust its tone."
+            return nil
+        }
+        return p.id
+    }
+
+    private func setTone(_ t: Tone, for id: String, say: String) {
+        tones[id] = t.isNeutral ? nil : t
+        compareOriginal = false
+        status = say
+        if let f = folder { do { try toneStore.save(tones, for: f) } catch { status = "\(say) (couldn't be remembered: \(error.localizedDescription))" } }
     }
 
     func toggleRAW() {
@@ -3424,6 +3472,35 @@ final class FullImages: @unchecked Sendable {
     }
 }
 
+/// Draws a photo's tone (Tone) onto a picture with Core Image, off the main thread. The picture is the one the large
+/// view already holds (the developed RAW or the JPEG), so nothing is read from the photo's files again.
+enum ToneRender {
+    private static let context = CIContext(options: [.cacheIntermediates: false])
+
+    static func apply(_ t: Tone, to image: CGImage) -> CGImage? {
+        var ci = CIImage(cgImage: image)
+        let extent = ci.extent
+        if t.exposure != 0 {
+            ci = ci.applyingFilter("CIExposureAdjust", parameters: ["inputEV": t.exposure])
+        }
+        if t.shadows != 0 || t.highlights != 0 {
+            // CIHighlightShadowAdjust: shadow amount -1...1 (0 = none); highlight amount 0...1 (1 = none).
+            ci = ci.applyingFilter("CIHighlightShadowAdjust", parameters: [
+                "inputShadowAmount": t.shadows,
+                "inputHighlightAmount": 1 + t.highlights * 0.7,
+            ])
+        }
+        if t.contrast != 0 {
+            ci = ci.applyingFilter("CIColorControls", parameters: ["inputContrast": 1 + t.contrast * 0.4])
+        }
+        if t.vibrance != 0 {
+            ci = ci.applyingFilter("CIVibrance", parameters: ["inputAmount": t.vibrance])
+        }
+        return context.createCGImage(ci.cropped(to: extent), from: extent, format: .RGBA8,
+                                     colorSpace: image.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB))
+    }
+}
+
 /// Draws a CGImage filling its bounds. Click toggles fit / 100% at the clicked point; drag pans.
 final class ImageCanvas: NSView {
     var onClick: ((CGPoint) -> Void)?       // point normalised to 0...1 in the image
@@ -3623,6 +3700,9 @@ struct LoupePane: View {
     /// The photo whose grid thumbnail stands in until its own preview is decoded (it is shown at once, so a step
     /// with the arrow keys never leaves the previous photo, or a black pane, on screen).
     @State private var stand: String?
+    /// The shown picture with its photo's tone applied, and what it was made from. The photo's own pixels in `shown`
+    /// are never changed, so O and ⇧T go back to the original at once.
+    @State private var toned: (base: CGImage, tone: Tone, image: CGImage)?
     /// Snapshot runs only: keeps the spinner on, so it can be drawn.
     private static let holdSpinner = ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT_LOUPE"] == "loading"
 
@@ -3633,7 +3713,7 @@ struct LoupePane: View {
     @ViewBuilder private var pane: some View {
         if let p = model.selected {
             VStack(spacing: 0) {
-                ZoomView(image: model.loupeShownID == p.id || stand == p.id || !slowLoad ? shown : nil, actualSize: model.actualSize, center: model.zoomCenter,
+                ZoomView(image: model.loupeShownID == p.id || stand == p.id || !slowLoad ? display(p) : nil, actualSize: model.actualSize, center: model.zoomCenter,
                          recenter: model.recenter, focus: model.showFocus && model.loupeShownID == p.id ? model.focusPoint : nil,
                          onClick: { pt in model.toggleZoom(at: pt) },
                          onCenterChange: { pt in model.zoomCenter = pt })
@@ -3695,6 +3775,12 @@ struct LoupePane: View {
                 .background(Color(white: 0.1))
             }
             .task(id: "\(p.id)#\(model.showRAW)") { await load(p) }
+            .task(id: toneJob(p)) {
+                guard let job = toneJob(p), let base = shown?.image else { return }
+                let t = job.tone
+                let out = await Task.detached(priority: .userInitiated) { ToneRender.apply(t, to: base) }.value
+                if !Task.isCancelled, let out { toned = (base, t, out) }
+            }
             .task(id: p.id) {
                 model.requestSharpness(p)
                 let (jpeg, raw) = (p.jpeg, p.raw)
@@ -3706,11 +3792,29 @@ struct LoupePane: View {
         }
     }
 
+    private struct ToneJob: Equatable { let photo: String; let base: ObjectIdentifier; let tone: Tone }
+
+    /// What needs rendering: nothing for a neutral photo or while comparing with the original.
+    private func toneJob(_ p: Photo) -> ToneJob? {
+        let t = model.tone(for: p.id)
+        guard let s = shown, !t.isNeutral, !model.compareOriginal else { return nil }
+        return ToneJob(photo: p.id, base: ObjectIdentifier(s.image), tone: t)
+    }
+
+    /// The picture to draw: with the tone once it is rendered (the last render of the same picture stands in while
+    /// a new one is made, so a held key never flashes the original), else the original.
+    private func display(_ p: Photo) -> LoupeImage? {
+        guard let s = shown else { return nil }
+        guard toneJob(p) != nil, let d = toned, d.base === s.image else { return s }
+        return LoupeImage(image: d.image, fullSize: s.fullSize, isFull: s.isFull, isRAW: s.isRAW)
+    }
+
     private func modeLabel(_ p: Photo) -> some View {
         let source = model.showRAW && p.raw != nil ? "RAW" : (p.jpeg != nil ? "JPEG" : "RAW")
         let zoom = model.actualSize ? "100%" : "Fit"
+        let adjusted = !model.tone(for: p.id).isNeutral && !model.compareOriginal ? " · Adjusted" : ""
         // The spinner for a slow load is the one in the middle of the photo, not a second one here.
-        return Text(loading && (model.showRAW || p.jpeg == nil) ? "Loading RAW…" : "\(source) · \(zoom)")
+        return Text(loading && (model.showRAW || p.jpeg == nil) ? "Loading RAW…" : "\(source) · \(zoom)\(adjusted)")
             .font(.system(size: 11, weight: .medium))
             .padding(.horizontal, 8).padding(.vertical, 4)
             .glassChip(in: Capsule())
@@ -4965,6 +5069,9 @@ enum KeyList {
                   ("Home  End", "First, last photo"),
                   ("Z", "Actual size (in full screen)"), ("⌘=  ⌘−  ⌘0", "Zoom in, out, to fit (full screen)"), ("F", "Focus point (in full screen)"), ("Tab", "Developed RAW (in full screen)"),
                   ("Esc", "Back to the grid")]),
+        ("Tone (in full screen)", [("B  ⇧B", "Brighter, darker"), ("D  ⇧D", "Lift, deepen shadows"), ("H  ⇧H", "Lower, restore highlights"),
+                  ("C  ⇧C", "More, less contrast"), ("V  ⇧V", "More, less vibrance"), ("T  ⇧T", "Quick fix, reset"),
+                  ("O", "Show the original")]),
         ("Files", [("A", "Open in Affinity"), ("⇧⌘R", "Show in Finder"), ("⌘⌫", "Move marked photos to the Trash"), ("⌘Z", "Undo")]),
         ("Filters", [("⌘1 – ⌘5", "All, Unmarked, Kept, To Remove, To Edit")]),
     ]
@@ -5526,6 +5633,7 @@ struct ContentView: View {
         }
         // Shift-arrows grow the selection from where it started, as in the Finder.
         let extend = press.modifiers.contains(.shift)
+        let shift = extend
         switch press.key {
         // As in Photos: Delete marks the photo for deletion (here only a mark, undone by ⌘Z; ⌘⌫ moves it), and Home and
         // End go to the first and last photo, as in any scrolling list.
@@ -5561,6 +5669,14 @@ struct ContentView: View {
             case "i": model.toggleDetails()
             case "z": if model.loupe { model.toggleZoom() } else { model.loupe = true; model.actualSize = true }
             case "s": withAnimation(Motion.stack) { model.toggleStack() }
+            // Quick tone, in the large view: the key goes one way, Shift the other.
+            case "b": model.adjustTone(.exposure, shift ? -1 : 1)
+            case "d": model.adjustTone(.shadows, shift ? -1 : 1)
+            case "h": model.adjustTone(.highlights, shift ? 1 : -1)
+            case "c": model.adjustTone(.contrast, shift ? -1 : 1)
+            case "v": model.adjustTone(.vibrance, shift ? -1 : 1)
+            case "t": if shift { model.resetTone() } else { model.quickFixTone() }
+            case "o": model.toggleOriginal()
             default: return .ignored
             }
         }

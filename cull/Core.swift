@@ -721,6 +721,98 @@ struct MarkStore {
     }
 }
 
+// MARK: - Tone
+
+/// Quick tone fixes for the large view: how a photo is drawn while judging it, never written into its files. Each
+/// step of a key press moves one value; the picture is redrawn from the untouched original every time.
+struct Tone: Codable, Equatable, Hashable {
+    var exposure = 0.0      // EV, -2...2
+    var shadows = 0.0       // -1...1, positive lifts
+    var highlights = 0.0    // -1...0, negative pulls bright areas down
+    var contrast = 0.0      // -1...1
+    var vibrance = 0.0      // -1...1
+
+    enum Adjust: String, CaseIterable { case exposure, shadows, highlights, contrast, vibrance }
+
+    var isNeutral: Bool { self == Tone() }
+
+    /// What T does: the usual first fixes for a flat or dark RAW.
+    static let quickFix = Tone(exposure: 0, shadows: 0.5, highlights: -0.4, contrast: 0.15, vibrance: 0.15)
+
+    private static func range(_ a: Adjust) -> ClosedRange<Double> {
+        switch a {
+        case .exposure: return -2...2
+        case .highlights: return -1...0
+        default: return -1...1
+        }
+    }
+    static func step(_ a: Adjust) -> Double { a == .exposure ? 0.25 : 0.1 }
+
+    func value(_ a: Adjust) -> Double {
+        switch a {
+        case .exposure: return exposure
+        case .shadows: return shadows
+        case .highlights: return highlights
+        case .contrast: return contrast
+        case .vibrance: return vibrance
+        }
+    }
+
+    /// One step up (+1) or down (-1), kept inside its range and rounded so repeated steps never drift.
+    func nudged(_ a: Adjust, _ direction: Int) -> Tone {
+        let r = Tone.range(a)
+        let v = min(max(value(a) + Double(direction) * Tone.step(a), r.lowerBound), r.upperBound)
+        let rounded = (v * 100).rounded() / 100
+        var t = self
+        switch a {
+        case .exposure: t.exposure = rounded
+        case .shadows: t.shadows = rounded
+        case .highlights: t.highlights = rounded
+        case .contrast: t.contrast = rounded
+        case .vibrance: t.vibrance = rounded
+        }
+        return t
+    }
+
+    /// The words for the status line after a key: "Shadows +0.3", "Exposure -0.50 EV".
+    func describe(_ a: Adjust) -> String {
+        let v = value(a)
+        switch a {
+        case .exposure: return String(format: "Exposure %+.2f EV", v)
+        case .shadows: return String(format: "Shadows %+.1f", v)
+        case .highlights: return String(format: "Highlights %+.1f", v)
+        case .contrast: return String(format: "Contrast %+.1f", v)
+        case .vibrance: return String(format: "Vibrance %+.1f", v)
+        }
+    }
+}
+
+/// Tone per photo, kept per folder in tone.json beside the marks (never in marks.json, never next to the photos).
+/// A neutral tone is not stored.
+struct ToneStore {
+    let url: URL
+
+    static var standard: ToneStore { ToneStore(url: AppSupport.dir.appendingPathComponent("tone.json")) }
+
+    private func read() -> [String: [String: Tone]]? {
+        guard FileManager.default.fileExists(atPath: url.path) else { return [:] }
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode([String: [String: Tone]].self, from: data)
+    }
+
+    func load(for folder: URL) -> [String: Tone] { read()?[folder.standardizedFileURL.path] ?? [:] }
+
+    /// Throws rather than write over a file it can't read.
+    func save(_ tones: [String: Tone], for folder: URL) throws {
+        guard var all = read() else { throw CocoaError(.fileReadCorruptFile) }
+        all[folder.standardizedFileURL.path] = tones.isEmpty ? nil : tones
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try enc.encode(all).write(to: url, options: .atomic)
+    }
+}
+
 // MARK: - Trash log
 
 /// Every file moved to the Trash, appended to a log that survives quitting (⌘Z doesn't, and the Finder's Put Back

@@ -1063,6 +1063,39 @@ test("scroll thumb: position follows the offset and stays inside the view") {
     check(ScrollThumb.center(offset: 0, content: 400_000, view: 800) == 14, "minimum thumb length")
 }
 
+test("tone: steps stay in range, round cleanly, and a neutral tone isn't stored") {
+    var t = Tone()
+    check(t.isNeutral, "starts neutral")
+    for _ in 0..<3 { t = t.nudged(.shadows, 1) }
+    check(t.shadows == 0.3, "three steps are 0.3, got \(t.shadows)")
+    for _ in 0..<30 { t = t.nudged(.shadows, 1) }
+    check(t.shadows == 1, "capped at 1")
+    check(Tone().nudged(.highlights, 1).isNeutral, "highlights can't go above neutral")
+    check(Tone().nudged(.highlights, -1).highlights == -0.1, "highlights pull down")
+    check(Tone().nudged(.exposure, -1).exposure == -0.25, "exposure steps a quarter EV")
+    check(Tone().nudged(.exposure, -1).nudged(.exposure, 1).isNeutral, "up and down returns to neutral")
+    check(Tone().nudged(.exposure, 1).describe(.exposure) == "Exposure +0.25 EV", Tone().nudged(.exposure, 1).describe(.exposure))
+    check(!Tone.quickFix.isNeutral && Tone.quickFix.highlights <= 0, "quick fix")
+}
+
+test("tone store: kept per folder in its own file, never in the marks file") {
+    let dir = runRoot.appendingPathComponent("tone-test")
+    try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+    let store = ToneStore(url: dir.appendingPathComponent("tone.json"))
+    let a = dir.appendingPathComponent("A"), b = dir.appendingPathComponent("B")
+    try store.save(["x": Tone.quickFix], for: a)
+    try store.save(["y": Tone().nudged(.exposure, 1)], for: b)
+    check(store.load(for: a)["x"] == Tone.quickFix && store.load(for: a)["y"] == nil, "folder A")
+    check(store.load(for: b)["y"]?.exposure == 0.25, "folder B")
+    try store.save([:], for: a)
+    check(store.load(for: a).isEmpty && !store.load(for: b).isEmpty, "clearing A leaves B")
+    check(!fm.fileExists(atPath: dir.appendingPathComponent("marks.json").path), "no marks file touched")
+    try Data("not json".utf8).write(to: store.url)
+    var threw = false
+    do { try store.save(["x": Tone.quickFix], for: a) } catch { threw = true }
+    check(threw, "a damaged file is not written over")
+}
+
 try? fm.removeItem(at: runRoot)
 print("\n\(passed) checks passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)
