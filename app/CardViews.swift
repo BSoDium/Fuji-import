@@ -343,17 +343,18 @@ struct VerdictIcon: View {
                         .frame(width: 84, height: 84)
                         .transition(.scale(scale: 0.001).animation(Motion.spread))
                 }
-                // Safe to format is the only solid green disc. Uploaded is a blue ring with a check in it: everything
-                // is on the drive, but nothing was said about formatting the card.
-                if uploaded {
-                    Circle().strokeBorder(Color.accentColor, lineWidth: 11)
-                        .frame(width: 84, height: 84)
-                        .transition(.scale(scale: 0.001).animation(Motion.spread))
-                }
             }
             .frame(width: 84, height: 110)
             .position(x: 15, y: 18)
             .mask(shape.fill(style: FillStyle(eoFill: true)))
+            // Safe to format is the only solid green disc. Uploaded is a blue ring with a check in it: everything is on
+            // the drive, but nothing was said about formatting the card. (The mask above is the disc the ring runs along.)
+            if uploaded {
+                Circle().strokeBorder(Color.accentColor, lineWidth: 3.4)
+                    .frame(width: 29.5, height: 29.5)
+                    .position(x: 15, y: 18)
+                    .transition(.scale(scale: 0.001).animation(Motion.spread))
+            }
             glyph(safe, 0.155, check)
             glyph(uploaded, 0.155, check, color: .accentColor)
             glyph(problem, 0.17, Strokes(lines: [[CGPoint(x: 0, y: -0.355), CGPoint(x: 0, y: 0.165)]]))
