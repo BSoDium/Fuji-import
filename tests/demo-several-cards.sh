@@ -13,10 +13,18 @@
 #   DEMO_DELAY=1 tests/demo-several-cards.sh     slower (seconds per step, default 0.5)
 set -eu
 cd "$(dirname "$0")/.."
-WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+# Under the home folder, not in a temp folder: macOS refuses a live activity for an app that lives in one ("App does not
+# exist"), so the pill would never show.
+mkdir -p "$HOME/Library/Caches"
+WORK="$(mktemp -d "$HOME/Library/Caches/fuji-import-demo.XXXXXX")"
 APP="$WORK/Fuji Import.app"
-app/dev-bundle.sh "$APP" >/dev/null
+cleanup() {      # only this demo's own app and extension; the installed Fuji Import is never touched
+  open -g -n -W "$APP" --args activities end >/dev/null 2>&1 || true
+  pkill -f "$APP/" 2>/dev/null || true
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+FUJI_NO_PKILL=1 app/dev-bundle.sh "$APP" >/dev/null
 DATA="$WORK/data"; mkdir -p "$DATA"; touch "$DATA/auto-run"
 echo "Playing three made-up cards (about 40 s). Nothing real is touched."
 open -g -n -W "$APP" --env "FUJI_IMPORT_HOME=$DATA" --env "FUJI_IMPORT_SCRIPT=$PWD/tests/status-demo.py" \
