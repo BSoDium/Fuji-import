@@ -104,6 +104,15 @@ jobs:
             '<key>CFBundleExecutable</key><string>Fuji Import</string>' \
             '<key>CFBundlePackageType</key><string>APPL</string>' '<key>LSUIElement</key><true/>' '</dict></plist>' > "$app/Contents/Info.plist"
           tests/status-shots.sh "$app" "$RUNNER_TEMP/shots/status"
+      - name: One live activity for several cards says what it should (made-up cards)
+        run: |
+          bin="$RUNNER_TEMP/Fuji Import.app/Contents/MacOS/Fuji Import"
+          say() { FUJI_IMPORT_STATUS="tests/status-fixtures/$1.json" "$bin" together; }
+          say two-cards | tee /dev/stderr | grep -qx 'phase=copying title=Copying 64 GB card · Uploading 32 GB card done=437 total=718 cards=2'
+          say three-cards-one-waiting | tee /dev/stderr | grep -qx 'phase=copying title=Copying 64 GB card · Uploading 32 GB card · 1 waiting done=437 total=1142 cards=3'
+          say copying | tee /dev/stderr | grep -q 'done=- total=- cards=-'      # one card on its own: passed through
+          say safe | tee /dev/stderr | grep -q '^phase=safe '
+          say problem | tee /dev/stderr | grep -q '^phase=problem '
       - name: Live activity in each state, drawn by itself (made-up cards)
         run: |
           swiftc -O -parse-as-library app/StageViews.swift app/widget/ActivityViews.swift app/widget/Preview.swift -o "$RUNNER_TEMP/activity-preview"

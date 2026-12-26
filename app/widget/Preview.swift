@@ -20,6 +20,11 @@ private let states: [(String, ActivityLook)] = [
     ("problem", ActivityLook(phase: "problem", headline: "Check before formatting your 32 GB card", done: 0, total: 0,
                              drive: "Nextcloud", note: "2 files were moved, deleted or changed before the upload was confirmed. "
                                  + "Make sure your photos are on Nextcloud.")),
+    ("two-cards", ActivityLook(phase: "copying", headline: "Copying 64 GB card \u{00B7} Uploading 32 GB card", done: 437, total: 718,
+                               drive: "Nextcloud", cards: 2)),
+    ("three-cards", ActivityLook(phase: "copying", headline: "Copying 64 GB card \u{00B7} Uploading 32 GB card \u{00B7} 1 waiting",
+                                 done: 437, total: 1142, drive: "Nextcloud", cards: 3)),
+    ("cards-safe", ActivityLook(phase: "safe", headline: "Your 2 cards are safe to format", done: 0, total: 0, drive: "Nextcloud", note: "")),
     ("old-build", ActivityLook(phase: "uploading", headline: "Don't format your 32 GB card yet", done: 121, total: 311)),
 ]
 

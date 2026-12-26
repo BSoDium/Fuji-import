@@ -117,7 +117,7 @@ def status_set(rec, phase, title="", detail="", note=None, drive=None):
     try:
         with status_db() as data:
             old = data["cards"].get(rec["id"], {})
-            began = phase == "copying" and old.get("phase") not in ("inserted", "copying")
+            began = phase == "copying" and old.get("phase") not in ("inserted", "waiting", "copying")
             e = {} if began else dict(old)      # a new import starts its numbers from zero
             e.update(name=card_name(rec), phase=phase, title=title, detail=detail, updated=time.time())
             if began or phase == "inserted" or "session" not in e:      # a card put in, or an import: a new activity
@@ -181,12 +181,12 @@ def notify(headline, detail="", kind="start", card=None, actions=(), phase=None,
         phase = phase or ("problem" if problem else "safe" if kind == "safe" else "copying" if headline.startswith("📥")
                           else "uploading" if headline.startswith("☁️") else None)
         if phase:
-            status_set(card, phase, headline.lstrip("📥☁️✅⚠️ "), detail, note, drive)
+            status_set(card, phase, headline.lstrip("📥☁️✅⚠️⏳ "), detail, note, drive)
     if QUIET:
         return
     key = f"card-{card['id']}" if card else "general"
     # In the app's notification the words carry the state; the plain fallback keeps the headline's emoji.
-    title = headline.lstrip("📥☁️✅⚠️ ")
+    title = headline.lstrip("📥☁️✅⚠️⏳ ")
     sent = False
     if NOTIFIER.exists():
         try:
@@ -1423,7 +1423,80 @@ def open_cull(folder):
 
 # ---------------------------------------------------------------- import
 
+def to_copy(card, cfg):
+    """How many files on the card are not imported yet."""
+    seen = read_ledger(cfg)
+    return sum(1 for _, key, _ in card_files(card, cfg) if key not in seen)
+
+
+def queue_card(card, rec, cfg, n=None):
+    """A card in line behind one that is being copied: say so, with its own row and one notification, so it is known
+    to be taken into account. Returns whether it was told (nothing to copy: nothing to wait for)."""
+    n = to_copy(card, cfg) if n is None else n
+    if not n:
+        return False
+    note = "Keep it in. It starts when the card before it is copied."
+    notify(f"⏳ Your {card_name(rec)} is next", f"{files(n)} to copy. " + note, "start", rec, phase="waiting",
+           note=note, drive=drive_of(cfg))
+    status_count(rec, drive_of(cfg), copied=0, copy_total=n, uploaded=0, upload_total=n)
+    try:
+        with status_db() as data:
+            data["cards"][rec["id"]]["mount"] = str(card)       # to tell when it was taken out while waiting
+    except Exception as ex:
+        log(f"status not written: {ex}")
+    return True
+
+
+def clear_waiting():
+    """A card that was taken out while it waited for its turn is no longer waiting."""
+    try:
+        with status_db() as data:
+            for e in data["cards"].values():
+                if e.get("phase") == "waiting" and not (Path(e.get("mount", "")) / "DCIM").is_dir():
+                    e["phase"], e["title"], e["detail"] = "inserted", "", ""
+    except Exception as ex:
+        log(f"status not written: {ex}")
+
+
+def tell_waiting(cfg):
+    """Run by a start that finds another run busy (a card put in while one is copying or uploading): the busy run
+    copies it in its turn, and this says so, once, for a card put in just now. Writes only the progress picture."""
+    try:
+        phases = {k: v.get("phase") for k, v in json.loads(STATUS.read_text()).get("cards", {}).items()}
+    except (OSError, ValueError):
+        phases = {}
+    try:
+        known = read_cards()
+        for card in cards():
+            info = card_info(card, cfg)
+            old = known.get(info["id"], {})
+            fresh = (old.get("insertion") != info["insertion"] if info["insertion"]
+                     else time.time() - old.get("seen", 0) > 400)
+            if fresh and phases.get(info["id"]) not in ("waiting", "copying"):
+                queue_card(card, {**old, **info}, cfg)
+    except Exception as ex:     # a picture only: never an error for a card that is being imported
+        log(f"waiting not shown: {ex}")
+
+
+def card_staging(rec):
+    """Partial copies of one card, in a folder of its own: two cards can hold a file with the same name."""
+    d = STAGING / hashlib.sha1(rec["id"].encode()).hexdigest()[:10]
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
 def import_card(card, rec, folder, cfg):
+    stage = card_staging(rec)
+    try:
+        return copy_card(card, rec, folder, cfg, stage)
+    finally:
+        try:
+            stage.rmdir()       # empty unless something went wrong; anything left is cleared at the next start
+        except OSError:
+            pass
+
+
+def copy_card(card, rec, folder, cfg, stage):
     seen = read_ledger(cfg)
     todo = [(src, key, s.st_size) for src, key, s in card_files(card, cfg) if key not in seen]
     name = card_name(rec)
@@ -1441,7 +1514,7 @@ def import_card(card, rec, folder, cfg):
     status_count(rec, drive_of(cfg), copied=0, copy_total=len(todo), uploaded=0, upload_total=len(todo))
     batch = new_batch(rec, folder)
     for src, key, _ in todo:
-        tmp = STAGING / src.name
+        tmp = stage / src.name
         try:
             h = copy_verified(src, tmp)
             dst, new = place(tmp, src, h, folder)
@@ -1799,12 +1872,13 @@ def main():
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
+        tell_waiting(cfg)
         return
     migrate_state()
     manual = "--manual" in sys.argv and not AUTO_MARK.exists()
     AUTO_MARK.unlink(missing_ok=True)
     for leftover in STAGING.iterdir():          # partial copies from a crash or power loss
-        leftover.unlink()
+        shutil.rmtree(leftover, ignore_errors=True) if leftover.is_dir() else leftover.unlink()
     if "--choose-folder" in sys.argv:
         choose_folder(cfg)
         return
@@ -1846,6 +1920,7 @@ def main():
             if more is None:
                 return
             imported = imported or more
+        clear_waiting()
         photo_less_cards(cfg)
         waiting = check_uploads(cfg)
         tell_copied(cfg, copied)
@@ -1871,7 +1946,7 @@ def import_cards(cfg, done, copied, manual):
         new = [c for c in cards() if c not in done or rescan_needed(c, cfg)]
         if not new:
             break
-        seen = {}
+        seen, recs = {}, {}
         for card in new:
             recognise(card, cfg)
         for card in new:            # record what is on each card first, so its state is right even if we stop
@@ -1883,6 +1958,7 @@ def import_cards(cfg, done, copied, manual):
                 seen[card] = (rec.get("insertion") != info["insertion"] if info["insertion"]
                               else time.time() - rec.get("seen", 0) > 400)
                 rec.update(info, seen=time.time(), mount=str(card))
+                recs[card] = dict(rec)
                 if seen[card] or manual:
                     log(f"{card_name(rec)} inserted ({card.name}, id {info['id']}): {rec['photos']} photos, "
                         f"{rec['first']} → {rec['last']}")
@@ -1892,7 +1968,15 @@ def import_cards(cfg, done, copied, manual):
         if not folder:
             notify("⚠️ Import cancelled", "No folder chosen. Your card wasn't changed.", "problem")
             return None
-        for card in new:
+        clear_waiting()
+        count = {c: to_copy(c, cfg) for c in new}
+        ahead = False
+        for card in new:            # in line behind a card that has files to copy: say so now, not when its turn comes
+            if count[card]:
+                if ahead:
+                    queue_card(card, recs[card], cfg, count[card])
+                ahead = True
+        for n, card in enumerate(new):
             done.add(card)
             info = card_info(card, cfg)
             with card_db() as data:
@@ -1916,7 +2000,10 @@ def import_cards(cfg, done, copied, manual):
             verify_card(rec, folder, cfg)
             rec = refresh_cards(cfg, quiet=True)["cards"][info["id"]]
             if rec["state"] == "uploading" and (result and result[0] and ok or result is None and (seen[card] or manual)):
-                if info["id"] not in copied:
+                if any(count[c] for c in new[n + 1:]):
+                    announce(rec, cfg)          # another card is next: this one comes out now, not when that is copied
+                    keep_eject_pending(rec)
+                elif info["id"] not in copied:
                     copied.append(info["id"])   # told after the next upload check (tell_copied)
             elif result is None and (seen[card] or manual) and not rec["keys"] and not rec.get("skipped"):
                 tell_no_photos(card, cfg, rec)      # a camera folder, but empty: not "safe to format", not ejected

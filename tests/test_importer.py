@@ -2551,5 +2551,118 @@ class StatusFeed(CardsComeOut):
         return out.getvalue()
 
 
+
+class SeveralCards(CardsComeOut):
+    """A second card put in while the first is being copied, or while it uploads: each has its own row and its own
+    verdict, the first comes out as soon as it is copied, and nothing is shared that could mix two cards up."""
+
+    def two_cards(self, n=3):
+        a, b = self.card("CARD"), self.card("CARD2")
+        for i in range(1, n + 1):
+            self.photo(a, f"DSCF{i:04d}.RAF")
+            self.photo(b, f"DSCF{i + 100:04d}.RAF")
+        return a, b
+
+    def cards_status(self):
+        return json.loads((self.home / "status.json").read_text())["cards"]
+
+    def watch_copies(self, on_first_of):
+        """Calls on_first_of[folder name](tmp) just before the first file of that card is copied."""
+        real, seen = self.f.copy_verified, set()
+
+        def copy(src, tmp):
+            card = src.parents[2].name
+            if card in on_first_of and card not in seen:
+                seen.add(card)
+                on_first_of[card](tmp)
+            return real(src, tmp)
+        self.f.copy_verified = copy
+
+    def test_the_first_card_comes_out_before_the_second_is_copied(self):
+        self.two_cards()
+        self.uploads("uploading")
+        out = {}
+        self.watch_copies({"CARD2": lambda tmp: out.update(ejects=self.ejects, there=(self.vols / "CARD").exists())})
+        self.run_app()
+        self.assertEqual(out, {"ejects": 1, "there": False})
+        self.assertEqual(self.ejects, 2)
+        self.assertEqual(self.states(), ["uploading", "uploading"])
+
+    def test_the_second_card_waits_in_its_own_row_while_the_first_copies(self):
+        self.two_cards()
+        self.uploads("uploading")
+        seen = {}
+
+        def look(tmp):
+            seen.update(self.cards_status())
+        self.watch_copies({"CARD": look})
+        self.run_app()
+        phases = {i: v["phase"] for i, v in seen.items()}
+        self.assertEqual(sorted(phases.values()), ["copying", "waiting"], phases)
+        queued = next(v for v in seen.values() if v["phase"] == "waiting")
+        self.assertEqual(queued["copy_total"], 3)
+        self.assertIn("is next", queued["title"])
+        self.assertTrue(queued["note"])
+        final = {v["phase"] for v in self.cards_status().values()}
+        self.assertEqual(final, {"uploading"})      # nobody is left waiting once everything is copied
+
+    def test_a_card_with_nothing_new_is_not_called_waiting(self):
+        self.two_cards()
+        self.run_app()
+        rec = next(iter(self.f.read_cards().values()))
+        before = self.log().count("is next")
+        self.assertFalse(self.f.queue_card(self.out / "CARD2", rec, self.f.load_config()))
+        self.assertEqual(self.log().count("is next"), before)
+
+    def test_a_card_put_in_while_another_run_is_busy_is_told_it_is_waiting_once(self):
+        self.photo(self.card(), "DSCF0001.RAF")
+        self.f.HOME_DIR.mkdir(parents=True, exist_ok=True)
+        import fcntl
+        with (self.home / "lock").open("w") as lock:     # a run that is copying another card
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.run_app()
+            self.run_app()                               # the 5-minute start: not told again
+            s = self.status_of_only_card()
+            self.assertEqual(s["phase"], "waiting")
+            self.assertEqual(s["copy_total"], 1)
+            self.assertEqual(self.log().count("is next"), 1)
+        self.assertEqual(self.dest_files(), [])           # that run did not copy anything itself
+
+    def test_a_waiting_card_that_is_taken_out_stops_waiting(self):
+        self.photo(self.card(), "DSCF0001.RAF")
+        import fcntl
+        with (self.home / "lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.run_app()
+        shutil.move(str(self.vols / "CARD"), str(self.out / "CARD"))
+        self.f.clear_waiting()
+        self.assertNotEqual(self.status_of_only_card()["phase"], "waiting")
+
+    def status_of_only_card(self):
+        c = self.cards_status()
+        self.assertEqual(len(c), 1, c)
+        return next(iter(c.values()))
+
+    def test_each_card_copies_through_a_folder_of_its_own(self):
+        a, b = self.card("CARD"), self.card("CARD2")
+        self.photo(a, "DSCF0001.RAF", b"a" * 3000)
+        self.photo(b, "DSCF0001.RAF", b"b" * 3001)       # the same name on both
+        parents = []
+        real = self.f.copy_verified
+        self.f.copy_verified = lambda src, tmp: (parents.append(tmp.parent), real(src, tmp))[1]
+        self.run_app()
+        self.assertEqual(len(set(parents)), 2)
+        self.assertTrue(all(p.parent == self.f.STAGING for p in parents))
+        self.assertEqual(len(self.dest_files()), 2)       # both photos kept, one under a new name
+        self.assertEqual(list(self.f.STAGING.iterdir()), [])
+
+    def test_staging_left_by_a_crash_is_cleared_at_the_next_start(self):
+        left = self.f.STAGING / "abc123"
+        left.mkdir(parents=True)
+        (left / "DSCF0001.RAF").write_bytes(b"half")
+        (self.f.STAGING / "old.JPG").write_bytes(b"half")
+        self.run_app()
+        self.assertEqual(list(self.f.STAGING.iterdir()), [])
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

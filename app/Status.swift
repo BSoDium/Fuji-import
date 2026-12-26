@@ -23,7 +23,7 @@ let statusURL: URL = {
 /// One card's entry in status.json.
 struct CardStatus: Decodable, Equatable {
     var name: String
-    var phase: String               // inserted | copying | uploading | safe | problem
+    var phase: String               // inserted | waiting | copying | uploading | safe | uploaded | problem
     var title: String
     var detail: String
     var session: String
@@ -34,6 +34,10 @@ struct CardStatus: Decodable, Equatable {
     var uploadTotal: Int?
     var note: String?               // the part of detail the window shows; "" for none (older importer: nil, detail shown)
     var drive: String?              // the cloud drive's name, for the upload row
+    // Only for the one live activity that stands for several cards (Together.swift); never in status.json.
+    var allDone: Int? = nil
+    var allTotal: Int? = nil
+    var cards: Int? = nil
 
     enum CodingKeys: String, CodingKey {
         case name, phase, title, detail, session, updated, copied, uploaded, note, drive
@@ -44,7 +48,7 @@ struct CardStatus: Decodable, Equatable {
     /// the first hour (after that it is old news, and the notification has said it).
     func shown(now: Double, preview: Bool) -> Bool {
         switch phase {
-        case "copying", "uploading", "problem": return true
+        case "waiting", "copying", "uploading", "problem": return true
         case "safe", "uploaded": return preview || now - updated < 3600
         default: return false
         }

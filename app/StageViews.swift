@@ -24,6 +24,7 @@ struct ImportStage: Equatable {
         func copy(_ p: Progress) -> ImportStage { ImportStage(kind: .copy, progress: p, done: copied, total: copyTotal, drive: d) }
         func upload(_ p: Progress) -> ImportStage { ImportStage(kind: .upload, progress: p, done: uploaded, total: uploadTotal, drive: d) }
         switch phase {
+        case "waiting": return [copy(.waiting), upload(.waiting)]
         case "copying": return [copy(.active), upload(.waiting)]
         case "uploading": return [copy(.done), upload(.active)]
         default: return []
@@ -42,6 +43,7 @@ struct ImportStage: Equatable {
 
     var title: String {
         switch (kind, progress) {
+        case (.copy, .waiting): return "Waiting to copy"
         case (.copy, .done): return "Copied to this Mac"
         case (.copy, _): return "Copying to this Mac"
         case (.upload, .done): return "Uploaded to \(drive)"
@@ -62,7 +64,7 @@ struct ImportStage: Equatable {
     /// The numbers at the end of the row: "4 of 28" while it runs, "28 files" once done, "Next" while waiting.
     var count: String? {
         switch progress {
-        case .waiting: return "Next"
+        case .waiting: return kind == .copy ? total.flatMap { $0 > 0 ? ($0 == 1 ? "1 file" : "\($0) files") : nil } : "Next"
         case .active: return total.map { "\(done ?? 0) of \($0)" }
         case .done: return total.flatMap { $0 > 0 ? ($0 == 1 ? "1 file" : "\($0) files") : nil }
         }

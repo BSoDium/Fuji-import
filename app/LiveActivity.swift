@@ -37,10 +37,12 @@ private final class Engine {
 
     private func state(_ c: CardStatus) -> A.ContentState? {
         guard let phase = A.ContentState.Phase(rawValue: c.phase) else { return nil }
-        let (done, total) = phase == .copying ? (c.copied, c.copyTotal) : (c.uploaded, c.uploadTotal)
+        let (done, total) = c.allTotal != nil ? (c.allDone, c.allTotal)       // several cards: over all of them
+            : phase == .copying ? (c.copied, c.copyTotal) : (c.uploaded, c.uploadTotal)
         return A.ContentState(phase: phase, headline: c.title, done: done ?? 0, total: total ?? 0,
                               copied: c.copied, copyTotal: c.copyTotal, uploaded: c.uploaded, uploadTotal: c.uploadTotal,
-                              drive: c.drive, note: phase == .copying || phase == .uploading ? nil : c.shownText)
+                              drive: c.drive, note: phase == .copying || phase == .uploading ? nil : c.shownText,
+                              cards: c.cards)
     }
 
     func endAll() async {
@@ -55,7 +57,44 @@ private final class Engine {
         return "\(all.count) live activities" + all.map { "\n  \($0.attributes.cardName) \($0.activityState) \($0.content.state.phase.rawValue) \($0.content.state.done)/\($0.content.state.total): \($0.content.state.headline)" }.joined()
     }
 
+    /// The one activity's id: it stands for every card (Together.swift), and its session lasts from the first card's
+    /// import until the last card's verdict, whichever cards come and go meanwhile.
+    static let id = "together"
+    private var minted: String?
+
+    private func session(for c: CardStatus, among mine: [Activity<A>]) -> String {
+        if let live = mine.first(where: { $0.activityState == .active }) { minted = nil; return live.attributes.session }
+        if c.phase == "safe" || c.phase == "uploaded", let ended = mine.first { return ended.attributes.session }
+        if let m = minted { return m }
+        let s = "together@\(Int(Date().timeIntervalSince1970))"
+        minted = s
+        return s
+    }
+
+    /// When the running activity began (its session says), else now: cards finished before that are not part of it.
+    private func began(_ mine: [Activity<A>]) -> Double {
+        let live = mine.first { $0.activityState == .active }
+        return live.flatMap { Double($0.attributes.session.split(separator: "@").last ?? "") } ?? Date().timeIntervalSince1970
+    }
+
     func sync(_ cards: [String: CardStatus], canRequest: Bool) {
+        let all = Activity<A>.activities
+        for old in all where old.attributes.card != Engine.id {     // one per card, from an earlier build: over
+            later { await old.end(nil, dismissalPolicy: .immediate) }
+        }
+        let mine = all.filter { $0.attributes.card == Engine.id }
+        let now = Date().timeIntervalSince1970
+        guard var merged = together(Array(cards.values), now: now, since: began(mine)) else {
+            for a in mine where a.activityState == .active {        // nothing to show any more (a card put in again)
+                later { await a.end(nil, dismissalPolicy: .immediate) }
+            }
+            return
+        }
+        merged.session = session(for: merged, among: mine)
+        syncOne([Engine.id: merged], canRequest: canRequest)
+    }
+
+    private func syncOne(_ cards: [String: CardStatus], canRequest: Bool) {
         let all = Activity<A>.activities
         for (id, c) in cards {
             let mine = all.filter { $0.attributes.card == id }

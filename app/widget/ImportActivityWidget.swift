@@ -10,7 +10,7 @@ import ActivityKit
 private extension ImportActivityAttributes.ContentState {
     var look: ActivityLook {
         ActivityLook(phase: phase.rawValue, headline: headline, done: done, total: total, copied: copied,
-                     copyTotal: copyTotal, uploaded: uploaded, uploadTotal: uploadTotal, drive: drive, note: note)
+                     copyTotal: copyTotal, uploaded: uploaded, uploadTotal: uploadTotal, drive: drive, note: note, cards: cards)
     }
 }
 

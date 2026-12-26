@@ -21,6 +21,7 @@ struct ActivityLook: Equatable {
     var uploadTotal: Int?
     var drive: String?
     var note: String? = nil
+    var cards: Int? = nil           // more than one: one activity for several cards
 
     var ring: StageRing.Look {
         switch phase {
@@ -54,6 +55,7 @@ struct ActivityLook: Equatable {
 
     /// The line under the headline: the running stage and its count, or the importer's note with its verdict.
     var line: String? {
+        if let n = cards, n > 1, phase == "copying" || phase == "uploading" { return "\(n) cards in progress" }
         let copying = phase == "copying"
         let stages = ImportStage.of(phase: phase,
                                     copied: copied ?? (copying ? done : nil), copyTotal: copyTotal ?? (copying ? total : nil),
