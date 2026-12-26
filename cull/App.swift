@@ -3837,7 +3837,7 @@ struct TonePanel: View {
                     let inEdit = model.toEdit.contains(p.id)
                     Button { model.toggleEdit() } label: {
                         HStack {
-                            Label(inEdit ? "In To Edit" : "Needs an edit? Add to To Edit", systemImage: inEdit ? "checkmark" : "slider.horizontal.3")
+                            Label(inEdit ? "In To Edit" : "Add to To Edit", systemImage: inEdit ? "checkmark" : "slider.horizontal.3")
                             Spacer()
                             Text("E").font(.system(size: 11, weight: .medium)).opacity(0.7)
                         }
@@ -3847,7 +3847,7 @@ struct TonePanel: View {
                     .padding(.horizontal, 10).padding(.vertical, 7)
                     .foregroundStyle(inEdit ? Color.primary : Color.white)
                     .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(inEdit ? Color.primary.opacity(0.12) : Color.accentColor))
-                    .help("The tone here is only a look. To Edit puts the photo in the list to open in Affinity.")
+                    .help("Does the photo need an edit? The tone here is only a look. To Edit puts the photo in the list to open in Affinity.")
                 }
                 Text("A quick look to judge the frame. Nothing is written to the photo.")
                     .font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
