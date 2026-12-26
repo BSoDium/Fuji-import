@@ -14,13 +14,13 @@ jobs:
       - name: Style and audit
         run: |
           brew tap-new --no-git local/test
+          brew trust local/test
           cp Casks/*.rb "$(brew --repository local/test)/Casks/"
           brew style --cask local/test/fuji-keep local/test/fuji-import
-          brew audit --cask --online local/test/fuji-keep local/test/fuji-import || echo "::warning::audit found problems (see log)"
+          brew audit --cask --online local/test/fuji-keep local/test/fuji-import
 
       - name: Install both casks, check the quarantine flag is gone
         run: |
-          brew trust local/test || true
           brew install --cask local/test/fuji-keep local/test/fuji-import
           ! xattr -p com.apple.quarantine "/Applications/Fuji Keep.app" 2>/dev/null
           test -x "$(brew --prefix)/bin/fuji-import-setup"
