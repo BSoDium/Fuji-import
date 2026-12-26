@@ -3679,8 +3679,9 @@ final class ImageCanvas: NSView {
     var magnification: CGFloat = 1 { didSet { if magnification != oldValue { needsLayout = true } } }
     /// The viewfinder's style of the same frame: four corner brackets, as a camera draws its AF square.
     var brackets = false { didSet { if brackets != oldValue { needsLayout = true } } }
-    /// White brackets over a darker, wider copy, so they stand out on light and dark parts of a photo alike.
-    private lazy var bracketLayers: (shadow: CAShapeLayer, line: CAShapeLayer) = {
+    /// A Fujifilm viewfinder's frame, in white over a darker, wider copy (so it stands out on light and dark parts of a
+    /// photo alike): thick corner brackets, a hairline square, and for a wide area a 3 x 3 grid.
+    private lazy var bracketLayers: (shadow: CAShapeLayer, line: CAShapeLayer, grid: CAShapeLayer, gridShadow: CAShapeLayer) = {
         func shape(_ color: NSColor) -> CAShapeLayer {
             let l = CAShapeLayer()
             l.fillColor = nil
@@ -3691,16 +3692,17 @@ final class ImageCanvas: NSView {
             layer?.addSublayer(l)
             return l
         }
-        return (shape(NSColor.black.withAlphaComponent(0.6)), shape(Self.afGreen))
+        let gridShadow = shape(NSColor.black.withAlphaComponent(0.35))
+        let grid = shape(NSColor.white.withAlphaComponent(0.6))
+        return (shape(NSColor.black.withAlphaComponent(0.6)), shape(.white), grid, gridShadow)
     }()
-    /// The green a Fujifilm camera draws its frame in once focus is confirmed.
+    /// The green a Fujifilm camera lights once focus is confirmed: the cell, or the square, where the camera focused.
     private static let afGreen = NSColor(srgbRed: 0.25, green: 0.86, blue: 0.40, alpha: 1)
-    /// The whole square, as a hairline behind the thicker corners, as on the camera's screen.
-    private lazy var hairline: CAShapeLayer = {
-        let l = CAShapeLayer()
-        l.fillColor = nil
-        l.strokeColor = Self.afGreen.withAlphaComponent(0.55).cgColor
-        l.actions = ["path": NSNull(), "lineWidth": NSNull(), "position": NSNull(), "bounds": NSNull(), "opacity": NSNull()]
+    private lazy var lit: CALayer = {
+        let l = CALayer()
+        l.backgroundColor = Self.afGreen.withAlphaComponent(0.38).cgColor
+        l.borderColor = Self.afGreen.cgColor
+        l.actions = ["bounds": NSNull(), "position": NSNull(), "borderWidth": NSNull(), "opacity": NSNull()]
         layer?.addSublayer(l)
         return l
     }()
@@ -3728,7 +3730,7 @@ final class ImageCanvas: NSView {
             let minSide = (brackets ? 44 : 26) / m
             // Only a single-point AF-S frame is a point. Otherwise it is drawn as a wider, fainter region: the camera chose
             // the spot or was following a subject, so the exact centre would promise more than the file knows.
-            let region: CGFloat = f.trust == .exact ? 1 : 2.5
+            let region: CGFloat = f.trust == .exact ? 1 : (brackets ? 3 : 2.5)   // 3: the recorded area is the grid's middle cell
             let w = max(minSide, f.size.map { $0.width * bounds.width } ?? side) * region
             let h = max(minSide, f.size.map { $0.height * bounds.height } ?? side) * region
             // Whole screen points, so each line falls on whole pixels on a 1x display too.
@@ -3742,11 +3744,14 @@ final class ImageCanvas: NSView {
             let faint: Float = f.trust == .exact ? 1 : 0.55
             rings.forEach { $0.isHidden = brackets; $0.opacity = faint }
             let b = bracketLayers
-            for l in [b.shadow, b.line] { l.isHidden = !brackets; l.opacity = faint }
+            for l in [b.shadow, b.line, b.grid, b.gridShadow] { l.isHidden = !brackets }
+            lit.isHidden = !brackets
             if brackets {
-                // Each corner's two arms, drawn in the layer's own space. The four corners together look the same
-                // upside down, so the layer's flipped geometry can't show.
-                let arm = min(max(min(frame.width, frame.height) * 0.34, 8 / m), min(frame.width, frame.height) / 2)
+                // Drawn in each layer's own space. Every shape here (four corners, a grid, a centred cell) looks the
+                // same upside down, so the layer's flipped geometry can't show.
+                let wide = f.trust != .exact          // the camera chose the area, or followed a subject: a grid of cells
+                let side = min(frame.width, frame.height)
+                let arm = wide ? side / 3 : min(max(side * 0.34, 8 / m), side / 2)
                 let r = CGRect(origin: .zero, size: frame.size)
                 let path = CGMutablePath()
                 let corners: [(CGPoint, CGFloat, CGFloat)] = [(CGPoint(x: r.minX, y: r.minY), 1, 1), (CGPoint(x: r.maxX, y: r.minY), -1, 1),
@@ -3756,19 +3761,41 @@ final class ImageCanvas: NSView {
                     path.addLine(to: corner)
                     path.addLine(to: CGPoint(x: corner.x, y: corner.y + dy * arm))
                 }
+                // Faint when the camera only chose an area; the corners keep their weight, so the frame is found at once.
                 for (l, w) in [(b.shadow, 6 / m), (b.line, 3 / m)] {
                     l.frame = frame
                     l.path = path
                     l.lineWidth = w
+                    l.opacity = wide ? 0.9 : 1
                 }
-                hairline.isHidden = false; hairline.opacity = faint
-                hairline.frame = frame
-                hairline.path = CGPath(rect: r, transform: nil)
-                hairline.lineWidth = 1 / m
+                // A single AF point is a square (its hairline outline). A wider area is the 3 x 3 grid: the outline plus
+                // two lines each way.
+                let grid = CGMutablePath()
+                grid.addRect(r)
+                if wide {
+                    for i in 1...2 {
+                        let x = r.width * CGFloat(i) / 3, y = r.height * CGFloat(i) / 3
+                        grid.move(to: CGPoint(x: x, y: 0)); grid.addLine(to: CGPoint(x: x, y: r.height))
+                        grid.move(to: CGPoint(x: 0, y: y)); grid.addLine(to: CGPoint(x: r.width, y: y))
+                    }
+                }
+                for (l, w) in [(b.gridShadow, 2.5 / m), (b.grid, 1 / m)] {
+                    l.frame = frame
+                    l.path = grid
+                    l.lineWidth = w
+                    l.opacity = wide ? 1 : 0.7
+                }
+                // Green where the camera says it focused: the whole square, or the middle cell of the grid, which is
+                // the recorded area (the cells around it are only the room the camera was working in).
+                let cell = wide ? CGRect(x: frame.midX - frame.width / 6, y: frame.midY - frame.height / 6,
+                                         width: frame.width / 3, height: frame.height / 3) : frame
+                lit.frame = cell
+                lit.borderWidth = 2 / m
             }
         } else {
             rings.forEach { $0.isHidden = true }
-            bracketLayers.shadow.isHidden = true; bracketLayers.line.isHidden = true; hairline.isHidden = true
+            for l in [bracketLayers.shadow, bracketLayers.line, bracketLayers.grid, bracketLayers.gridShadow] { l.isHidden = true }
+            lit.isHidden = true
         }
         CATransaction.commit()
     }
@@ -3833,22 +3860,25 @@ struct TonePanel: View {
                     Text("O").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
                 }
                 // A tone tweak usually means the frame needs a real edit: the To Edit mark is offered, lit, until it is set.
-                if !tone.isNeutral || model.toEdit.contains(p.id) {
-                    let inEdit = model.toEdit.contains(p.id)
-                    Button { model.toggleEdit() } label: {
-                        HStack {
-                            Label(inEdit ? "In To Edit" : "Add to To Edit", systemImage: inEdit ? "checkmark" : "slider.horizontal.3")
-                            Spacer()
-                            Text("E").font(.system(size: 11, weight: .medium)).opacity(0.7)
-                        }
-                        .frame(maxWidth: .infinity)
+                // Its room is always kept, so the panel never changes height under the pointer when a preset is clicked.
+                let showEdit = !tone.isNeutral || model.toEdit.contains(p.id)
+                let inEdit = model.toEdit.contains(p.id)
+                Button { model.toggleEdit() } label: {
+                    HStack {
+                        Label(inEdit ? "In To Edit" : "Add to To Edit", systemImage: inEdit ? "checkmark" : "slider.horizontal.3")
+                        Spacer()
+                        Text("E").font(.system(size: 11, weight: .medium)).opacity(0.7)
                     }
-                    .buttonStyle(.plain)
-                    .padding(.horizontal, 10).padding(.vertical, 7)
-                    .foregroundStyle(inEdit ? Color.primary : Color.white)
-                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(inEdit ? Color.primary.opacity(0.12) : Color.accentColor))
-                    .help("Does the photo need an edit? The tone here is only a look. To Edit puts the photo in the list to open in Affinity.")
+                    .frame(maxWidth: .infinity)
                 }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 10).padding(.vertical, 7)
+                .foregroundStyle(inEdit ? Color.primary : Color.white)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(inEdit ? Color.primary.opacity(0.12) : Color.accentColor))
+                .help("Does the photo need an edit? The tone here is only a look. To Edit puts the photo in the list to open in Affinity.")
+                .opacity(showEdit ? 1 : 0)
+                .allowsHitTesting(showEdit)
+                .accessibilityHidden(!showEdit)
                 Text("A quick look to judge the frame. Nothing is written to the photo.")
                     .font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
