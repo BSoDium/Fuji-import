@@ -4,7 +4,7 @@ cask "fuji-import" do
 
   url "https://github.com/BSoDium/Fuji-import/releases/download/v#{version}/Fuji-Import-#{version}.zip"
   name "Fuji Import"
-  desc "Copies camera card photos to your cloud drive and says when it is safe to format"
+  desc "Copies camera card photos to your cloud drive, says when it is safe to format"
   homepage "https://github.com/BSoDium/Fuji-import"
 
   livecheck do
