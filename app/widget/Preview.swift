@@ -173,6 +173,28 @@ struct Preview {
                     save(PillZoom(look: look, style: style, guide: false), "activity-style-\(style.rawValue)-\(name).png", dark: dark, scale: 8, in: out)
                 }
             }
+            // Which symbol says "copying" best: each candidate in the pill and in the expanded view.
+            if !dark {
+                let candidates: [(String, String, String)] = [
+                    ("down", "arrow.down", "arrow.up"), ("down-to-line", "arrow.down.to.line", "arrow.up.to.line"),
+                    ("square-on-square", "square.on.square", "arrow.up"), ("doc-on-doc", "doc.on.doc", "arrow.up"),
+                    ("laptop", "laptopcomputer", "arrow.up")]
+                for (name, copy, upload) in candidates {
+                    Glyphs.copy = copy
+                    Glyphs.upload = upload
+                    for state in ["two-cards", "three-cards"] {
+                        guard let look = states.first(where: { $0.0 == state })?.1 else { continue }
+                        save(PillZoom(look: look, style: .arrows, guide: false), "activity-glyph-\(name)-pill-arrows-\(state).png", dark: dark, scale: 8, in: out)
+                        save(PillZoom(look: look, style: .rings, guide: false), "activity-glyph-\(name)-pill-rings-\(state).png", dark: dark, scale: 8, in: out)
+                    }
+                    if let look = states.first(where: { $0.0 == "three-cards" })?.1 {
+                        save(Expanded(look: look).padding(16).background(Color(nsColor: .underPageBackgroundColor)),
+                             "activity-glyph-\(name)-expanded.png", dark: dark, scale: 2, in: out)
+                    }
+                }
+                Glyphs.copy = "arrow.down"
+                Glyphs.upload = "arrow.up"
+            }
             // Each state on its own, for comments on one picture.
             for (name, look) in states {
                 save(MenuBarPill(look: look), "activity-\(name)-menubar-\(a).png", dark: dark, scale: 3, in: out)

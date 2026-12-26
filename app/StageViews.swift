@@ -54,7 +54,7 @@ struct ImportStage: Equatable {
 
     /// The stage's symbol in its node while it waits or runs (down onto this Mac, up to the cloud); a done stage shows a
     /// check mark in its place. The live activity's ring uses the same two.
-    var symbol: String { kind == .copy ? "arrow.down" : "arrow.up" }
+    var symbol: String { kind == .copy ? Glyphs.copy : Glyphs.upload }
 
     var fraction: Double? {
         guard progress == .active, let done = done, let total = total, total > 0 else { return nil }
@@ -78,6 +78,13 @@ struct ImportStage: Equatable {
         case .done: return count.map { "\(title), \($0)" } ?? title
         }
     }
+}
+
+/// The symbols for the two stages, in one place. Copying is not downloading (the photos go from the card to this Mac), so
+/// the arrow down was tried against other symbols for it; Preview.swift sets these to draw each candidate.
+enum Glyphs {
+    static var copy = "arrow.down"
+    static var upload = "arrow.up"
 }
 
 /// What the one live activity says about several cards at once, by stage (Together.swift): what is being copied, what
@@ -158,8 +165,8 @@ struct StageRing: View {
     }
     var symbol: String {
         switch look {
-        case .copying: return "arrow.down"
-        case .uploading: return "arrow.up"
+        case .copying: return Glyphs.copy
+        case .uploading: return Glyphs.upload
         case .safe: return "checkmark"
         case .uploaded: return "checkmark"        // on the drive, not "safe to format": same check, but the ring is blue, not green
         case .problem: return "exclamationmark"

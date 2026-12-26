@@ -153,8 +153,7 @@ struct ActivityCompactTrailing: View {
         if let l = look.lanes, l.both, let c = l.copy, let u = l.upload {
             switch style {
             case .arrows:
-                (Text(Image(systemName: "arrow.down")).fontWeight(.black) + Text("\(c.percent ?? 0)%  ")
-                    + Text(Image(systemName: "arrow.up")).fontWeight(.black) + Text("\(u.percent ?? 0)%")
+                (stage(Glyphs.copy) + Text("\(c.percent ?? 0)%  ") + stage(Glyphs.upload) + Text("\(u.percent ?? 0)%")
                     + queued(l))
             case .rings:
                 HStack(spacing: 4) {
@@ -172,6 +171,11 @@ struct ActivityCompactTrailing: View {
         } else {
             word
         }
+    }
+
+    /// A stage's symbol among the numbers, as heavy as their strokes (the ring's line is that heavy too), a little smaller.
+    private func stage(_ name: String) -> Text {
+        Text(Image(systemName: name)).font(.system(size: PillGeometry.word * 0.82, weight: .semibold))
     }
 
     /// Cards still waiting for their turn, quiet next to the numbers.
