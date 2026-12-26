@@ -678,6 +678,23 @@ def removable(vol):
     return bool(info.get("RemovableMedia") or info.get("Removable"))
 
 
+def media_roots(card):
+    """Where a card keeps its pictures: DCIM, and any other top-level folder named like it (a Kodak Charmera also has
+    SPIDCIM, or SPI DCIM on other firmware). Folders are found by name, case and spaces aside."""
+    try:
+        return sorted(d for d in Path(card).iterdir()
+                      if d.is_dir() and not d.name.startswith(".") and "DCIM" in d.name.upper().replace(" ", ""))
+    except OSError:
+        return []
+
+
+def flat_media(dcim):
+    """Pictures lying straight in DCIM, with no camera folder: toy and keychain cameras (Kodak Charmera, many
+    action cams) write PICT0001.jpg and MOVI0002.avi there."""
+    return any(f.is_file() and not f.name.startswith(".") and f.suffix.lower().lstrip(".") in DEFAULT_EXTENSIONS
+               for f in dcim.iterdir())
+
+
 def cards():
     for vol in sorted(VOLUMES.iterdir()):
         dcim = vol / "DCIM"
@@ -694,16 +711,20 @@ def cards():
             elif any(DCF_FOLDER.match(d.name) for d in subdirs) and filesystem(vol) in CARD_FILESYSTEMS \
                     and removable(vol):
                 yield vol
+            # Cameras that write straight into DCIM: same safeguards, and a media file must be there.
+            elif flat_media(dcim) and filesystem(vol) in CARD_FILESYSTEMS and removable(vol):
+                yield vol
         except OSError as e:
             log(f"Cannot read {vol}: {e}")
 
 
 def card_files(card, cfg):
     exts = {e.lower() for e in cfg["extensions"]}
-    for src in sorted((card / "DCIM").rglob("*")):
-        if src.is_file() and not src.name.startswith(".") and src.suffix.lower().lstrip(".") in exts:
-            s = src.stat()
-            yield src, f"{src.name}|{s.st_size}|{int(s.st_mtime)}", s
+    for root in media_roots(card):
+        for src in sorted(root.rglob("*")):
+            if src.is_file() and not src.name.startswith(".") and src.suffix.lower().lstrip(".") in exts:
+                s = src.stat()
+                yield src, f"{src.name}|{s.st_size}|{int(s.st_mtime)}", s
 
 
 def skipped_files(card, cfg):
@@ -713,7 +734,8 @@ def skipped_files(card, cfg):
     found = []
     for base, dirs, names in os.walk(card):
         dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d != "System Volume Information")
-        in_dcim = Path(base).relative_to(card).parts[:1] == ("DCIM",)
+        top = Path(base).relative_to(card).parts[:1]
+        in_dcim = bool(top) and "DCIM" in top[0].upper().replace(" ", "")
         for n in sorted(names):
             ext = Path(n).suffix.lower().lstrip(".")
             if not n.startswith(".") and ext not in HOUSEKEEPING and not (in_dcim and ext in exts):
@@ -1004,7 +1026,7 @@ def mounted(rec, cfg):
     may be said about it from the old scan. True if it is in, as scanned."""
     mount = Path(rec.get("mount", ""))
     try:
-        if not rec.get("mount") or not (mount / "DCIM").is_dir():
+        if not rec.get("mount") or not media_roots(mount):
             return None
         info = card_info(mount, cfg)
     except OSError:
@@ -1291,7 +1313,7 @@ def refresh_cards(cfg, quiet=False):
 def card_like(vol, info):
     """A card in a reader (or a camera), as opposed to a USB stick that happens to be FAT: it has a DCIM folder, or
     the reader says what it is (the built-in one is "Secure Digital"; USB ones usually name SD or a card reader)."""
-    if (vol / "DCIM").is_dir() or info.get("BusProtocol") in CARD_BUSES:
+    if media_roots(vol) or info.get("BusProtocol") in CARD_BUSES:
         return True
     return bool(CARD_HINT.search(f"{info.get('MediaName', '')} {info.get('IORegistryEntryName', '')}"))
 
@@ -1320,9 +1342,10 @@ def tell_no_photos(vol, cfg, rec=None, result=KEPT_IN):
         return
     others = skipped_files(vol, cfg)
     detail = f"Nothing to import from {vol.name}. If you took photos, check which card the camera saved them to."
-    if others:
-        detail += (f" It has {files(len(others))} Fuji Import doesn't copy ({', '.join(others[:2])}"
-                   f"{'…' if len(others) > 2 else ''}).")
+    if others:     # not "no photos": there are files, of a kind it doesn't know. Never call that card empty.
+        headline = f"Fuji Import can't copy anything from your {card_name(rec)}"
+        detail = (f"{vol.name} has {files(len(others))} it doesn't copy ({', '.join(others[:2])}"
+                  f"{'…' if len(others) > 2 else ''}). Don't format it before you've looked.")
     notify(headline, detail, "start", rec, button)
 
 
