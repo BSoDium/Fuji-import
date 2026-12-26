@@ -83,8 +83,8 @@ struct ImportStage: Equatable {
 /// The symbols for the two stages, in one place. Copying is not downloading (the photos go from the card to this Mac), so
 /// the arrow down was tried against other symbols for it; Preview.swift sets these to draw each candidate.
 enum Glyphs {
-    static let copy = "arrow.down.to.line"
-    static let upload = "arrow.up.to.line"
+    static let copy = "arrow.down"
+    static let upload = "arrow.up"
 }
 
 /// What the one live activity says about several cards at once, by stage (Together.swift): what is being copied, what
