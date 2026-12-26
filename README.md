@@ -141,7 +141,18 @@ It comes with a desktop widget showing how many photos are left to sort: open th
 - Apple's free **Command Line Tools**. The installer builds Fuji Import on your Mac with the Python and Swift they contain. If they're missing, the installer asks macOS to offer them: click **Install** and allow about 1 GB of download and 10 minutes or more. Already installed Xcode? Then you have them. To get them ahead of time, open Terminal and run `xcode-select --install`.
 - About 10 minutes, and an internet connection for the first install.
 
-### Steps
+### With Homebrew
+
+If you use [Homebrew](https://brew.sh), two commands install both apps, and `brew upgrade` updates them:
+
+```sh
+brew install --cask bsodium/fuji/fuji-import bsodium/fuji/fuji-keep
+fuji-import-setup
+```
+
+The second command asks for your photo folder and sets up the background check (the same installer as in the steps below). Fuji Keep is optional: leave it out of the first command if you only want the importer. The cask for Fuji Keep removes the "downloaded from the internet" flag from the app, so there is no *Not Opened* message to get past. See the [tap](https://github.com/BSoDium/homebrew-fuji) for what it runs.
+
+### Steps without Homebrew
 
 1. **Download.** Go to the [latest release](https://github.com/BSoDium/Fuji-import/releases/latest) and click **Fuji-Import-….zip** under *Assets*. Your Mac unzips it into a **Fuji Import** folder in Downloads (if it doesn't, double-click the zip).
 2. **Run the installer.** In that folder, double-click **Install Fuji Import**.

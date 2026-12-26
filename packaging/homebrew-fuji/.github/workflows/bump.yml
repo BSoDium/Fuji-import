@@ -1,0 +1,44 @@
+# Keeps the casks on the latest published release of BSoDium/Fuji-import: version and SHA-256 from its SHA256SUMS.txt.
+# Runs every 6 hours, and on demand (Actions > Bump casks > Run workflow). Commits to main only when something changed.
+name: Bump casks
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Update versions and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          rel=$(gh api repos/BSoDium/Fuji-import/releases/latest)
+          tag=$(jq -r .tag_name <<<"$rel"); version="${tag#v}"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Not a plain version: $version"; exit 1; }
+          sums=$(curl -fsSL "https://github.com/BSoDium/Fuji-import/releases/download/$tag/SHA256SUMS.txt")
+          for pair in fuji-import:Fuji-Import fuji-keep:Fuji-Keep; do
+            token=${pair%%:*}; file="${pair##*:}-$version.zip"
+            sha=$(awk -v f="$file" '$2==f {print $1}' <<<"$sums")
+            if [ -z "$sha" ]; then echo "$file is not in release $tag: leaving $token alone."; continue; fi
+            [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || { echo "Bad checksum for $file"; exit 1; }
+            sed -i -E "s/^(  version \").*(\")$/\1$version\2/; s/^(  sha256 \").*(\")$/\1$sha\2/" "Casks/$token.rb"
+          done
+          git diff --stat
+
+      - name: Commit
+        run: |
+          git diff --quiet && { echo "Already up to date."; exit 0; }
+          v=$(sed -n 's/^  version "\(.*\)"$/\1/p' Casks/fuji-import.rb)
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "Bump casks to $v"
+          git push
