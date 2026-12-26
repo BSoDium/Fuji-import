@@ -21,6 +21,8 @@ struct ImportActivityAttributes: ActivityAttributes {
         var uploadTotal: Int?
         var drive: String?
         var note: String?       // what to do with the card, shown with a verdict
+        var cards: Int?         // more than one: the activity stands for all the cards being imported (Together.swift)
+        var lanes: ActivityLanes?   // then, what is being copied, uploaded and waiting
     }
     var card: String            // the importer's card id
     var cardName: String

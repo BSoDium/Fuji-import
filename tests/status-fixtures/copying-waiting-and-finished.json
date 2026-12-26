@@ -1,0 +1,46 @@
+{
+ "cards": {
+  "32 GB card": {
+   "name": "32 GB card",
+   "phase": "safe",
+   "title": "Your 32 GB card is safe to format",
+   "detail": "",
+   "session": "32 GB card@1",
+   "updated": 1800000050.0,
+   "copied": 311,
+   "copy_total": 311,
+   "uploaded": 311,
+   "upload_total": 311,
+   "drive": "Nextcloud",
+   "note": ""
+  },
+  "64 GB card": {
+   "name": "64 GB card",
+   "phase": "copying",
+   "title": "Importing from your 64 GB card",
+   "detail": "48 files, 1.9 GB. Keep the card in until it's done.",
+   "session": "64 GB card@1",
+   "updated": 1800000100.0,
+   "copied": 5,
+   "copy_total": 48,
+   "uploaded": 0,
+   "upload_total": 48,
+   "drive": "Nextcloud",
+   "note": "Keep the card in until it's done."
+  },
+  "128 GB card": {
+   "name": "128 GB card",
+   "phase": "waiting",
+   "title": "Your 128 GB card is next",
+   "detail": "212 files to copy.",
+   "session": "128 GB card@1",
+   "updated": 1800000200.0,
+   "copied": 0,
+   "copy_total": 212,
+   "uploaded": 0,
+   "upload_total": 212,
+   "drive": "Nextcloud",
+   "note": "Keep it in. It starts when the card before it is copied."
+  }
+ }
+}

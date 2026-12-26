@@ -14,6 +14,7 @@
 //                                    missed (a notification can be). Exit 0 once it is closed.
 //   Fuji Import choose-folder PROMPT the standard Open panel for a folder; prints the folder's path. Exit 1: cancelled.
 //   Fuji Import settings             the settings window alone, without looking for cards.
+//   Fuji Import together             the one live activity's words for status.json (development)
 //   Fuji Import status-preview       the progress window, from status.json (or the file FUJI_IMPORT_STATUS names), as it
 //                                    is drawn for a card in each state. For pictures and for looking at it by hand.
 //   Fuji Import activities [end]     the live activities on screen now, or take them all off (only when opened with
@@ -605,6 +606,20 @@ if args.count > 1 && args[1] == "settings" {
 }
 if args.count > 1 && args[1] == "status-preview" {
     statusPreview()
+}
+if args.count > 1 && args[1] == "together" {         // development: what the one live activity says for status.json
+    let cards = Array(readStatus().values)
+    let now = (cards.map { $0.updated }.max() ?? 0) + 1
+    if let t = together(cards, now: now, since: 0) {
+        func lane(_ l: ActivityLanes.Lane?) -> String { l.map { "\($0.done)/\($0.total)" } ?? "-" }
+        var line = "phase=\(t.phase) title=\(t.title) done=\(t.allDone.map(String.init) ?? "-") total=\(t.allTotal.map(String.init) ?? "-")"
+        line += " cards=\(t.cards.map(String.init) ?? "-")"
+        if let l = t.lanes { line += " lanes=copy:\(lane(l.copy)),up:\(lane(l.upload)),queued:\(l.queued)" }
+        print(line)
+    } else {
+        print("nothing")
+    }
+    exit(0)
 }
 if args.count > 1 && args[1] == "activities" {      // development: what the live activity shows now
     if args.count > 2 && args[2] == "end" {

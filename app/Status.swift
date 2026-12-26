@@ -23,7 +23,7 @@ let statusURL: URL = {
 /// One card's entry in status.json.
 struct CardStatus: Decodable, Equatable {
     var name: String
-    var phase: String               // inserted | copying | uploading | safe | problem
+    var phase: String               // inserted | waiting | copying | uploading | safe | uploaded | problem
     var title: String
     var detail: String
     var session: String
@@ -34,6 +34,11 @@ struct CardStatus: Decodable, Equatable {
     var uploadTotal: Int?
     var note: String?               // the part of detail the window shows; "" for none (older importer: nil, detail shown)
     var drive: String?              // the cloud drive's name, for the upload row
+    // Only for the one live activity that stands for several cards (Together.swift); never in status.json.
+    var allDone: Int? = nil
+    var allTotal: Int? = nil
+    var cards: Int? = nil
+    var lanes: ActivityLanes? = nil
 
     enum CodingKeys: String, CodingKey {
         case name, phase, title, detail, session, updated, copied, uploaded, note, drive
@@ -45,6 +50,9 @@ struct CardStatus: Decodable, Equatable {
     func shown(now: Double, preview: Bool) -> Bool {
         switch phase {
         case "copying", "uploading", "problem": return true
+        // In line behind another card. The importer touches it with every file it copies; one nobody has touched
+        // for a while was left by a run that ended.
+        case "waiting": return preview || now - updated < 180
         case "safe", "uploaded": return preview || now - updated < 3600
         default: return false
         }
