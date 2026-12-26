@@ -35,7 +35,8 @@ Photos that came in since you last sorted are **new**. By default they come firs
 | Z or click | Large view: fit ↔ 100% (one photo pixel per screen pixel). Drag or scroll to pan, pinch to zoom. The spot is kept when you move to the next photo, to compare a burst |
 | F / G | Large view: 100% at the camera's focus point, or at the sharpest area if the photo has none recorded (other makes, converted JPEGs), saying so / hide or show the focus point frame |
 | Tab | Large view: the RAW, developed by macOS (downloads the RAF; neutral colours, no film simulation) ↔ the JPEG |
-| K or . | Keep Both: decided, keep it. Moves nothing; it tells "I want this" apart from "not decided yet" (Unmarked) and lists the photo under Kept (every keep variant is listed there). P, its old name, still works; "." is Photos' Favorite |
+| K or . | Keep Both by default (Settings ▸ K keeps: JPEG and RAW, JPEG only or RAW only; a photo with one file is just kept): decided, keep it. Moves nothing; it tells "I want this" apart from "not decided yet" (Unmarked) and lists the photo under Kept (every keep variant is listed there). P, its old name, still works; "." is Photos' Favorite |
+| ⇧J / ⇧R | Like ⇧K, but the kept frame is Keep JPEG only / Keep RAW only (a frame with one file can't take it) |
 | ⇧K | On a frame of a burst: keep it and mark every other frame of the burst Delete both (frames you kept, kept as one file, or put on To Edit stay). One ⌘Z takes it back |
 | X or ⌫ | Delete both JPEG and RAW (a mark only, as in Photos; ⌘⌫ is what moves it) |
 | J | Keep the JPEG only (removes the RAF) |
@@ -65,6 +66,8 @@ Marking moves to the next photo. The scope bar under the toolbar filters All, Un
 **Keeping one half** (J, R) is offered only for a pair. Delete both (X) works on a lone half too.
 
 **Moving to the Trash.** ⌘⌫ shows how many photos lose both halves, how many lose their RAF, and how many their JPEG, and lists the files (the first dozen photos, then "and N more"). On confirming, the folder is listed again and only what was in the dialog, unchanged, is moved, with the macOS Trash (`FileManager.trashItem`). If the folder can't be read at that moment, nothing moves. If a file fails to move, its photo keeps its mark and the rest goes ahead.
+
+**Dragging photos out.** Drag a photo (or the whole selection, when you start on a selected one) from the grid into the Finder, Mail, Affinity or any app that takes files. A pair gives its JPEG, or its RAW if you hold ⌥ as you start; a closed stack gives its cover. The drag only copies: nothing is moved or deleted. Drag in the gaps between photos to draw a selection rectangle, and click there to go back to one selected photo.
 
 **Putting back.** ⌘Z puts the last batch back where it was; it never overwrites a file that has taken the name since, and says which files it couldn't restore. ⌘Z only lasts until you quit. After that, don't count on the Finder's Put Back: it is unreliable for files trashed in a batch by an app. Instead drag the files back from the Trash, or restore them from Nextcloud's own trash bin on the web. Every moved file is also appended to `~/Library/Application Support/FujiCull/trash-log.jsonl` (time, original path, place in the Trash), so a batch can always be found again.
 

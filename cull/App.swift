@@ -5,6 +5,7 @@ import CoreImage
 import ImageIO
 import QuartzCore
 import SwiftUI
+import Vision
 
 // MARK: - Previews (the JPEG, or a RAW's embedded preview when the RAW is on this Mac)
 
@@ -453,6 +454,19 @@ final class CullModel: ObservableObject {
             keepSelectionVisible()
         }
     }
+    /// What K keeps of a RAW+JPEG pair (Settings). A photo with one file is just kept.
+    @Published var keepKind: KeepKind = KeepKind(rawValue: UserDefaults.standard.string(forKey: KeepKind.key) ?? "") ?? .both {
+        didSet { UserDefaults.standard.set(keepKind.rawValue, forKey: KeepKind.key) }
+    }
+    /// K: keeps the selected photo as `keepKind` says. For a selection, each photo that has both files gets it;
+    /// a lone file is kept as it is.
+    func keep() {
+        guard !trashBusy else { return }
+        if bulk { mark(keepKind.mark); return }
+        guard let p = selected else { mark(.pick); return }
+        mark(keepKind.mark(for: p))
+    }
+
     /// The longest pause between two frames of one burst, in seconds.
     @Published var burstGap: Double = {
         let v = UserDefaults.standard.double(forKey: Stacks.gapKey)
@@ -1050,6 +1064,24 @@ final class CullModel: ObservableObject {
         }
     }
 
+    /// A drag out of the grid started on tile `id`: an unselected tile is selected first (alone), as in the Finder;
+    /// a tile of the selection takes the whole selection along. The files to carry (see Bulk.dragFiles).
+    func dragOutFiles(from id: String, preferRaw: Bool) -> [URL] {
+        guard !loupe, !marqueeActive else { return [] }
+        if !isSelected(id) { multi = []; anchor = nil; selection = id }
+        let sel: Set<String> = multi.isEmpty ? [id] : multi
+        return Bulk.dragFiles(selected: sel, entries: entries, preferRaw: preferRaw, photo: photo)
+    }
+
+    /// A click on empty space in the grid deselects everything, as clicking away does in the Finder (arrow keys then
+    /// start from the first photo). With ⌘ or Shift the selection is left alone.
+    func clickEmpty() {
+        guard !marqueeActive, !loupe, !multi.isEmpty || selection != nil else { return }
+        guard NSEvent.modifierFlags.isDisjoint(with: [.command, .shift]) else { return }
+        deselectAll()
+        selection = nil
+    }
+
     /// Shift-arrows: the selection grows (or shrinks) from where it started to the photo the arrow leads to.
     func extend(_ by: Int, rows: Bool) {
         guard !loupe else { if rows { moveRow(by) } else { move(by) }; return }
@@ -1265,7 +1297,7 @@ final class CullModel: ObservableObject {
             guard let url = photo(id)?.jpeg else { continue }
             measuring.insert(id)
             measureQueue.addOperation { [weak self] in
-                let v = FullImages.sharpness(url)
+                let v = FullImages.sharpness(url, raw: self?.photo(id)?.raw)
                 DispatchQueue.main.async {
                     guard let self else { return }
                     self.measuring.remove(id)
@@ -1365,7 +1397,8 @@ final class CullModel: ObservableObject {
     /// ⇧P: keeps the selected frame of a burst and marks every other frame of it Delete both, as one step (one ⌘Z
     /// takes it all back). Only marks change: nothing is moved to the Trash until ⌘⌫ lists it. A frame that was picked
     /// stays picked, and the status line says so. In the grid the selected closed stack stands for its cover.
-    func keepOnlyThisFrame() {
+    /// ⇧J and ⇧R do the same but keep only that frame's JPEG or only its RAW (`as`), for a burst shot to edit one file.
+    func keepOnlyThisFrame(as keepMark: Mark? = nil) {
         guard !trashBusy, let s = session else { return }
         if bulk {
             status = "Select one photo of the burst to keep. Several are selected."
@@ -1384,7 +1417,13 @@ final class CullModel: ObservableObject {
             NSSound.beep()
             return
         }
-        let plan = Bulk.keepOne(p.id, in: frames, marks: marks, toEdit: toEdit)
+        let keepMark = keepMark ?? keepKind.mark(for: p)
+        guard Session.valid(keepMark, for: p) else {
+            status = "\(p.stem) has only one file, so \(keepMark.label) doesn't apply to it."
+            NSSound.beep()
+            return
+        }
+        let plan = Bulk.keepOne(p.id, in: frames, marks: marks, toEdit: toEdit, as: keepMark)
         guard !plan.changes.isEmpty else {
             status = "\(p.stem) is already the one kept from its burst."
             return
@@ -1402,7 +1441,8 @@ final class CullModel: ObservableObject {
         }
         if editing != toEdit { toEdit = editing; saveReview() }
         let n = plan.removing.count
-        var line = "Kept \(p.stem). \(n) other frame\(n == 1 ? " is" : "s are") of the burst marked Delete both"
+        let what = keepMark == .jpegOnly ? "the JPEG of " : keepMark == .rawOnly ? "the RAW of " : ""
+        var line = "Kept \(what)\(p.stem). \(n) other frame\(n == 1 ? " is" : "s are") of the burst marked Delete both"
         if !plan.left.isEmpty {
             line += ". Left as they were (kept, kept as one file or on To Edit): " + Bulk.names(plan.left.compactMap { photo($0)?.stem })
         }
@@ -2714,6 +2754,10 @@ struct GridPane: View {
                         }
                     }
                     .simultaneousGesture(marqueeDrag)
+                    .simultaneousGesture(SpatialTapGesture(coordinateSpace: .named(TileFrames.space)).onEnded { v in
+                        // Only where no tile is (needs the tiles' places, macOS 15 and later).
+                        if !tileFrames.frames.isEmpty, !tileFrames.contains(v.location) { model.clickEmpty() }
+                    })
                     .onChange(of: dragging) { _, now in if !now { endMarquee() } }
                 }
                 .modifier(GridChips())
@@ -2845,6 +2889,7 @@ struct GridPane: View {
                 // next to a double-tap one waits out the double-click interval before it fires.
                 .onTapGesture(count: 2) { model.deselectAll(); model.selection = p.id; model.loupe = true }
                 .simultaneousGesture(TapGesture().onEnded { model.click(p.id) })
+                .simultaneousGesture(fileDrag(p.id))
                 .contextMenu { TileMenu(id: p.id) }
                 .modifier(ReportsFrame(id: p.id, store: tileFrames))
         }
@@ -2853,10 +2898,14 @@ struct GridPane: View {
     /// A drag over the grid selects the tiles it covers, as in the Finder: with ⌘ or Shift held it adds them to the
     /// selection. Only tiles laid out on screen (and just around it) are hit: the grid doesn't scroll by itself.
     private var marqueeDrag: some Gesture {
-        DragGesture(minimumDistance: 6, coordinateSpace: .named(TileFrames.space))
+        // Longer than the tiles' own file drag (8), so a drag that starts on a tile is theirs even when the tile's
+        // place isn't known: by then the file drag is under way and this one stands down.
+        DragGesture(minimumDistance: 10, coordinateSpace: .named(TileFrames.space))
             .updating($dragging) { _, state, _ in state = true }
             .onChanged { v in
                 if marquee == nil {
+                    // A drag that starts on a tile carries its file out (see fileDrag) instead.
+                    guard !FileDragSource.shared.live, !fileDragStartsOnTile(v.startLocation) else { return }
                     let mods = NSEvent.modifierFlags
                     marqueeBase = mods.contains(.command) || mods.contains(.shift) ? model.selectionForMarquee : []
                     model.marqueeActive = true
@@ -2869,7 +2918,21 @@ struct GridPane: View {
             .onEnded { _ in endMarquee() }
     }
 
+    /// A drag that starts on a tile carries the photo's file (the selection's, when the tile is part of it) to other
+    /// apps, as the Finder does for files. It is copy-only: nothing is moved. Needs the tiles' places (macOS 15+),
+    /// without them a drag over a tile still draws the selection rectangle.
+    private func fileDrag(_ id: String) -> some Gesture {
+        DragGesture(minimumDistance: 8, coordinateSpace: .named(TileFrames.space))
+            .onChanged { _ in
+                guard !FileDragSource.shared.live, !tileFrames.frames.isEmpty else { return }
+                let urls = model.dragOutFiles(from: id, preferRaw: NSEvent.modifierFlags.contains(.option))
+                FileDragSource.shared.begin(urls)
+            }
+    }
+
     /// The drag finished or was cancelled: the rectangle goes, and clicks count again.
+    private func fileDragStartsOnTile(_ p: CGPoint) -> Bool { !tileFrames.frames.isEmpty && tileFrames.contains(p) }
+
     private func endMarquee() {
         marquee = nil
         // The tap that ends the drag comes in the same event: it must still see the drag.
@@ -2914,6 +2977,18 @@ struct GridPane: View {
 final class TileFrames {
     static let space = "cull.grid"
     var frames: [String: CGRect] = [:]
+    private var owners: [String: UUID] = [:]
+
+    /// A tile reports its place. `owner` is the one view instance: when a lazy grid replaces a tile's view (a stack
+    /// opening, rows shifting), the new instance can report before the old one disappears, and the old one's exit must
+    /// not erase the new one's place: that left whole tiles "not there", so a drag on them drew the selection rectangle.
+    func set(_ id: String, _ r: CGRect, owner: UUID) { frames[id] = r; owners[id] = owner }
+    func remove(_ id: String, owner: UUID) {
+        guard owners[id] == owner else { return }
+        frames[id] = nil; owners[id] = nil
+    }
+
+    func contains(_ p: CGPoint) -> Bool { frames.values.contains { $0.contains(p) } }
 
     /// The tiles the rectangle touches, top to bottom.
     func hit(_ r: CGRect) -> [String] {
@@ -2921,15 +2996,57 @@ final class TileFrames {
     }
 }
 
+/// Starts the drag of files out of the grid, with AppKit: SwiftUI's own drag carries one item only. Copy only, so a
+/// drop onto a folder of the same disk copies instead of moving. The files are the photos' own: never touched.
+final class FileDragSource: NSObject, NSDraggingSource {
+    static let shared = FileDragSource()
+    private(set) var live = false
+
+    func begin(_ urls: [URL]) {
+        guard !urls.isEmpty, let event = NSApp.currentEvent, event.type == .leftMouseDragged,
+              let view = event.window?.contentView else { return }
+        let at = view.convert(event.locationInWindow, from: nil)
+        let items = urls.enumerated().map { i, url -> NSDraggingItem in
+            let item = NSDraggingItem(pasteboardWriter: url as NSURL)
+            let side: CGFloat = 96
+            let icon: NSImage
+            if i < 3, let thumb = Self.thumbnail(url, side: side) { icon = thumb } else { icon = NSWorkspace.shared.icon(forFile: url.path) }
+            let size = icon.size
+            let o = CGFloat(min(i, 3)) * 6
+            item.setDraggingFrame(NSRect(x: at.x - size.width / 2 + o, y: at.y - size.height / 2 - o, width: size.width, height: size.height), contents: icon)
+            return item
+        }
+        live = true
+        let session = view.beginDraggingSession(with: items, event: event, source: self)
+        session.draggingFormation = .pile
+        session.animatesToStartingPositionsOnCancelOrFail = true
+    }
+
+    /// A small picture of the photo for under the pointer; nil for a RAW or anything ImageIO can't scale quickly.
+    private static func thumbnail(_ url: URL, side: CGFloat) -> NSImage? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageIfAbsent: true, kCGImageSourceThumbnailMaxPixelSize: side * 2,
+                                     kCGImageSourceCreateThumbnailWithTransform: true]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
+        let w = CGFloat(cg.width) / 2, h = CGFloat(cg.height) / 2
+        return NSImage(cgImage: cg, size: NSSize(width: w, height: h))
+    }
+
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation { .copy }
+
+    func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) { live = false }
+}
+
 /// A tile tells TileFrames where it is (macOS 15 and later; without it the drag selects nothing, clicks still do).
 struct ReportsFrame: ViewModifier {
     let id: String
     let store: TileFrames
+    @State private var owner = UUID()
     func body(content: Content) -> some View {
         if #available(macOS 15, *) {
             content
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(TileFrames.space)) } action: { store.frames[id] = $0 }
-                .onDisappear { store.frames[id] = nil }
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(TileFrames.space)) } action: { store.set(id, $0, owner: owner) }
+                .onDisappear { store.remove(id, owner: owner) }
         } else {
             content
         }
@@ -3383,9 +3500,31 @@ final class FullImages: @unchecked Sendable {
     }
 
     /// The sharpness score of a JPEG, measured on a 1600-pixel version (fine enough to tell a missed focus).
-    static func sharpness(_ url: URL) -> Double? {
+    /// Where the subject is decides what is measured: the face nearest the camera's focus area, else a window
+    /// around that area, else the whole frame (see Sharpness.region).
+    static func sharpness(_ url: URL, raw: URL? = nil) -> Double? {
         guard let g = gray1600(url) else { return nil }
+        let focus = focusArea(jpeg: url, raw: raw)
+        let faces = faceRects(gray: g.0, width: g.1, height: g.2)
+        if let region = Sharpness.region(faces: faces, focus: focus) {
+            return Sharpness.score(gray: g.0, width: g.1, height: g.2, region: region)
+        }
         return Sharpness.score(gray: g.0, width: g.1, height: g.2, tile: 48)
+    }
+
+    /// Faces Vision finds in the 8-bit luminance picture, normalised with a top-left origin.
+    static func faceRects(gray: [UInt8], width w: Int, height h: Int) -> [CGRect] {
+        guard let provider = CGDataProvider(data: Data(gray) as CFData),
+              let img = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: w,
+                                space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGBitmapInfo(rawValue: 0),
+                                provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+        else { return [] }
+        let request = VNDetectFaceRectanglesRequest()
+        guard (try? VNImageRequestHandler(cgImage: img, options: [:]).perform([request])) != nil else { return [] }
+        return (request.results ?? []).map { f in
+            let b = f.boundingBox          // Vision's origin is bottom-left
+            return CGRect(x: b.minX, y: 1 - b.maxY, width: b.width, height: b.height)
+        }
     }
 
     /// The JPEG, upright, at most 1600 pixels, as 8-bit luminance.
@@ -4047,7 +4186,7 @@ struct ActionRow: View {
                     }
                 }
                 Spacer(minLength: 8)
-                KeyCap(key: key, title: nil, onAccent: checked)
+                if !key.isEmpty { KeyCap(key: key, title: nil, onAccent: checked) }
             }
             .font(.subheadline)
             .foregroundStyle(checked ? Color.white : Color.primary)
@@ -4130,7 +4269,7 @@ struct InfoPanel: View {
             ForEach(Mark.allCases, id: \.self) { m in
                 let st = Self.style(m)
                 ActionRow(icon: .symbol(st.symbol), title: m.label(for: p).replacingOccurrences(of: "Delete both", with: "Delete JPEG and RAW"),
-                          key: m == .pick ? "K" : m == .reject ? "X" : m == .jpegOnly ? "J" : "R",
+                          key: m == .reject ? "X" : m == model.keepKind.mark(for: p) ? "K" : m == .pick ? "" : m == .jpegOnly ? "J" : "R",
                           checked: !model.bulk && model.marks[p.id] == m, destructive: m == .reject, tip: st.tip) { model.mark(m) }
                     .disabled(model.bulk || !Session.valid(m, for: p))
             }
@@ -4958,6 +5097,7 @@ enum KeyList {
     static let groups: [(title: String, keys: [(String, String)])] = [
         ("Mark", [("K  .", "Keep both files"), ("X  ⌫", "Delete JPEG and RAW"), ("J", "Keep the JPEG only"), ("R", "Keep the RAW only"), ("U", "Clear the mark"),
                   ("⇧K", "Keep this frame, delete the rest of its burst"),
+                  ("⇧J / ⇧R", "The same, keeping only this frame's JPEG / RAW"),
                   ("E", "Keep it and add to To Edit, or take it off")]),
         ("Select", [("⌘A", "Select all"), ("⇧ ←  →  ↑  ↓", "Select more"), ("⌘-click, ⇧-click", "Add a photo, or a run"),
                     ("Drag", "Select what the rectangle covers"), ("Esc", "Select one photo again")]),
@@ -5548,8 +5688,10 @@ struct ContentView: View {
             case "k", "p", ".":      // P, the key's old name (Pick), still works; "." is Photos' Favorite
                 switch KeepKey.action(characters: press.characters, shift: press.modifiers.contains(.shift)) {
                 case .keepOnlyThisFrame?: model.keepOnlyThisFrame()
-                default: model.mark(.pick)
+                default: model.keep()
                 }
+            case "j" where press.modifiers.contains(.shift): model.keepOnlyThisFrame(as: .jpegOnly)
+            case "r" where press.modifiers.contains(.shift): model.keepOnlyThisFrame(as: .rawOnly)
             case "x": model.mark(.reject)
             case "j": model.mark(.jpegOnly)
             case "r": model.mark(.rawOnly)
@@ -5633,6 +5775,8 @@ struct FujiCullApp: App {
                 Button("Keep RAW Only") { model.mark(.rawOnly) }
                 Button("Clear Mark") { model.mark(nil) }
                 Button("Keep Only This Frame of the Burst") { model.keepOnlyThisFrame() }
+                Button("Keep Only This Frame, JPEG Only") { model.keepOnlyThisFrame(as: .jpegOnly) }
+                Button("Keep Only This Frame, RAW Only") { model.keepOnlyThisFrame(as: .rawOnly) }
                 Divider()
                 Button("Open or Close Stack") { withAnimation(Motion.stack) { model.toggleStack() } }.disabled(!model.stackBursts || model.loupe)
                 Divider()
@@ -5722,6 +5866,19 @@ struct SettingsView: View {
                 }
                 Toggle("Show photos sorted earlier", isOn: $model.showSorted)
                     .disabled(model.newStyle != .sections)
+            }
+            Section {
+                Picker("K keeps", selection: $model.keepKind) {
+                    ForEach(KeepKind.allCases) { k in Text(k.title).tag(k) }
+                }
+            } header: {
+                Text("Keeping")
+            } footer: {
+                Text("What K and ⇧K keep of a photo with both a JPEG and a RAW. The other file is marked for the Trash, "
+                     + "and nothing moves until you confirm with ⌘⌫. J and R always keep only the JPEG or only the RAW, "
+                     + "and the Photo menu's Keep Both keeps both. A photo with one file is simply kept.")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Section {
                 Toggle("Stack bursts", isOn: $model.stackBursts)
