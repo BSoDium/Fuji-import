@@ -19,7 +19,8 @@ final class Previews: @unchecked Sendable {
     /// of tiles, and running them all at once only makes every one of them late.
     private let gate = DecodeGate(width: max(2, min(6, ProcessInfo.processInfo.activeProcessorCount / 2)))
 
-    private static func key(_ url: URL, _ maxPixels: Int) -> NSString { "\(url.path)#\(maxPixels)" as NSString }
+    /// Keyed by how often the file's tags were rewritten, so a photo that was turned is decoded again.
+    private static func key(_ url: URL, _ maxPixels: Int) -> NSString { "\(url.path)#\(maxPixels)@\(EditGenerations.shared.generation(url))" as NSString }
 
     /// The image if it is already decoded: a tile that scrolls back into view shows it in its first frame, with no
     /// spinner and no task.
@@ -32,11 +33,12 @@ final class Previews: @unchecked Sendable {
     private let backdrops: NSCache<NSString, CGImage> = { let c = NSCache<NSString, CGImage>(); c.countLimit = 3000; return c }()
     private let blurContext = CIContext(options: [.cacheIntermediates: false])
 
-    func cachedBackdrop(_ url: URL) -> CGImage? { backdrops.object(forKey: url.path as NSString) }
+    private static func backdropKey(_ url: URL) -> NSString { "\(url.path)@\(EditGenerations.shared.generation(url))" as NSString }
+    func cachedBackdrop(_ url: URL) -> CGImage? { backdrops.object(forKey: Self.backdropKey(url)) }
 
     /// The blurred photo for the chips of `url`'s tile, made from its thumbnail off the main thread (once per photo).
     func backdrop(_ url: URL, from thumbnail: CGImage) async -> CGImage? {
-        let key = url.path as NSString
+        let key = Self.backdropKey(url)
         if let hit = backdrops.object(forKey: key) { return hit }
         let ctx = blurContext
         let made: CGImage? = await Task.detached(priority: .utility) { Self.blurred(thumbnail, ctx) }.value
@@ -134,6 +136,8 @@ struct PreviewImage: View {
     var onBackdrop: ((CGImage?) -> Void)? = nil
     @State private var image: CGImage?
     @State private var failed = false
+    /// Redraws the tile when a photo's tags were rewritten (a turn), whose decode is keyed by that.
+    @ObservedObject private var editSignal = EditSignal.shared
     /// Slow enough that a spinner is worth showing: a tile that fills in within 200 ms never shows one.
     @State private var waited = false
 
@@ -156,7 +160,7 @@ struct PreviewImage: View {
             }
         }
         .animation(.easeOut(duration: 0.15), value: waited)
-        .task(id: "\(url?.path ?? "")#\(maxPixels)") {
+        .task(id: "\(url?.path ?? "")#\(maxPixels)@\(url.map { EditGenerations.shared.generation($0) } ?? 0)") {
             waited = false
             let grace = Task { try? await Task.sleep(nanoseconds: 200_000_000); if !Task.isCancelled { waited = true } }
             defer { grace.cancel() }
@@ -174,6 +178,12 @@ struct PreviewImage: View {
             if let img, let b = await Previews.shared.backdrop(url, from: img) { onBackdrop(b) } else { onBackdrop(nil) }
         }
     }
+}
+
+/// Bumped when Fuji Keep rewrote some photos' tags, for the views that draw them.
+final class EditSignal: ObservableObject {
+    static let shared = EditSignal()
+    @Published var revision = 0
 }
 
 // MARK: - Model
@@ -937,7 +947,7 @@ final class CullModel: ObservableObject {
             regroup()
         }
         waiting = s.uploading
-        canUndo = s.canUndo
+        canUndo = s.canUndo || (editIsLatest && !editUndo.isEmpty)
         saveMarks()
     }
 
@@ -946,6 +956,7 @@ final class CullModel: ObservableObject {
     private func syncMarks() {
         guard let s = session else { return }
         keepingCover { marks = s.marks }
+        editIsLatest = false        // a mark since: ⌘Z takes that back first
         canUndo = s.canUndo
         saveMarks()
     }
@@ -1309,6 +1320,143 @@ final class CullModel: ObservableObject {
         }
     }
 
+    // MARK: Turning and naming the camera (written into the JPEG's tags)
+
+    /// Bumped after tags were rewritten, for what is shown from the files.
+    @Published private(set) var editRevision = 0
+    @Published private(set) var editBusy = false
+    /// What each turn or camera command changed, newest last: the tags the files had, to put back with ⌘Z.
+    private var editUndo: [[(id: String, url: URL, before: ExifTags)]] = []
+    /// The last thing done was such a command, so ⌘Z takes it back (any mark since makes ⌘Z undo the mark first).
+    private var editIsLatest = false
+
+    /// The photos a turn or a camera goes on: the whole selection, or the photo in focus.
+    private var adjustTargets: [String] { bulk ? selectedPhotoIDs : (selected.map { [$0.id] } ?? []) }
+
+    func turn(clockwise q: Int) {
+        runEdit(done: q > 0 ? "turned right" : "turned left") { tags in (Orientation.turned(tags.orientation ?? 1, clockwise: q), nil, nil) }
+    }
+
+    func setCamera(_ name: String) {
+        let (make, model) = Orientation.split(camera: name)
+        CameraList.standard.remember(name)
+        runEdit(done: "camera set to \(name)") { tags in tags.hasCamera ? nil : (nil, make, model) }
+    }
+
+    /// Snapshot runs only: the selected photo turned right and named, in one write.
+    func snapshotEdit() {
+        runEdit(done: "turned right, camera set to Kodak Charmera") { tags in
+            (Orientation.turned(tags.orientation ?? 1, clockwise: 1), tags.hasCamera ? nil : "Kodak", tags.hasCamera ? nil : "Charmera")
+        }
+    }
+
+    func promptCamera() {
+        guard !trashBusy, !editBusy else { return }
+        let n = adjustTargets.count
+        guard n > 0 else { return }
+        let alert = NSAlert()
+        alert.messageText = n == 1 ? "Which camera took this photo?" : "Which camera took these \(n) photos?"
+        alert.informativeText = "Writes the name into each JPEG's EXIF (Make and Model) and nothing else. Photos that already name a camera are skipped. RAW files aren't touched."
+        let box = NSComboBox(frame: NSRect(x: 0, y: 0, width: 280, height: 26))
+        box.addItems(withObjectValues: CameraList.standard.load())
+        box.placeholderString = "Kodak Charmera"
+        box.completes = true
+        alert.accessoryView = box
+        alert.addButton(withTitle: n == 1 ? "Write to Photo" : "Write to \(n) Photos")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = box
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let name = box.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !name.isEmpty { setCamera(name) }
+    }
+
+    private typealias TagPlan = @Sendable (ExifTags) -> (Int?, String?, String?)?
+
+    /// Rewrites the tags of each target's JPEG (never a RAW) off the main thread, one by one. A file is only touched
+    /// when it is fully uploaded and on this Mac and the importer isn't waiting on it, as for the Trash: an edit
+    /// mid-upload would be uploaded half done, and the importer matches uploads to the card by checksum.
+    private func runEdit(done verb: String, plan: @escaping TagPlan) {
+        guard !trashBusy, !editBusy, let s = session else { return }
+        let targets = adjustTargets.compactMap { photo($0) }
+        guard !targets.isEmpty else { return }
+        editBusy = true
+        status = "Writing…"
+        let blocked = s.uploading
+        Task.detached(priority: .userInitiated) { [weak self] in
+            var written: [(id: String, url: URL, before: ExifTags)] = []
+            var rawOnly = 0, notReady = 0, unchanged = 0
+            var failed: [String] = []
+            for p in targets {
+                guard let url = p.jpeg else { rawOnly += 1; continue }
+                let state = CullModel.cloudState(url)
+                guard state == .uploaded || state == .local, FullImages.isLocal(url), !blocked.blocks(url) else { notReady += 1; continue }
+                guard let tags = ExifTags.read(url) else { failed.append("\(p.stem): can't read it"); continue }
+                guard let t = plan(tags) else { unchanged += 1; continue }
+                do {
+                    let before = try ExifTags.write(url, orientation: t.0, make: t.1, model: t.2)
+                    EditGenerations.shared.bump(url)
+                    written.append((p.id, url, before))
+                } catch { failed.append("\(p.stem): \(error.localizedDescription)") }
+            }
+            let (w, r, n, u, f) = (written, rawOnly, notReady, unchanged, failed)
+            await MainActor.run { self?.finishEdit(verb, written: w, rawOnly: r, notReady: n, unchanged: u, failed: f) }
+        }
+    }
+
+    private func finishEdit(_ verb: String, written: [(id: String, url: URL, before: ExifTags)],
+                            rawOnly: Int, notReady: Int, unchanged: Int, failed: [String]) {
+        editBusy = false
+        if !written.isEmpty {
+            session?.adoptEdited(written.map(\.id))
+            editUndo.append(written)
+            editIsLatest = true
+            canUndo = true
+            editRevision &+= 1
+            EditSignal.shared.revision &+= 1
+            reload()
+        }
+        var parts: [String] = []
+        if !written.isEmpty {
+            parts.append(written.count == 1 ? "\(photo(written[0].id)?.stem ?? "Photo") \(verb)." : "\(written.count) photos \(verb).")
+        }
+        if notReady > 0 { parts.append("\(notReady) not changed: still uploading, or not on this Mac yet.") }
+        if rawOnly > 0 { parts.append("\(rawOnly) RAW only: nothing to write to.") }
+        if unchanged > 0 { parts.append("\(unchanged) already named a camera.") }
+        if let f = failed.first { parts.append("Not changed, " + f + (failed.count > 1 ? " (and \(failed.count - 1) more)." : "")) }
+        status = parts.isEmpty ? "Nothing to change." : parts.joined(separator: " ")
+        if !failed.isEmpty { NSSound.beep() }
+    }
+
+    /// ⌘Z for a turn or a camera: puts the tags back the way the files had them.
+    private func undoEdit() {
+        guard let step = editUndo.popLast(), !editBusy, let s = session else { editIsLatest = false; return }
+        editBusy = true
+        status = "Undoing…"
+        let blocked = s.uploading
+        Task.detached(priority: .userInitiated) { [weak self] in
+            var restored: [String] = [], failed = 0
+            for e in step {
+                if blocked.blocks(e.url) { failed += 1; continue }
+                do { try ExifTags.restore(e.url, to: e.before); EditGenerations.shared.bump(e.url); restored.append(e.id) } catch { failed += 1 }
+            }
+            let (r, f) = (restored, failed)
+            await MainActor.run {
+                guard let self else { return }
+                self.editBusy = false
+                if !r.isEmpty {
+                    self.session?.adoptEdited(r)
+                    self.editRevision &+= 1
+                    EditSignal.shared.revision &+= 1
+                    self.reload()
+                }
+                self.editIsLatest = !self.editUndo.isEmpty
+                self.canUndo = self.editIsLatest || (self.session?.canUndo ?? false)
+                self.status = f == 0 ? "Undone: \(r.count == 1 ? "1 photo" : "\(r.count) photos") back as they were."
+                                     : "\(r.count) undone, \(f) not (the importer is still waiting on them)."
+            }
+        }
+    }
+
     // MARK: Marks
 
     func mark(_ m: Mark?) {
@@ -1423,6 +1571,7 @@ final class CullModel: ObservableObject {
     }
 
     func undo() {
+        if editIsLatest, !editUndo.isEmpty { undoEdit(); return }
         guard let s = session, !trashBusy else { return }
         status = s.undo(trasher: trasher) ?? "Nothing to undo"
         // The mark came back; To Edit goes back to what it was before that mark too.
@@ -3327,7 +3476,7 @@ final class FullImages: @unchecked Sendable {
 
     /// The whole JPEG, upright, at full resolution.
     func jpeg(_ url: URL) async -> CGImage? {
-        let key = "jpeg:\(url.path)" as NSString
+        let key = "jpeg:\(url.path)@\(EditGenerations.shared.generation(url))" as NSString
         if let hit = cache.object(forKey: key) { return hit }
         let img: CGImage? = await Task.detached(priority: .userInitiated) {
             guard let src = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
@@ -3694,8 +3843,8 @@ struct LoupePane: View {
                 .foregroundStyle(.white.opacity(0.85))
                 .background(Color(white: 0.1))
             }
-            .task(id: "\(p.id)#\(model.showRAW)") { await load(p) }
-            .task(id: p.id) {
+            .task(id: "\(p.id)#\(model.showRAW)#\(model.editRevision)") { await load(p) }
+            .task(id: "\(p.id)#\(model.editRevision)") {
                 model.requestSharpness(p)
                 let (jpeg, raw) = (p.jpeg, p.raw)
                 model.focusPoint = nil
@@ -3953,7 +4102,11 @@ enum Details {
             let make = (tiff[kCGImagePropertyTIFFMake] as? String ?? "").trimmingCharacters(in: .whitespaces)
             let model = (tiff[kCGImagePropertyTIFFModel] as? String ?? "").trimmingCharacters(in: .whitespaces)
             let camera = model.lowercased().hasPrefix(make.lowercased().prefix(4)) ? model : "\(make) \(model)"
-            if !camera.trimmingCharacters(in: .whitespaces).isEmpty { gear.append(.init(label: "Model", value: camera.capitalizedFujifilm)) }
+            if !camera.trimmingCharacters(in: .whitespaces).isEmpty {
+                gear.append(.init(label: "Model", value: camera.capitalizedFujifilm))
+            } else {
+                gear.append(.init(label: "Model", value: "Not recorded (⌥⌘C sets it)"))
+            }
             if let lens = exif[kCGImagePropertyExifLensModel] as? String ?? aux["LensModel"] as? String {
                 gear.append(.init(label: "Lens", value: lens))
             }
@@ -3967,6 +4120,7 @@ enum Details {
                 pic.append(.init(label: "Size", value: "\(W) × \(H) (\(String(format: "%.1f", Double(W * H) / 1e6)) MP)"))
             }
             let o = props[kCGImagePropertyOrientation] as? Int ?? 1
+            if let r = Orientation.label(o) { pic.append(.init(label: "Orientation", value: r)) }
             if let a = FocusPoint.area(exifAux: aux, orientation: o) {
                 pic.append(.init(label: "Focus point", value: String(format: "%.0f%% across, %.0f%% down", a.center.x * 100, a.center.y * 100)))
             } else {
@@ -4183,6 +4337,15 @@ struct InfoPanel: View {
                       tip: "Opens the RAW, or the JPEG when there is no RAW.") { model.openInAffinity() }
                 .disabled(model.bulk)
             ActionRow(icon: .app(Self.finderIcon), title: "Show in Finder", key: "⇧⌘R") { model.showInFinder() }
+            ActionRow(icon: .symbol("rotate.right"), title: "Turn Right", key: "⌘]",
+                      tip: "Writes the turn into the JPEG's EXIF tag. The picture isn't re-encoded, the RAW isn't touched. ⌘Z undoes it.") { model.turn(clockwise: 1) }
+                .disabled(model.editBusy || p.jpeg == nil)
+            ActionRow(icon: .symbol("rotate.left"), title: "Turn Left", key: "⌘[",
+                      tip: "Writes the turn into the JPEG's EXIF tag. The picture isn't re-encoded, the RAW isn't touched. ⌘Z undoes it.") { model.turn(clockwise: -1) }
+                .disabled(model.editBusy || p.jpeg == nil)
+            ActionRow(icon: .symbol("camera"), title: "Set Camera…", key: "⌥⌘C",
+                      tip: "Writes the camera's name (EXIF Make and Model) into JPEGs that name none. The RAW isn't touched.") { model.promptCamera() }
+                .disabled(model.editBusy || p.jpeg == nil)
             ActionRow(icon: .symbol("slider.horizontal.3"),
                       title: "To Edit", key: "E", checked: !model.bulk && model.toEdit.contains(p.id),
                       tip: "Keeps the photo and sets it aside to edit later (⌘5 lists them).") { model.toggleEdit() }
@@ -4965,7 +5128,7 @@ enum KeyList {
                   ("Home  End", "First, last photo"),
                   ("Z", "Actual size (in full screen)"), ("⌘=  ⌘−  ⌘0", "Zoom in, out, to fit (full screen)"), ("F", "Focus point (in full screen)"), ("Tab", "Developed RAW (in full screen)"),
                   ("Esc", "Back to the grid")]),
-        ("Files", [("A", "Open in Affinity"), ("⇧⌘R", "Show in Finder"), ("⌘⌫", "Move marked photos to the Trash"), ("⌘Z", "Undo")]),
+        ("Files", [("⌘]  ⌘[", "Turn right, left (written into the JPEG)"), ("⌥⌘C", "Set the camera name (written into the JPEG)"), ("A", "Open in Affinity"), ("⇧⌘R", "Show in Finder"), ("⌘⌫", "Move marked photos to the Trash"), ("⌘Z", "Undo")]),
         ("Filters", [("⌘1 – ⌘5", "All, Unmarked, Kept, To Remove, To Edit")]),
     ]
 }
@@ -5638,6 +5801,11 @@ struct FujiCullApp: App {
                 Divider()
                 Button("Add to or Remove from To Edit") { model.toggleEdit() }
                 Button("Open in Affinity") { model.openInAffinity() }
+                Divider()
+                Button("Turn Right") { model.turn(clockwise: 1) }.keyboardShortcut("]").disabled(model.editBusy)
+                Button("Turn Left") { model.turn(clockwise: -1) }.keyboardShortcut("[").disabled(model.editBusy)
+                Button("Set Camera…") { model.promptCamera() }.keyboardShortcut("c", modifiers: [.command, .option]).disabled(model.editBusy)
+                Divider()
                 Button(model.infoOpen ? "Hide Details" : "Show Details") { model.toggleDetails() }.keyboardShortcut("i")
                 Button("Show in Finder") { model.showInFinder() }.keyboardShortcut("r", modifiers: [.command, .shift])
                 Divider()
@@ -5972,6 +6140,8 @@ enum SelfSnapshot {
             f.origin.y += f.size.height - h; f.size.height = h
             window.setFrame(f, display: true)
             if env["FUJI_CULL_SNAPSHOT_INFO"] == "1" { NotificationCenter.default.post(name: details, object: nil) }
+            // FUJI_CULL_SNAPSHOT_ADJUST=1 (demo only): the selected photo turned right and given a camera name.
+            if env["FUJI_CULL_SNAPSHOT_ADJUST"] == "1" { CullModel.current?.snapshotEdit() }
             if let st = env["FUJI_CULL_SNAPSHOT_STACK"] { NotificationCenter.default.post(name: stacks, object: st) }
             // FUJI_CULL_SNAPSHOT_NEW=sections|divider (demo only): that style, a third of the new photos looked at.
             // FUJI_CULL_SNAPSHOT_LOUPE=burst (demo only): the loupe on a frame of a burst, with its strip.

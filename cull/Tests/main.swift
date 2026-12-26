@@ -2,6 +2,7 @@
 // Every test works in its own temporary folder; the real Trash and the real importer state are never used.
 import CoreGraphics
 import Foundation
+import ImageIO
 
 var failures = 0, passed = 0
 
@@ -1061,6 +1062,85 @@ test("scroll thumb: position follows the offset and stays inside the view") {
     let top = ScrollThumb.center(offset: 0, content: 4000, view: 800), bottom = ScrollThumb.center(offset: 3200, content: 4000, view: 800)
     check(abs(top - 80) < 0.01 && abs(bottom - 720) < 0.01, "ends: \(top) \(bottom)")
     check(ScrollThumb.center(offset: 0, content: 400_000, view: 800) == 14, "minimum thumb length")
+}
+
+/// A small gradient JPEG with no orientation and no camera, like the Charmera's.
+func makeJPEG(_ url: URL, width w: Int = 96, height h: Int = 64) {
+    let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+    let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: cs,
+                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    let g = CGGradient(colorsSpace: cs, colors: [CGColor(red: 1, green: 0.2, blue: 0.1, alpha: 1), CGColor(red: 0.1, green: 0.3, blue: 0.9, alpha: 1)] as CFArray, locations: [0, 1])!
+    ctx.drawLinearGradient(g, start: .zero, end: CGPoint(x: w, y: h), options: [])
+    ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1)); ctx.fill(CGRect(x: 10, y: 10, width: 20, height: 12))
+    let dest = CGImageDestinationCreateWithURL(url as CFURL, "public.jpeg" as CFString, 1, nil)!
+    CGImageDestinationAddImage(dest, ctx.makeImage()!, [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary)
+    CGImageDestinationFinalize(dest)
+}
+
+/// The decoded picture, not its orientation: to see that a tag edit left every pixel as it was.
+func pixels(_ url: URL) -> [UInt8] {
+    let src = CGImageSourceCreateWithURL(url as CFURL, nil)!
+    let img = CGImageSourceCreateImageAtIndex(src, 0, nil)!
+    var data = [UInt8](repeating: 0, count: img.width * img.height * 4)
+    data.withUnsafeMutableBytes { buf in
+        let ctx = CGContext(data: buf.baseAddress, width: img.width, height: img.height, bitsPerComponent: 8, bytesPerRow: img.width * 4,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.draw(img, in: CGRect(x: 0, y: 0, width: img.width, height: img.height))
+    }
+    return data
+}
+
+test("orientation: quarter turns compose and cycle") {
+    check(Orientation.turned(1, clockwise: 1) == 6 && Orientation.turned(6, clockwise: 1) == 3, "right turns")
+    check(Orientation.turned(1, clockwise: -1) == 8 && Orientation.turned(8, clockwise: 1) == 1, "left turn and back")
+    check(Orientation.turned(1, clockwise: 4) == 1 && Orientation.turned(1, clockwise: 2) == 3, "four and two")
+    check(Orientation.turned(2, clockwise: 1) == 7 && Orientation.turned(7, clockwise: 3) == 2, "mirrored")
+    check(Orientation.turned(0, clockwise: 1) == 6 && Orientation.turned(99, clockwise: 1) == 6, "no or odd tag counts as 1")
+    for o in 1...8 { check(Orientation.turned(Orientation.turned(o, clockwise: 1), clockwise: -1) == o, "round trip \(o)") }
+    check(Orientation.split(camera: "Kodak Charmera") == ("Kodak", "Charmera") && Orientation.split(camera: "Charmera") == ("Charmera", "Charmera"), "make and model")
+}
+
+test("exif tags: written without touching the picture, undone, modification time kept") {
+    let dir = tempDir("exif")
+    let url = dir.appendingPathComponent("IMG_0001.JPG")
+    makeJPEG(url)
+    let when = Date(timeIntervalSince1970: 1_700_000_000)
+    try fm.setAttributes([.modificationDate: when], ofItemAtPath: url.path)
+    let pixelsBefore = pixels(url)
+    let start = ExifTags.read(url)
+    check(start?.hasCamera == false && start?.orientation == nil || start?.orientation == 1, "starts with no camera: \(String(describing: start))")
+    let before = try ExifTags.write(url, orientation: 6, make: "Kodak", model: "Charmera")
+    check(before.make == nil, "returns the old tags")
+    let after = ExifTags.read(url)
+    check(after?.orientation == 6 && after?.make == "Kodak" && after?.model == "Charmera", "tags written: \(String(describing: after))")
+    check(pixels(url) == pixelsBefore, "the picture is byte-for-byte what it was")
+    let mt = (try fm.attributesOfItem(atPath: url.path))[.modificationDate] as? Date
+    check(mt != nil && abs(mt!.timeIntervalSince(when)) < 1, "modification time kept")
+    let left = try fm.contentsOfDirectory(atPath: dir.path)
+    check(left.count == 1, "no temp file left: \(left)")
+    try ExifTags.restore(url, to: before)
+    let back = ExifTags.read(url)
+    check(back?.make == nil && back?.model == nil && (back?.orientation ?? 1) == 1, "undo: \(String(describing: back))")
+    check(pixels(url) == pixelsBefore, "still the same picture")
+    let notJPEG = dir.appendingPathComponent("a.JPG"); try "not a picture".write(to: notJPEG, atomically: true, encoding: .utf8)
+    do { try ExifTags.write(notJPEG, orientation: 6); check(false, "a non-JPEG must be refused") } catch { check(true, "refused") }
+    let kept = try String(contentsOf: notJPEG, encoding: .utf8)
+    check(kept == "not a picture", "and left as it was")
+}
+
+test("adoptEdited: a mark survives Fuji Keep's own tag edit, and a foreign edit still clears it") {
+    let dir = tempDir("adopt")
+    let url = dir.appendingPathComponent("IMG_0002.JPG"); makeJPEG(url)
+    let s = Session(folder: dir)
+    try s.reload(importerHome: tempDir("imp"))
+    check(s.setMark(.pick, for: "img_0002"), "marked")
+    try ExifTags.write(url, orientation: 6)
+    s.adoptEdited(["img_0002"])
+    try s.reload(importerHome: tempDir("imp"))
+    check(s.marks["img_0002"] == .pick, "mark kept after Fuji Keep's edit")
+    makeJPEG(url, width: 64, height: 48)           // someone else replaced the file
+    try s.reload(importerHome: tempDir("imp"))
+    check(s.marks["img_0002"] == nil, "a different file clears it")
 }
 
 try? fm.removeItem(at: runRoot)
