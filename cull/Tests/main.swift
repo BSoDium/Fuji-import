@@ -1116,14 +1116,16 @@ test("exif tags: written without touching the picture, undone, modification time
     check(pixels(url) == pixelsBefore, "the picture is byte-for-byte what it was")
     let mt = (try fm.attributesOfItem(atPath: url.path))[.modificationDate] as? Date
     check(mt != nil && abs(mt!.timeIntervalSince(when)) < 1, "modification time kept")
-    check((try fm.contentsOfDirectory(atPath: dir.path)).count == 1, "no temp file left")
+    let left = try fm.contentsOfDirectory(atPath: dir.path)
+    check(left.count == 1, "no temp file left: \(left)")
     try ExifTags.restore(url, to: before)
     let back = ExifTags.read(url)
     check(back?.make == nil && back?.model == nil && (back?.orientation ?? 1) == 1, "undo: \(String(describing: back))")
     check(pixels(url) == pixelsBefore, "still the same picture")
     let notJPEG = dir.appendingPathComponent("a.JPG"); try "not a picture".write(to: notJPEG, atomically: true, encoding: .utf8)
     do { try ExifTags.write(notJPEG, orientation: 6); check(false, "a non-JPEG must be refused") } catch { check(true, "refused") }
-    check(try String(contentsOf: notJPEG, encoding: .utf8) == "not a picture", "and left as it was")
+    let kept = try String(contentsOf: notJPEG, encoding: .utf8)
+    check(kept == "not a picture", "and left as it was")
 }
 
 test("adoptEdited: a mark survives Fuji Keep's own tag edit, and a foreign edit still clears it") {
