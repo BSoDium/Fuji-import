@@ -1,9 +1,8 @@
 // Every state of the live activity, drawn as pictures without ActivityKit (made-up cards), for pull requests:
 //   swiftc -parse-as-library app/StageViews.swift app/widget/ActivityViews.swift app/widget/Preview.swift -o preview
 //   preview DIR
-// The menu bar pill and the expanded panel around the views are stand-ins drawn here: their real size and material
-// come from macOS. The pill follows the HIG's concentric rule: the ring sits inset by the same margin on top, bottom
-// and leading edge, so its circle shares a centre with the pill's rounded end.
+// The menu bar pill and the expanded panel around the views are stand-ins drawn here. The pill is laid out as macOS was
+// measured to do it (PillGeometry); the panel's size and both materials are only close.
 import AppKit
 import SwiftUI
 
@@ -13,29 +12,51 @@ private let states: [(String, ActivityLook)] = [
     ("uploading", ActivityLook(phase: "uploading", headline: "Don't format your 256 GB card yet", done: 4, total: 28,
                                copied: 28, copyTotal: 28, uploaded: 4, uploadTotal: 28, drive: "Nextcloud")),
     ("safe", ActivityLook(phase: "safe", headline: "Your 32 GB card is safe to format", done: 311, total: 311,
-                          copied: 311, copyTotal: 311, uploaded: 311, uploadTotal: 311, drive: "Nextcloud")),
+                          copied: 311, copyTotal: 311, uploaded: 311, uploadTotal: 311, drive: "Nextcloud",
+                          note: "Ejected, you can take it out.")),
     ("uploaded", ActivityLook(phase: "uploaded", headline: "Your 32 GB card is fully uploaded", done: 311, total: 311,
-                              copied: 311, copyTotal: 311, uploaded: 311, uploadTotal: 311, drive: "Nextcloud")),
+                              copied: 311, copyTotal: 311, uploaded: 311, uploadTotal: 311, drive: "Nextcloud",
+                              note: "Format it only if you haven't shot on it since. Not sure? Insert the card to check.")),
     ("problem", ActivityLook(phase: "problem", headline: "Check before formatting your 32 GB card", done: 0, total: 0,
-                             drive: "Nextcloud")),
+                             drive: "Nextcloud", note: "2 files were moved, deleted or changed before the upload was confirmed. "
+                                 + "Make sure your photos are on Nextcloud.")),
     ("old-build", ActivityLook(phase: "uploading", headline: "Don't format your 32 GB card yet", done: 121, total: 311)),
 ]
 
-/// The pill. h: its height; m: the margin round the ring, the same on top, bottom and leading edge.
+/// The pill, laid out as macOS does it: 30 pt tall, 3.75 pt kept at each end and between the two parts, all drawn at
+/// 80 %. Always dark, whatever the menu bar is.
 private struct Pill: View {
     let look: ActivityLook
-    var h: CGFloat = 24
-    var m: CGFloat = 3
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 3.75) {
             ActivityCompactLeading(look: look)
-                .frame(width: h - 2 * m, height: h - 2 * m)
+                .fixedSize()
+                .padding(.leading, PillGeometry.leading + 0.29)
             ActivityCompactTrailing(look: look)
+                .fixedSize()
+                .padding(.trailing, 3.75)
         }
-        .padding(.leading, m)
-        .padding(.trailing, h / 2 - 2)
-        .frame(height: h)
-        .background(Capsule().fill(Color.primary.opacity(0.08)))
+        .padding(.horizontal, 3.75)
+        .frame(height: 30)
+        .background(Capsule().fill(Color(white: 0.055)))
+        .modifier(Drawn(scale: 0.8))
+        .environment(\.colorScheme, .dark)
+    }
+}
+
+/// Drawn smaller, taking that much less room.
+private struct Drawn: ViewModifier {
+    let scale: CGFloat
+    func body(content: Content) -> some View { Scaled(scale: scale) { content.fixedSize().scaleEffect(scale, anchor: .topLeading) } }
+    private struct Scaled: Layout {
+        let scale: CGFloat
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+            let s = subviews[0].sizeThatFits(.unspecified)
+            return CGSize(width: s.width * scale, height: s.height * scale)
+        }
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+            subviews[0].place(at: bounds.origin, proposal: .unspecified)
+        }
     }
 }
 
@@ -70,7 +91,8 @@ private struct Sheet: View {
                     VStack(alignment: .leading, spacing: 10) {
                         MenuBarPill(look: look)
                         HStack(spacing: 10) {
-                            ActivityMinimal(look: look).frame(width: 18, height: 18)
+                            ActivityMinimal(look: look).modifier(Drawn(scale: 0.8)).frame(width: 24, height: 24)
+                                .background(Circle().fill(Color(white: 0.135))).environment(\.colorScheme, .dark)
                             Text("minimal").font(.system(size: 10)).foregroundColor(.secondary)
                         }
                     }
@@ -84,16 +106,24 @@ private struct Sheet: View {
     }
 }
 
-/// The pill alone at 6x, with the pill's end circle drawn over it: the ring must sit centred in it.
+/// The pill alone, enlarged, with the circle of its rounded end drawn over it: the ring must share its centre.
 private struct PillZoom: View {
     let look: ActivityLook
+    var guide = true
     var body: some View {
-        ZStack(alignment: .leading) {
-            Pill(look: look)
-            Circle().stroke(Color.red.opacity(0.7), lineWidth: 0.25).frame(width: 24, height: 24)
-        }
-        .padding(4)
-        .background(Color(nsColor: .windowBackgroundColor))
+        Pill(look: look)
+            .overlay(alignment: .leading) {
+                if guide {
+                    ZStack {
+                        Circle().strokeBorder(Color.red.opacity(0.9), lineWidth: 0.25)
+                        Path { p in p.move(to: CGPoint(x: 12, y: 0)); p.addLine(to: CGPoint(x: 12, y: 24)); p.move(to: CGPoint(x: 0, y: 12)); p.addLine(to: CGPoint(x: 24, y: 12)) }
+                            .stroke(Color.red.opacity(0.6), lineWidth: 0.15)
+                    }
+                    .frame(width: 24, height: 24)
+                }
+            }
+            .padding(4)
+            .background(Color(white: 0.45))
     }
 }
 
@@ -118,10 +148,16 @@ struct Preview {
             NSAppearance.current = app.appearance
             let a = dark ? "dark" : "light"
             save(Sheet(), "activity-\(a).png", dark: dark, scale: 2, in: out)
-            save(PillZoom(look: states[1].1), "activity-pill-zoom-\(a).png", dark: dark, scale: 8, in: out)
+            for (name, look) in states where !dark && name != "old-build" {      // the pill looks the same in both
+                save(PillZoom(look: look), "activity-pill-zoom-\(name).png", dark: dark, scale: 8, in: out)
+                save(PillZoom(look: look, guide: false), "activity-pill-\(name).png", dark: dark, scale: 8, in: out)
+            }
             // Each state on its own, for comments on one picture.
             for (name, look) in states {
                 save(MenuBarPill(look: look), "activity-\(name)-menubar-\(a).png", dark: dark, scale: 3, in: out)
+                // The two parts alone, with nothing behind them, for composing a picture (docs/images/make.py).
+                save(Pill(look: look), "activity-\(name)-pill-bare.png", dark: dark, scale: 4, in: out)
+                save(Expanded(look: look), "activity-\(name)-panel-bare-\(a).png", dark: dark, scale: 3, in: out)
                 save(Expanded(look: look).padding(16).background(Color(nsColor: .underPageBackgroundColor)),
                      "activity-\(name)-expanded-\(a).png", dark: dark, scale: 2, in: out)
             }

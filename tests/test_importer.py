@@ -2413,6 +2413,18 @@ class StatusFeed(CardsComeOut):
         self.assertNotIn("note", s)
         self.assertTrue(s["drive"])
 
+    def test_the_note_changes_once_between_the_copy_and_the_eject(self):
+        # A line that went and came back made everything under it in the window jump as the copy ended.
+        notes, real = [], self.f.notify
+
+        def notify(*a, note=None, **kw):
+            notes.append(note)
+            real(*a, note=note, **kw)
+        self.f.notify = notify
+        self.copied_card(3)
+        kept = [n for i, n in enumerate(notes) if i == 0 or n != notes[i - 1]]
+        self.assertEqual(kept, ["Keep the card in until it's done.", "Ejected, you can take it out."])
+
     def test_safe_only_when_the_card_is_safe(self):
         self.copied_card(3)
         self.assertNotEqual(self.status()["phase"], "safe")
