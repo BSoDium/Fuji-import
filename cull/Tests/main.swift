@@ -2,6 +2,7 @@
 // Every test works in its own temporary folder; the real Trash and the real importer state are never used.
 import CoreGraphics
 import Foundation
+import ImageIO
 
 var failures = 0, passed = 0
 
@@ -1063,46 +1064,81 @@ test("scroll thumb: position follows the offset and stays inside the view") {
     check(ScrollThumb.center(offset: 0, content: 400_000, view: 800) == 14, "minimum thumb length")
 }
 
-test("turns: points, sizes and labels follow clockwise quarter turns") {
-    let tl = CGPoint(x: 0, y: 0), p = CGPoint(x: 0.25, y: 0.75)
-    check(Turn.point(tl, turns: 1) == CGPoint(x: 1, y: 0), "top left goes to top right after a right turn")
-    check(Turn.point(tl, turns: 3) == CGPoint(x: 0, y: 1), "top left goes to bottom left after a left turn")
-    check(Turn.point(p, turns: 2) == CGPoint(x: 0.75, y: 0.25), "upside down")
-    check(Turn.point(p, turns: 0) == p && Turn.point(p, turns: 4) == p, "no turn")
-    var q = p
-    for _ in 0..<4 { q = Turn.point(q, turns: 1) }
-    check(q == p, "four right turns are no turn")
-    check(Turn.point(Turn.point(p, turns: 1), turns: -1) == p, "a left turn undoes a right turn")
-    check(Turn.normal(-1) == 3 && Turn.normal(5) == 1, "normal")
-    check(Turn.size(CGSize(width: 4, height: 3), turns: 1) == CGSize(width: 3, height: 4), "sideways swaps")
-    check(Turn.size(CGSize(width: 4, height: 3), turns: 2) == CGSize(width: 4, height: 3), "upside down keeps")
-    check(Turn.label(0) == nil && Turn.label(1) == "Turned right" && Turn.label(2) == "Upside down" && Turn.label(-1) == "Turned left", "labels")
-    check(FocusArea(center: CGPoint(x: 0.2, y: 0.4), size: CGSize(width: 0.1, height: 0.2)).turned(1)
-          == FocusArea(center: CGPoint(x: 0.6, y: 0.2), size: CGSize(width: 0.2, height: 0.1)), "focus area")
+/// A small gradient JPEG with no orientation and no camera, like the Charmera's.
+func makeJPEG(_ url: URL, width w: Int = 96, height h: Int = 64) {
+    let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+    let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: cs,
+                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    let g = CGGradient(colorsSpace: cs, colors: [CGColor(red: 1, green: 0.2, blue: 0.1, alpha: 1), CGColor(red: 0.1, green: 0.3, blue: 0.9, alpha: 1)] as CFArray, locations: [0, 1])!
+    ctx.drawLinearGradient(g, start: .zero, end: CGPoint(x: w, y: h), options: [])
+    ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1)); ctx.fill(CGRect(x: 10, y: 10, width: 20, height: 12))
+    let dest = CGImageDestinationCreateWithURL(url as CFURL, "public.jpeg" as CFString, 1, nil)!
+    CGImageDestinationAddImage(dest, ctx.makeImage()!, [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary)
+    CGImageDestinationFinalize(dest)
 }
 
-test("adjustments: saved beside the marks, dropped when the files changed, a damaged file set aside") {
-    let dir = tempDir("adj")
-    let store = AdjustStore(url: dir.appendingPathComponent("adjustments.json"))
-    check(store.load() == Adjustments(), "no file reads as empty")
-    var a = Adjustments()
-    a.learn("Kodak Charmera"); a.learn("Kodak Charmera"); a.learn("Ricoh GR II")
-    check(a.known == ["Kodak Charmera", "Ricoh GR II"], "a name is learned once")
-    a.fallback = "Kodak Charmera"
-    a.folders["/x"] = ["img_1": PhotoAdjust(turns: 1, camera: "Kodak Charmera", files: "IMG_1.JPG:1:2")]
-    try store.save(a)
-    check(store.load() == a, "round trip")
-    let photos = [Photo(id: "img_1", stem: "IMG_1", jpeg: dir.appendingPathComponent("IMG_1.JPG"), date: Date(),
-                        stamps: ["IMG_1.JPG": "1:2"])]
-    check(AdjustStore.valid(a.folders["/x"]!, photos: photos)["img_1"]?.turns == 1, "valid while the file is as it was")
-    var changed = photos; changed[0].stamps = ["IMG_1.JPG": "9:9"]
-    check(AdjustStore.valid(a.folders["/x"]!, photos: changed).isEmpty, "a different picture with the same name keeps nothing")
-    check(AdjustStore.valid(["img_1": PhotoAdjust(turns: 4, camera: nil, files: "IMG_1.JPG:1:2")], photos: photos).isEmpty, "four turns is nothing")
-    try "not json".write(to: store.url, atomically: true, encoding: .utf8)
-    check(store.load() == nil, "damaged file reads as nil")
-    try store.save(a)
-    let aside = try fm.contentsOfDirectory(atPath: dir.path).filter { $0.hasPrefix("adjustments-unreadable-") }
-    check(aside.count == 1 && store.load() == a, "damaged file set aside, new one written")
+/// The decoded picture, not its orientation: to see that a tag edit left every pixel as it was.
+func pixels(_ url: URL) -> [UInt8] {
+    let src = CGImageSourceCreateWithURL(url as CFURL, nil)!
+    let img = CGImageSourceCreateImageAtIndex(src, 0, nil)!
+    var data = [UInt8](repeating: 0, count: img.width * img.height * 4)
+    data.withUnsafeMutableBytes { buf in
+        let ctx = CGContext(data: buf.baseAddress, width: img.width, height: img.height, bitsPerComponent: 8, bytesPerRow: img.width * 4,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.draw(img, in: CGRect(x: 0, y: 0, width: img.width, height: img.height))
+    }
+    return data
+}
+
+test("orientation: quarter turns compose and cycle") {
+    check(Orientation.turned(1, clockwise: 1) == 6 && Orientation.turned(6, clockwise: 1) == 3, "right turns")
+    check(Orientation.turned(1, clockwise: -1) == 8 && Orientation.turned(8, clockwise: 1) == 1, "left turn and back")
+    check(Orientation.turned(1, clockwise: 4) == 1 && Orientation.turned(1, clockwise: 2) == 3, "four and two")
+    check(Orientation.turned(2, clockwise: 1) == 7 && Orientation.turned(7, clockwise: 3) == 2, "mirrored")
+    check(Orientation.turned(0, clockwise: 1) == 6 && Orientation.turned(99, clockwise: 1) == 6, "no or odd tag counts as 1")
+    for o in 1...8 { check(Orientation.turned(Orientation.turned(o, clockwise: 1), clockwise: -1) == o, "round trip \(o)") }
+    check(Orientation.split(camera: "Kodak Charmera") == ("Kodak", "Charmera") && Orientation.split(camera: "Charmera") == ("Charmera", "Charmera"), "make and model")
+}
+
+test("exif tags: written without touching the picture, undone, modification time kept") {
+    let dir = tempDir("exif")
+    let url = dir.appendingPathComponent("IMG_0001.JPG")
+    makeJPEG(url)
+    let when = Date(timeIntervalSince1970: 1_700_000_000)
+    try fm.setAttributes([.modificationDate: when], ofItemAtPath: url.path)
+    let pixelsBefore = pixels(url)
+    let start = ExifTags.read(url)
+    check(start?.hasCamera == false && start?.orientation == nil || start?.orientation == 1, "starts with no camera: \(String(describing: start))")
+    let before = try ExifTags.write(url, orientation: 6, make: "Kodak", model: "Charmera")
+    check(before.make == nil, "returns the old tags")
+    let after = ExifTags.read(url)
+    check(after?.orientation == 6 && after?.make == "Kodak" && after?.model == "Charmera", "tags written: \(String(describing: after))")
+    check(pixels(url) == pixelsBefore, "the picture is byte-for-byte what it was")
+    let mt = (try fm.attributesOfItem(atPath: url.path))[.modificationDate] as? Date
+    check(mt != nil && abs(mt!.timeIntervalSince(when)) < 1, "modification time kept")
+    check((try fm.contentsOfDirectory(atPath: dir.path)).count == 1, "no temp file left")
+    try ExifTags.restore(url, to: before)
+    let back = ExifTags.read(url)
+    check(back?.make == nil && back?.model == nil && (back?.orientation ?? 1) == 1, "undo: \(String(describing: back))")
+    check(pixels(url) == pixelsBefore, "still the same picture")
+    let notJPEG = dir.appendingPathComponent("a.JPG"); try "not a picture".write(to: notJPEG, atomically: true, encoding: .utf8)
+    do { try ExifTags.write(notJPEG, orientation: 6); check(false, "a non-JPEG must be refused") } catch { check(true, "refused") }
+    check(try String(contentsOf: notJPEG, encoding: .utf8) == "not a picture", "and left as it was")
+}
+
+test("adoptEdited: a mark survives Fuji Keep's own tag edit, and a foreign edit still clears it") {
+    let dir = tempDir("adopt")
+    let url = dir.appendingPathComponent("IMG_0002.JPG"); makeJPEG(url)
+    let s = Session(folder: dir)
+    try s.reload(importerHome: tempDir("imp"))
+    check(s.setMark(.pick, for: "img_0002"), "marked")
+    try ExifTags.write(url, orientation: 6)
+    s.adoptEdited(["img_0002"])
+    try s.reload(importerHome: tempDir("imp"))
+    check(s.marks["img_0002"] == .pick, "mark kept after Fuji Keep's edit")
+    makeJPEG(url, width: 64, height: 48)           // someone else replaced the file
+    try s.reload(importerHome: tempDir("imp"))
+    check(s.marks["img_0002"] == nil, "a different file clears it")
 }
 
 try? fm.removeItem(at: runRoot)

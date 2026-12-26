@@ -9,6 +9,7 @@
 //     the importer say "please check before formatting". If pending.json can't be read, nothing is moved.
 //   - Moving goes through a Trasher (the macOS Trash in the app) and can be undone. Restoring never overwrites.
 import Foundation
+import ImageIO
 
 enum FileKinds {
     /// The half that previews are made from.
@@ -336,6 +337,28 @@ final class Session {
             return true
         }
         signatures = signatures.filter { marks[$0.key] != nil }
+    }
+
+    /// Fuji Keep itself rewrote these photos' tags, so their size changed (the date is kept): their marks are theirs
+    /// still. Moves each mark's saved signature (and the ones ⌘Z would restore) to the files as they are now.
+    func adoptEdited(_ ids: [String], fileManager: FileManager = .default) {
+        guard let fresh = try? scanFolder(folder, fileManager: fileManager) else { return }
+        let now = Dictionary(fresh.map { ($0.id, $0.signature) }, uniquingKeysWith: { a, _ in a })
+        var moved: [String: String] = [:]      // old signature -> new
+        for id in ids {
+            guard let old = photo(id)?.signature, let new = now[id], old != new else { continue }
+            moved[old] = new
+            if signatures[id] == old { signatures[id] = new }
+        }
+        guard !moved.isEmpty else { return }
+        func fix(_ s: String?) -> String? { s.flatMap { moved[$0] } ?? s }
+        undoStack = undoStack.map { step in
+            switch step {
+            case let .mark(id, old, sig): return .mark(id: id, old: old, oldSignature: fix(sig))
+            case let .marks(list): return .marks(list.map { ($0.id, $0.old, fix($0.oldSignature)) })
+            case let .trash(files, photos, marks, sigs): return .trash(moved: files, photos: photos, marks: marks, signatures: sigs.mapValues { fix($0) ?? $0 })
+            }
+        }
     }
 
     func photo(_ id: String) -> Photo? { index[id].map { photos[$0] } }
@@ -721,99 +744,142 @@ struct MarkStore {
     }
 }
 
-// MARK: - Rotation and camera labels
+// MARK: - Turning and naming the camera: the JPEG's own tags
 
-/// Quarter turns, clockwise, on top of whatever orientation the file records. Some cameras (the Kodak Charmera) write
-/// none, so their portraits lie on their side; the turn is kept beside the marks and never written into a file.
-enum Turn {
-    static func normal(_ q: Int) -> Int { ((q % 4) + 4) % 4 }
+/// EXIF Orientation arithmetic. A camera that writes none (the Kodak Charmera) leaves its portraits on their side.
+enum Orientation {
+    /// The value after `q` clockwise quarter turns of the picture as shown (1 = as stored, 6 = turned right).
+    static func turned(_ o: Int, clockwise q: Int) -> Int {
+        let right: [Int: Int] = [1: 6, 6: 3, 3: 8, 8: 1, 2: 7, 7: 4, 4: 5, 5: 2]
+        var v = (1...8).contains(o) ? o : 1
+        var n = ((q % 4) + 4) % 4
+        while n > 0 { v = right[v] ?? v; n -= 1 }
+        return v
+    }
 
-    /// A point in an upright image (0...1, y down) where it lands after `q` clockwise quarter turns.
-    static func point(_ p: CGPoint, turns q: Int) -> CGPoint {
-        switch normal(q) {
-        case 1: return CGPoint(x: 1 - p.y, y: p.x)
-        case 2: return CGPoint(x: 1 - p.x, y: 1 - p.y)
-        case 3: return CGPoint(x: p.y, y: 1 - p.x)
-        default: return p
+    static func label(_ o: Int) -> String? {
+        switch o { case 6: return "Turned right"; case 3: return "Upside down"; case 8: return "Turned left"; default: return nil }
+    }
+
+    /// "Kodak Charmera" -> Make "Kodak", Model "Charmera". One word is both.
+    static func split(camera: String) -> (make: String, model: String) {
+        let words = camera.split(separator: " ", maxSplits: 1).map(String.init)
+        return words.count == 2 ? (words[0], words[1]) : (camera, camera)
+    }
+}
+
+/// The tags Fuji Keep reads and writes in a JPEG: Orientation, Make and Model. nil = not recorded.
+struct ExifTags: Equatable {
+    var orientation: Int?
+    var make: String?
+    var model: String?
+
+    var hasCamera: Bool { !(make ?? "").isEmpty || !(model ?? "").isEmpty }
+
+    static func read(_ url: URL) -> ExifTags? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let p = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] else { return nil }
+        let tiff = p[kCGImagePropertyTIFFDictionary] as? [CFString: Any] ?? [:]
+        func text(_ v: Any?) -> String? {
+            let t = (v as? String)?.trimmingCharacters(in: .whitespaces)
+            return t?.isEmpty == false ? t : nil
+        }
+        return ExifTags(orientation: (p[kCGImagePropertyOrientation] as? NSNumber)?.intValue,
+                        make: text(tiff[kCGImagePropertyTIFFMake]), model: text(tiff[kCGImagePropertyTIFFModel]))
+    }
+
+    enum WriteError: Error, LocalizedError {
+        case unreadable, notWritten(String), checkFailed(String)
+        var errorDescription: String? {
+            switch self {
+            case .unreadable: return "the file can't be read as a JPEG"
+            case .notWritten(let why): return "the tags couldn't be written (\(why))"
+            case .checkFailed(let why): return "the new file didn't pass its check (\(why)); the original is untouched"
+            }
         }
     }
 
-    static func size(_ s: CGSize, turns q: Int) -> CGSize { normal(q) % 2 == 1 ? CGSize(width: s.height, height: s.width) : s }
-
-    /// How the Details panel says it; nil when the photo is as the camera wrote it.
-    static func label(_ q: Int) -> String? {
-        switch normal(q) { case 1: return "Turned right"; case 2: return "Upside down"; case 3: return "Turned left"; default: return nil }
+    /// Writes the tags that are given (an empty string or orientation nil leaves it; `remove` takes tags away) into a
+    /// JPEG without decoding or re-encoding its picture (ImageIO copies the image data and merges the tags). The new
+    /// file is made next to the original, read back and checked (same size in pixels, the tags as asked, a file of
+    /// about the same size), and only then swapped in atomically. The modification time is kept, so the photo stays
+    /// where it was in the day it was taken. Returns the tags the file had before, for undo.
+    @discardableResult
+    static func write(_ url: URL, orientation: Int? = nil, make: String? = nil, model: String? = nil,
+                      remove: Set<String> = []) throws -> ExifTags {
+        let fm = FileManager.default
+        guard let before = read(url), let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let type = CGImageSourceGetType(src), (type as String) == "public.jpeg",
+              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] else { throw WriteError.unreadable }
+        let md = CGImageMetadataCreateMutable()
+        func set(_ path: String, _ value: CFTypeRef?) {
+            CGImageMetadataSetValueWithPath(md, nil, path as CFString, value ?? (kCFNull as CFTypeRef))
+        }
+        if let o = orientation { set("tiff:Orientation", NSNumber(value: o)) }
+        if let make { set("tiff:Make", make as CFString) }
+        if let model { set("tiff:Model", model as CFString) }
+        for tag in remove { set(tag, nil) }
+        let tmp = url.deletingLastPathComponent().appendingPathComponent(".fuji-keep-\(UUID().uuidString).tmp")
+        defer { try? fm.removeItem(at: tmp) }
+        guard let dest = CGImageDestinationCreateWithURL(tmp as CFURL, type, 1, nil) else { throw WriteError.notWritten("no destination") }
+        let opts: [CFString: Any] = [kCGImageDestinationMetadata: md, kCGImageDestinationMergeMetadata: true]
+        var err: Unmanaged<CFError>?
+        guard CGImageDestinationCopyImageSource(dest, src, opts as CFDictionary, &err) else {
+            throw WriteError.notWritten(err?.takeRetainedValue().localizedDescription ?? "ImageIO refused")
+        }
+        // The check: the copy is a JPEG of the same size in pixels with the tags as asked.
+        guard let after = read(tmp), let csrc = CGImageSourceCreateWithURL(tmp as CFURL, nil),
+              let cprops = CGImageSourceCopyPropertiesAtIndex(csrc, 0, nil) as? [CFString: Any] else { throw WriteError.checkFailed("unreadable") }
+        guard cprops[kCGImagePropertyPixelWidth] as? Int == props[kCGImagePropertyPixelWidth] as? Int,
+              cprops[kCGImagePropertyPixelHeight] as? Int == props[kCGImagePropertyPixelHeight] as? Int
+        else { throw WriteError.checkFailed("size in pixels changed") }
+        if let o = orientation, after.orientation != o { throw WriteError.checkFailed("orientation is \(after.orientation ?? 0), not \(o)") }
+        if let make, after.make != make { throw WriteError.checkFailed("make is not \(make)") }
+        if let model, after.model != model { throw WriteError.checkFailed("model is not \(model)") }
+        let old = (try? fm.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
+        let new = (try? fm.attributesOfItem(atPath: tmp.path)[.size] as? Int) ?? 0
+        guard old > 0, new >= old - 4096, new <= old + 65_536 else { throw WriteError.checkFailed("file size \(old) became \(new)") }
+        let attrs = try fm.attributesOfItem(atPath: url.path)
+        if let m = attrs[.modificationDate] { try fm.setAttributes([.modificationDate: m], ofItemAtPath: tmp.path) }
+        _ = try fm.replaceItemAt(url, withItemAt: tmp, backupItemName: nil, options: [])
+        return before
     }
 }
 
-extension FocusArea {
-    func turned(_ q: Int) -> FocusArea {
-        FocusArea(center: Turn.point(center, turns: q), size: size.map { Turn.size($0, turns: q) })
+extension ExifTags {
+    /// Puts back what `write` returned: the tags as the file had them (a tag it had none of is taken away again).
+    static func restore(_ url: URL, to before: ExifTags) throws {
+        var remove: Set<String> = []
+        if before.make == nil { remove.insert("tiff:Make") }
+        if before.model == nil { remove.insert("tiff:Model") }
+        try write(url, orientation: before.orientation ?? 1, make: before.make, model: before.model, remove: remove)
     }
 }
 
-/// The turn of each photo on screen, by file path, for the code that decodes images off the main thread. The model
-/// sets it whenever the turns change; a cached picture is keyed by it, so a turned photo never shows its old pose.
-final class Rotations: @unchecked Sendable {
-    static let shared = Rotations()
+/// How many times Fuji Keep rewrote each file's tags, by path: decoded pictures are cached by file, and a turned photo
+/// must be decoded again, so the count is part of every cache key.
+final class EditGenerations: @unchecked Sendable {
+    static let shared = EditGenerations()
     private let lock = NSLock()
     private var byPath: [String: Int] = [:]
-
-    func turns(_ url: URL) -> Int { lock.lock(); defer { lock.unlock() }; return byPath[url.path] ?? 0 }
-    func replace(_ all: [String: Int]) { lock.lock(); byPath = all; lock.unlock() }
+    func generation(_ url: URL) -> Int { lock.lock(); defer { lock.unlock() }; return byPath[url.path] ?? 0 }
+    func bump(_ url: URL) { lock.lock(); byPath[url.path, default: 0] += 1; lock.unlock() }
 }
 
-/// What was set on one photo: a turn and/or a camera name, valid while its files are as they were (Photo.signature).
-struct PhotoAdjust: Codable, Equatable {
-    var turns: Int = 0
-    var camera: String?
-    var files: String
-    var isEmpty: Bool { Turn.normal(turns) == 0 && camera == nil }
-}
-
-/// Everything adjustments.json holds: the camera names you have used, whether one is used for new photos that have
-/// no camera of their own, and per folder the photos' turns and camera names.
-struct Adjustments: Codable, Equatable {
-    var known: [String] = []
-    var fallback: String?
-    var folders: [String: [String: PhotoAdjust]] = [:]
-
-    mutating func learn(_ camera: String) {
-        guard !known.contains(camera) else { return }
-        known.append(camera)
-    }
-}
-
-struct AdjustStore {
+/// The camera names you have typed, to pick again next time.
+struct CameraList {
     let url: URL
-
-    static var standard: AdjustStore { AdjustStore(url: AppSupport.dir.appendingPathComponent("adjustments.json")) }
-
-    /// nil when the file exists but can't be read: saving then sets it aside instead of writing over it.
-    func load() -> Adjustments? {
-        guard FileManager.default.fileExists(atPath: url.path) else { return Adjustments() }
-        guard let data = try? Data(contentsOf: url), let a = try? JSONDecoder().decode(Adjustments.self, from: data) else { return nil }
+    static var standard: CameraList { CameraList(url: AppSupport.dir.appendingPathComponent("cameras.json")) }
+    func load() -> [String] {
+        guard let d = try? Data(contentsOf: url), let a = try? JSONDecoder().decode([String].self, from: d) else { return [] }
         return a
     }
-
-    func save(_ a: Adjustments) throws {
-        if FileManager.default.fileExists(atPath: url.path), load() == nil {
-            let aside = url.deletingLastPathComponent()
-                .appendingPathComponent("adjustments-unreadable-\(Int(Date().timeIntervalSince1970)).json")
-            try FileManager.default.moveItem(at: url, to: aside)
-        }
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let enc = JSONEncoder()
-        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try enc.encode(a).write(to: url, options: .atomic)
-    }
-
-    /// The photos' adjustments in a folder that still apply: a photo whose files changed since (a different picture
-    /// that took the same name) keeps nothing.
-    static func valid(_ saved: [String: PhotoAdjust], photos: [Photo]) -> [String: PhotoAdjust] {
-        var out: [String: PhotoAdjust] = [:]
-        for p in photos { if let a = saved[p.id], a.files == p.signature, !a.isEmpty { out[p.id] = a } }
-        return out
+    func remember(_ name: String) {
+        var all = load()
+        all.removeAll { $0 == name }
+        all.insert(name, at: 0)
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? JSONEncoder().encode(Array(all.prefix(12))).write(to: url, options: .atomic)
     }
 }
 
