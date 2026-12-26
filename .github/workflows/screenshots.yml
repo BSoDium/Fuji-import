@@ -4,7 +4,7 @@ name: Screenshots
 
 on:
   pull_request:
-    paths: ['cull/**', 'app/**', '.github/workflows/screenshots.yml']
+    paths: ['cull/**', 'app/**', 'tests/status-demo.py', 'tests/status-fixtures/**', '.github/workflows/screenshots.yml']
   workflow_dispatch:
 
 permissions:
@@ -113,6 +113,15 @@ jobs:
           say copying | tee /dev/stderr | grep -q 'done=- total=- cards=-'      # one card on its own: passed through
           say safe | tee /dev/stderr | grep -q '^phase=safe '
           say problem | tee /dev/stderr | grep -q '^phase=problem '
+          # a problem on one card is shown while another card is still copying
+          say problem-while-copying | tee /dev/stderr | grep -q '^phase=problem title=Check before formatting your 32 GB card '
+          # every card safe: safe; one only uploaded: "fully uploaded", never safe
+          say cards-both-safe | tee /dev/stderr | grep -qx 'phase=safe title=Your 2 cards are safe to format done=- total=- cards=-'
+          say cards-safe-and-uploaded | tee /dev/stderr | grep -qx 'phase=uploaded title=Your 2 cards are fully uploaded done=- total=- cards=-'
+          # one copying, one in line, one finished: the ring counts all three, the finished one in full
+          say copying-waiting-and-finished | tee /dev/stderr | grep -qx 'phase=copying title=Copying 64 GB card done=627 total=1142 cards=3'
+          # a card in line that nobody has touched for a while is not counted
+          say copying-stale-waiting | tee /dev/stderr | grep -q 'done=- total=- cards=-'
       - name: Live activity in each state, drawn by itself (made-up cards)
         run: |
           swiftc -O -parse-as-library app/StageViews.swift app/widget/ActivityViews.swift app/widget/Preview.swift -o "$RUNNER_TEMP/activity-preview"
@@ -135,3 +144,36 @@ jobs:
           name: import-status
           path: ${{ runner.temp }}/shots
           retention-days: 30
+
+  film-several-cards:
+    name: Fuji Import with several cards, filmed (macOS 27, made-up cards)
+    runs-on: xcode-27
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build
+        run: |
+          # Motion on (the runner has Reduce Motion on, which would turn the window's animation off).
+          defaults write com.apple.universalaccess reduceMotion -bool false || sudo defaults write "$HOME/Library/Preferences/com.apple.universalaccess" reduceMotion -bool false || true
+          defaults write com.apple.Accessibility ReduceMotionEnabled -bool false || true
+          killall cfprefsd universalaccessd || true; sleep 2
+          app/dev-bundle.sh "$RUNNER_TEMP/Fuji Import.app"
+      - name: A sharp (2x) screen
+        run: |
+          clang -fobjc-arc -framework AppKit -framework CoreGraphics tools/hidpi.m -o "$RUNNER_TEMP/hidpi"
+          (nohup "$RUNNER_TEMP/hidpi" > "$RUNNER_TEMP/hidpi.log" 2>&1 &)
+          sleep 5; cat "$RUNNER_TEMP/hidpi.log"
+      - name: Film three cards in a row, light then dark
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          export DEMO_SEVERAL=1 DEMO_DELAY=0.22
+          FUJI_IMPORT_APPEARANCE=light tests/status-film.sh "$RUNNER_TEMP/Fuji Import.app" "$RUNNER_TEMP/out/several-light.mov" 40
+          FUJI_IMPORT_APPEARANCE=dark tests/status-film.sh "$RUNNER_TEMP/Fuji Import.app" "$RUNNER_TEMP/out/several-dark.mov" 40
+      - name: Films in the log (base64 in chunks)
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP/out"
+          for f in $(find . -type f -size -30M | sort); do
+            base64 -i "$f" | tr -d '\n' | fold -w 60000 | awk -v n="$f" '{ print "IMG " n " " NR " " $0 }'
+          done
+          echo "IMG-END"

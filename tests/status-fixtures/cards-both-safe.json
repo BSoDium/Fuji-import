@@ -1,0 +1,32 @@
+{
+ "cards": {
+  "32 GB card": {
+   "name": "32 GB card",
+   "phase": "safe",
+   "title": "Your 32 GB card is safe to format",
+   "detail": "",
+   "session": "32 GB card@1",
+   "updated": 1800000000.0,
+   "copied": 311,
+   "copy_total": 311,
+   "uploaded": 311,
+   "upload_total": 311,
+   "drive": "Nextcloud",
+   "note": ""
+  },
+  "64 GB card": {
+   "name": "64 GB card",
+   "phase": "safe",
+   "title": "Your 64 GB card is safe to format",
+   "detail": "",
+   "session": "64 GB card@1",
+   "updated": 1800000100.0,
+   "copied": 311,
+   "copy_total": 311,
+   "uploaded": 311,
+   "upload_total": 311,
+   "drive": "Nextcloud",
+   "note": ""
+  }
+ }
+}

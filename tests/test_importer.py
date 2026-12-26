@@ -2628,6 +2628,35 @@ class SeveralCards(CardsComeOut):
             self.assertEqual(self.log().count("is next"), 1)
         self.assertEqual(self.dest_files(), [])           # that run did not copy anything itself
 
+    def test_a_card_the_busy_run_has_just_started_is_not_called_waiting(self):
+        """Two cards put in together: the second start must not write "waiting" over a copy that has begun."""
+        self.photo(self.card(), "DSCF0001.RAF")
+        rec = {"id": "x", "capacity": 32e9}
+        self.f.status_set(rec, "copying", "Importing from your 32 GB card", "1 file")
+        self.f.say_waiting(rec, 1, "Nextcloud")
+        self.assertEqual(self.cards_status()["x"]["phase"], "copying")
+        self.assertNotIn("is next", self.log())
+
+    def test_service_runs_do_not_tell_a_card_is_waiting(self):
+        self.photo(self.card(), "DSCF0001.RAF")
+        import fcntl
+        with (self.home / "lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.run_app("--check")
+            self.run_app("--backup")
+        self.assertNotIn("is next", self.log())
+
+    def test_a_card_in_line_stays_fresh_while_the_other_copies(self):
+        """The window drops a waiting row that has not been touched for a while (a run that ended); the run that is
+        copying touches it with every file."""
+        rec, line = {"id": "x", "capacity": 32e9}, {"id": "y", "capacity": 64e9}
+        self.f.status_set(rec, "copying", "Importing", "")
+        self.f.say_waiting(line, 5, "Nextcloud")
+        with self.f.status_db() as data:
+            data["cards"]["y"]["updated"] -= 1000
+        self.f.status_count(rec, copied=1)
+        self.assertLess(time.time() - self.cards_status()["y"]["updated"], 5)
+
     def test_a_waiting_card_that_is_taken_out_stops_waiting(self):
         self.photo(self.card(), "DSCF0001.RAF")
         import fcntl

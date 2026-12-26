@@ -19,7 +19,7 @@ import Foundation
 
 func together(_ cards: [CardStatus], now: Double, since: Double) -> CardStatus? {
     let seen = cards.filter { $0.phase != "waiting" && $0.shown(now: now, preview: false) }
-    let waiting = cards.filter { $0.phase == "waiting" }
+    let waiting = cards.filter { $0.phase == "waiting" && $0.shown(now: now, preview: false) }
     let problems = seen.filter { $0.phase == "problem" }
     let copying = seen.filter { $0.phase == "copying" }
     let uploading = seen.filter { $0.phase == "uploading" }

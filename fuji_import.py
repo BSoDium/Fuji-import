@@ -105,7 +105,7 @@ def status_db():
         os.replace(tmp, STATUS)
 
 
-def status_set(rec, phase, title="", detail="", note=None, drive=None):
+def status_set(rec, phase, title="", detail="", note=None, drive=None, unless=()):
     """The window's and live activity's picture of a card: the same words as its notification. Never raises (a
     window must not stop an import). phase: inserted | copying | uploading | safe | uploaded | problem. "safe" comes
     only from notify() with kind \"safe\" (unless the call says otherwise) or an explicit phase=\"safe\", i.e. from the
@@ -113,10 +113,14 @@ def status_set(rec, phase, title="", detail="", note=None, drive=None):
     verdict for a card that is out of the reader: fully uploaded, but not called safe to format.
     note: the part of detail the window shows under the headline, when the rest of detail only repeats what its copy
     and upload rows already show (counts); "" for nothing. drive: the cloud drive's name, for the upload row. Neither
-    changes what the card's state says."""
+    changes what the card's state says.
+    unless: phases that this write gives way to, decided under the lock (another run may have just written one);
+    returns False then, and True otherwise."""
     try:
         with status_db() as data:
             old = data["cards"].get(rec["id"], {})
+            if old.get("phase") in unless:
+                return False
             began = phase == "copying" and old.get("phase") not in ("inserted", "waiting", "copying")
             e = {} if began else dict(old)      # a new import starts its numbers from zero
             e.update(name=card_name(rec), phase=phase, title=title, detail=detail, updated=time.time())
@@ -135,20 +139,24 @@ def status_set(rec, phase, title="", detail="", note=None, drive=None):
             data["cards"][rec["id"]] = e
     except Exception as ex:     # OSError, a damaged file, a card record without a size
         log(f"status not written: {ex}")
+    return True
 
 
-def status_count(rec, drive=None, **counts):
+def status_count(rec, drive=None, only_phase=None, **counts):
     """Progress numbers for the window's rows and the ring (copied, copy_total, uploaded, upload_total), and the cloud
     drive's name for the upload row. Only numbers: this never changes what a card's state says, so a full bar is never
     taken for \"safe\"."""
     try:
         with status_db() as data:
             e = data["cards"].get(rec["id"])
-            if e is not None:
+            if e is not None and only_phase in (None, e.get("phase")):
                 e.update({k: int(v) for k, v in counts.items() if k in ("copied", "copy_total", "uploaded", "upload_total")})
                 if drive:
                     e["drive"] = str(drive)
                 e["updated"] = time.time()
+            for w in data["cards"].values():    # a card in line is still in line while this one is copied
+                if w.get("phase") == "waiting":
+                    w["updated"] = time.time()
     except Exception as ex:
         log(f"status not written: {ex}")
 
@@ -166,22 +174,24 @@ def status_left(rec, left):
         log(f"status not written: {ex}")
 
 
-def notify(headline, detail="", kind="start", card=None, actions=(), phase=None, note=None, drive=None):
+def notify(headline, detail="", kind="start", card=None, actions=(), phase=None, note=None, drive=None,
+           status_unless=()):
     """Show where things stand. Each card has one notification that is updated in place (grouped per card).
     kind: start (banner), progress (silent update), safe (banner + sound), problem (an alert that stays until it is
     closed, because a missed problem must not lead to a formatted card; the card's notification is only updated
     quietly, so the problem is not shown twice).
     actions: buttons, as "review=<folder>" (Review Photos, opens Fuji Keep there) or "eject=<card id>" (Eject Card).
     An older Fuji Import.app ignores them; the plain fallback has none.
-    note, drive: for the progress window only (see status_set); the notification always gets the whole detail."""
+    note, drive: for the progress window only (see status_set); the notification always gets the whole detail.
+    status_unless: phases that make this give way altogether (see status_set); no notification then either."""
     problem = kind == "problem"
-    log(("PROBLEM: " if problem else "") + headline + (f". {detail}" if detail else "")
-        + (f" [{', '.join(a.split('=')[0] for a in actions)}]" if actions else ""))
     if card:
         phase = phase or ("problem" if problem else "safe" if kind == "safe" else "copying" if headline.startswith("📥")
                           else "uploading" if headline.startswith("☁️") else None)
-        if phase:
-            status_set(card, phase, headline.lstrip("📥☁️✅⚠️⏳ "), detail, note, drive)
+        if phase and status_set(card, phase, headline.lstrip("📥☁️✅⚠️⏳ "), detail, note, drive, status_unless) is False:
+            return      # another run has written a later word for this card: neither a picture nor a banner
+    log(("PROBLEM: " if problem else "") + headline + (f". {detail}" if detail else "")
+        + (f" [{', '.join(a.split('=')[0] for a in actions)}]" if actions else ""))
     if QUIET:
         return
     key = f"card-{card['id']}" if card else "general"
@@ -1429,21 +1439,30 @@ def to_copy(card, cfg):
     return sum(1 for _, key, _ in card_files(card, cfg) if key not in seen)
 
 
+WAITING_NOTE = "Keep it in. It starts when the card before it is copied."
+
+
+def say_waiting(rec, n, drive, mount=None):
+    """The words and the numbers of a card in line. Gives way to a card that another run has just started copying."""
+    notify(f"⏳ Your {card_name(rec)} is next", f"{files(n)} to copy. " + WAITING_NOTE, "start", rec,
+                  phase="waiting", note=WAITING_NOTE, drive=drive, status_unless=("waiting", "copying"))
+    status_count(rec, drive, only_phase="waiting", copied=0, copy_total=n, uploaded=0, upload_total=n)
+    if mount:
+        try:
+            with status_db() as data:
+                if data["cards"].get(rec["id"], {}).get("phase") == "waiting":
+                    data["cards"][rec["id"]]["mount"] = str(mount)    # to tell when it was taken out while waiting
+        except Exception as ex:
+            log(f"status not written: {ex}")
+
+
 def queue_card(card, rec, cfg, n=None):
     """A card in line behind one that is being copied: say so, with its own row and one notification, so it is known
     to be taken into account. Returns whether it was told (nothing to copy: nothing to wait for)."""
     n = to_copy(card, cfg) if n is None else n
     if not n:
         return False
-    note = "Keep it in. It starts when the card before it is copied."
-    notify(f"⏳ Your {card_name(rec)} is next", f"{files(n)} to copy. " + note, "start", rec, phase="waiting",
-           note=note, drive=drive_of(cfg))
-    status_count(rec, drive_of(cfg), copied=0, copy_total=n, uploaded=0, upload_total=n)
-    try:
-        with status_db() as data:
-            data["cards"][rec["id"]]["mount"] = str(card)       # to tell when it was taken out while waiting
-    except Exception as ex:
-        log(f"status not written: {ex}")
+    say_waiting(rec, n, drive_of(cfg), card)
     return True
 
 
@@ -1872,7 +1891,8 @@ def main():
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
-        tell_waiting(cfg)
+        if not {"--check", "--backup", "--choose-folder"} & set(sys.argv):     # a card put in, not a service run
+            tell_waiting(cfg)
         return
     migrate_state()
     manual = "--manual" in sys.argv and not AUTO_MARK.exists()

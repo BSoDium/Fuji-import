@@ -48,7 +48,10 @@ struct CardStatus: Decodable, Equatable {
     /// the first hour (after that it is old news, and the notification has said it).
     func shown(now: Double, preview: Bool) -> Bool {
         switch phase {
-        case "waiting", "copying", "uploading", "problem": return true
+        case "copying", "uploading", "problem": return true
+        // In line behind another card. The importer touches it with every file it copies; one nobody has touched
+        // for a while was left by a run that ended.
+        case "waiting": return preview || now - updated < 180
         case "safe", "uploaded": return preview || now - updated < 3600
         default: return false
         }
