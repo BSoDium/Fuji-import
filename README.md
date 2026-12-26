@@ -143,14 +143,22 @@ It comes with a desktop widget showing how many photos are left to sort: open th
 
 ### With Homebrew
 
-If you use [Homebrew](https://brew.sh), two commands install both apps, and `brew upgrade` updates them:
+If you use [Homebrew](https://brew.sh) (it's free, and also needs Apple's Command Line Tools, which Fuji Import needs too), two commands install the apps:
 
 ```sh
 brew install --cask bsodium/fuji/fuji-import bsodium/fuji/fuji-keep
 fuji-import-setup
 ```
 
-The second command asks for your photo folder and sets up the background check (the same installer as in the steps below). Fuji Keep is optional: leave it out of the first command if you only want the importer. The cask for Fuji Keep removes the "downloaded from the internet" flag from the app, so there is no *Not Opened* message to get past. See the [tap](https://github.com/BSoDium/homebrew-fuji) for what it runs.
+- The first command downloads both apps. Fuji Keep is optional: leave it out if you only want the importer. It needs a Mac with Apple silicon, so on an Intel Mac install only `bsodium/fuji/fuji-import`.
+- The second command is the same installer as in the steps below: it asks for your photo folder and sets up the background check. Run it once.
+- Fuji Keep's cask removes the "downloaded from the internet" flag from the app, so there's no *Not Opened* message to get past. `fuji-import-setup` runs from Terminal, so macOS doesn't block it either.
+- Homebrew asks you to trust a third-party tap. Naming the casks in full, as above, trusts just those two. If you ran `brew tap bsodium/fuji` first and Homebrew refuses to load it, run `brew trust bsodium/fuji`.
+- Already installed Fuji Keep by hand? Homebrew stops at "there is already an App". Delete it from Applications first (your marks are kept), or add `--force`.
+- **Update:** `brew upgrade` updates Fuji Keep. For Fuji Import, run `fuji-import-setup` again afterwards: it rebuilds the app and keeps your settings and history. A new release can take up to 6 hours to reach the tap.
+- **Remove:** run `fuji-import-remove` first (it removes the app and the background check), then `brew uninstall --cask fuji-import fuji-keep`. Homebrew alone doesn't remove what the installer built, and your photos and settings backup are never touched either way.
+
+What the casks run is in the [tap](https://github.com/BSoDium/homebrew-fuji); it's short.
 
 ### Steps without Homebrew
 
