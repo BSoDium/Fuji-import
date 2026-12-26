@@ -431,6 +431,14 @@ final class CullModel: ObservableObject {
     @Published private(set) var cloudRevision = 0
     private(set) var fileCloud: [URL: CloudState] = [:]
     private var cloudBusy = false
+    /// Files just moved to the Trash, as the Trash copy's URL. In a cloud folder the removal reaches the server after
+    /// the move; while the Trash copy still reads as uploading, it counts as one more pending upload in the title, so
+    /// the title doesn't say "Uploaded" while Nextcloud is still working on the deletion.
+    private var trashWatch: [URL: Date] = [:]
+    /// A file can still read as uploaded for a moment right after the move: it counts as pending at least this long.
+    nonisolated static let trashGrace: TimeInterval = 1.5
+    /// A removal Nextcloud hasn't settled in this long is no longer shown (the title never hangs on it).
+    nonisolated static let trashGiveUp: TimeInterval = 120
     @Published private(set) var sharpness: [String: Double] = [:] { didSet { layoutRevision &+= 1 } }
     @Published private(set) var hints: [String: Sharpness.Hint] = [:]
     private var measuring = Set<String>()
@@ -894,6 +902,7 @@ final class CullModel: ObservableObject {
         guard !cloudBusy, !photos.isEmpty else { return }
         cloudBusy = true
         let items = photos.map { ($0.id, $0.members) }
+        let watch = trashWatch
         let drive = folder.flatMap { CloudDrive.name($0.path) } ?? "Nextcloud"
         Task.detached(priority: .utility) {
             var files: [URL: CloudState] = [:], perPhoto: [String: CloudState] = [:]
@@ -902,11 +911,27 @@ final class CullModel: ObservableObject {
                 for (u, st) in zip(urls, states) { files[u] = st }
                 perPhoto[id] = SyncSummary.worst(states)
             }
-            var summary = SelfSnapshot.syncOverride ?? SyncSummary(Array(files.values))
+            var removing: [URL: CloudState] = [:], settled: [URL] = []
+            let now = Date()
+            for (u, since) in watch {
+                let st = CullModel.cloudState(u), age = now.timeIntervalSince(since)
+                // Only a Trash copy in the cloud folder is followed; one that left, was emptied, or is local isn't.
+                if age > CullModel.trashGiveUp || !(st.isPending || st.isError || (st == .uploaded && age < CullModel.trashGrace)) {
+                    settled.append(u)
+                } else {
+                    removing[u] = st == .uploaded ? .uploading : st
+                }
+            }
+            var summary = SelfSnapshot.syncOverride ?? SyncSummary(Array(files.values) + Array(removing.values))
             summary.drive = drive
             let byFile = files, byPhoto = perPhoto      // constants for the main actor (Swift 6 capture rule)
+            let done = settled, stillWatching = !removing.isEmpty
             await MainActor.run {
                 self.cloudBusy = false
+                for u in done { self.trashWatch[u] = nil }
+                if stillWatching {      // check again soon, the 15 s timer would show the end late
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.refreshCloud() }
+                }
                 self.fileCloud = byFile
                 if self.cloud != byPhoto { self.cloud = byPhoto }
                 if self.syncSummary != summary { self.syncSummary = summary }
@@ -1830,7 +1855,11 @@ final class CullModel: ObservableObject {
                 + s.clearedAsChanged.sorted().prefix(3).joined(separator: ", ") + (n > 3 ? ", …" : "") + ")."
         }
         status = msg
+        let at = Date()
+        for t in r.moved { if let u = t.inTrash { trashWatch[u] = at } }
         sync()
+        refreshCloud()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.refreshCloud() }     // in case a check was already running
         if r.denied == nil, !r.stopped, r.failed.isEmpty { finishPass(marked: markedBeforeMove) }
         keepSelectionVisible()
         if let d = r.denied { lastDenial = d; trashStep = .denied(d) } else if !r.moved.isEmpty { lastDenial = nil }
