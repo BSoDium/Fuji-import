@@ -559,6 +559,43 @@ class OtherCameras(Importer):
         self.run_app()
         self.assertEqual(self.dest_files(), ["DSCF0001.RAF", "DSCF0002.RAF"])
 
+    def charmera(self, name="NO NAME"):
+        """A Kodak Charmera: pictures straight in DCIM (no camera folder), a few more in SPIDCIM."""
+        dcim = self.vols / name / "DCIM"
+        dcim.mkdir(parents=True)
+        spi = self.vols / name / "SPIDCIM"
+        spi.mkdir()
+        return dcim, spi
+
+    def test_camera_writing_straight_into_dcim_is_imported(self):
+        dcim, spi = self.charmera()
+        self.photo(dcim, "PICT0000.jpg")
+        self.photo(dcim, "MOVI0011.avi", when=T0 + 5)
+        self.photo(spi, "SPI00.jpg", when=T0 + 9)
+        self.f.extensions = None
+        self.config(extensions=self.f.DEFAULT_EXTENSIONS)
+        self.run_app()
+        self.assertEqual(self.dest_files(), ["MOVI0011.avi", "PICT0000.jpg", "SPI00.jpg"])
+        self.assertNotIn("No photos on your", self.log())
+
+    def test_flat_dcim_on_a_mac_disk_or_without_media_is_not_a_card(self):
+        dcim, _ = self.charmera("Backup")
+        self.photo(dcim, "PICT0000.jpg")
+        dcim2, _ = self.charmera("EMPTYISH")
+        (dcim2 / "notes.xyz").write_bytes(b"x")
+        self.f.removable = lambda vol: vol.name != "Backup"
+        self.run_app()
+        self.assertEqual(self.dest_files(), [])
+
+    def test_unknown_files_in_a_flat_dcim_never_make_the_card_safe(self):
+        dcim, spi = self.charmera()
+        self.photo(dcim, "PICT0000.jpg")
+        self.photo(dcim, "CLIP0001.xyz")        # a format nobody listed
+        self.run_app()
+        self.assertEqual(self.dest_files(), ["PICT0000.jpg"])
+        self.assertNotIn("safe to format", self.log())
+        self.assertIn("CLIP0001.xyz", self.log())
+
     def test_not_a_camera_card(self):
         self.photo(self.card(name="Backup_SSD", folder="Camera"), "IMG_0001.JPG")   # phone-style folder
         self.photo(self.card(name="Archive", folder="2024 Holidays"), "IMG_0002.JPG")
@@ -1482,7 +1519,9 @@ class NoPhotos(Importer):
         (vol / "PRIVATE" / "M4ROOT" / "CLIP").mkdir(parents=True)
         (vol / "PRIVATE" / "M4ROOT" / "CLIP" / "C0001.MP4").write_bytes(b"x")
         self.run_app()
-        self.assertIn("It has 1 file Fuji Import doesn't copy (PRIVATE/M4ROOT/CLIP/C0001.MP4)", self.log())
+        self.assertIn("has 1 file it doesn't copy (PRIVATE/M4ROOT/CLIP/C0001.MP4)", self.log())
+        self.assertIn("can't copy anything from your", self.log())
+        self.assertNotIn("No photos on your", self.log())
 
     def test_usb_stick_is_not_told_but_not_looked_at_again(self):
         self.bus = "USB"

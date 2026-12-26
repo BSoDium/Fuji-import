@@ -12,7 +12,7 @@ D="${FUJI_IMPORT_HOME:-$HOME/Library/Application Support/FujiImport}"
 V="${FUJI_IMPORT_VOLUMES:-/Volumes}"
 sleep "${FUJI_IMPORT_AGENT_DELAY:-3}"
 run() { touch "$D/auto-run"; exec ${FUJI_IMPORT_OPEN:-/usr/bin/open} -g "$HOME/Applications/Fuji Import.app"; }
-for d in "$V"/*/DCIM/*FUJI "$V"/*/DCIM/*/*.RAF "$V"/*/DCIM/*/*.raf \
+for d in "$V"/*/DCIM/*.[jJ][pP][gG] "$V"/*/DCIM/*.[jJ][pP][eE][gG] "$V"/*/DCIM/*FUJI "$V"/*/DCIM/*/*.RAF "$V"/*/DCIM/*/*.raf \
          "$V"/*/DCIM/[1-9][0-9][0-9][0-9A-Za-z_][0-9A-Za-z_][0-9A-Za-z_][0-9A-Za-z_][0-9A-Za-z_]; do
   [ -e "$d" ] && run
 done
