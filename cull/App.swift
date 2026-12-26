@@ -340,6 +340,7 @@ final class CullModel: ObservableObject {
         didSet {
             guard selection != oldValue else { return }
             showRAW = false
+            compareOriginal = false
             if !focusStatus.isEmpty, status == focusStatus { status = "" }   // what F said was about the previous photo
             if !stackStatus.isEmpty, status == stackStatus { status = "" }
             describeStack()
@@ -360,15 +361,32 @@ final class CullModel: ObservableObject {
     @Published var loupe = false {
         didSet {
             if loupe { multi = []; anchor = nil }     // full screen shows one photo: marks go on that one
-            if !loupe { actualSize = false; showRAW = false; loupeShownID = nil; revealSelection() }
+            if !loupe { actualSize = false; showRAW = false; compareOriginal = false; loupeShownID = nil; revealSelection() }
         }
     }
     @Published var actualSize = false       // loupe at 100%
     @Published var showRAW = false          // loupe shows the developed RAW (downloads it); reset on every move
+    /// Quick tone fixes per photo (B D H C V T keys in the large view): how the loupe draws, kept in tone.json. Never
+    /// written to the photo's files, and not part of marks, undo or the Trash plan.
+    @Published private(set) var tones: [String: Tone] = [:]
+    @Published var compareOriginal = false  // O: the loupe shows the photo without its tone; reset on every move
+    /// T: the tone panel, over the photo (or, with the "toneWhere" setting at "inspector", in the details panel).
+    @Published var showTonePanel = false
+    let toneInInspector = UserDefaults.standard.string(forKey: "toneWhere") == "inspector"
+    /// A small grey copy of the picture in the loupe, which Auto reads.
+    var toneLuma: [UInt8] = []
+    /// V: the viewfinder, the focus area as a camera's brackets and the shooting data along the bottom edge.
+    /// On unless it was turned off. It is the one switch for the focus frame and the camera's settings (the G key and V key).
+    @Published var showViewfinder = UserDefaults.standard.object(forKey: "viewfinder") as? Bool ?? true {
+        didSet { if !isDemo { UserDefaults.standard.set(showViewfinder, forKey: "viewfinder") } }
+    }
+    /// What the camera recorded about the photo in the loupe, for the viewfinder.
+    @Published var shotData: ShotData?
+    private var toneStore = ToneStore.standard
     var zoomCenter = CGPoint(x: 0.5, y: 0.5) // kept from photo to photo, to compare the same spot in a burst
     @Published var recenter = 0             // bumped to move the 100% view to zoomCenter
     @Published var focusPoint: FocusArea?   // of the photo in the loupe, if the camera recorded it
-    @Published var showFocus = true
+    var showFocus: Bool { get { showViewfinder } set { showViewfinder = newValue } }
     /// Open or closed as you left it: the panel comes back at the next launch. Snapshot runs neither read nor write it.
     private static let remembersInfo = ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT"] == nil
     /// The details panel in the full-screen view: open by default (the loupe has the room, and it holds what the chips
@@ -749,6 +767,7 @@ final class CullModel: ObservableObject {
         openStacks = []
         multi = []; anchor = nil
         session = Session(folder: url, saved: store.load(for: url))
+        tones = toneStore.load(for: url); compareOriginal = false
         if remember { UserDefaults.standard.set(url.path, forKey: Self.lastFolderKey) }
         sortedIDs = []; toEdit = []
         reload()
@@ -1222,14 +1241,93 @@ final class CullModel: ObservableObject {
         actualSize.toggle()
     }
 
+    func tone(for id: String) -> Tone { tones[id] ?? Tone() }
+
+    /// T. In full screen only: the grid's thumbnails are never adjusted.
+    func toggleTonePanel() {
+        guard loupe else { status = "Open the photo in full screen (Space) to adjust its tone."; return }
+        if toneInInspector { infoOpen.toggle() } else { showTonePanel.toggle() }
+    }
+
+    /// A slider moved. The picture follows at once; the file of remembered tones is written once the slider rests.
+    func setToneValue(_ a: Tone.Adjust, _ v: Double) {
+        guard loupe, let id = selected?.id else { return }
+        let t = tone(for: id).setting(a, to: v)
+        tones[id] = t.isNeutral ? nil : t
+        compareOriginal = false
+        toneSave?.cancel()
+        toneSave = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            guard !Task.isCancelled else { return }
+            self?.saveTones(say: "")
+        }
+    }
+    private var toneSave: Task<Void, Never>?
+
+    /// A preset of the panel; the same one again takes it off.
+    func applyPreset(_ preset: Tone.Preset) {
+        guard let t = toneTarget() else { return }
+        if tone(for: t).presetName == preset.name { setTone(Tone(), for: t, say: "Tone reset"); return }
+        setTone(preset.tone, for: t, say: "\(preset.name) tone")
+    }
+
+    /// Auto: what the picture in the loupe asks for (Tone.auto), as a starting point for the sliders.
+    func autoTone() {
+        guard let t = toneTarget() else { return }
+        guard !toneLuma.isEmpty else { status = "Auto needs the photo to be on screen first."; return }
+        let a = Tone.auto(luma: toneLuma)
+        setTone(a, for: t, say: a.isNeutral ? "Auto: this photo looks balanced already" : "Auto tone")
+    }
+
+    func resetTone() {
+        guard let t = toneTarget() else { return }
+        setTone(Tone(), for: t, say: "Tone reset")
+    }
+
+    /// V.
+    func toggleViewfinder() {
+        showViewfinder.toggle()
+        status = showViewfinder ? "Viewfinder on: the focus frame and the camera's settings" : "Viewfinder off"
+    }
+
+    func toggleOriginal() {
+        guard let t = toneTarget() else { return }
+        guard !tone(for: t).isNeutral else { status = "No tone adjustments on this photo."; return }
+        compareOriginal.toggle()
+        status = compareOriginal ? "Showing the original" : "Showing with tone adjustments"
+    }
+
+    private func toneTarget() -> String? {
+        guard loupe, let p = selected else {
+            status = "Open the photo in full screen (Space) to adjust its tone."
+            return nil
+        }
+        return p.id
+    }
+
+    private func setTone(_ t: Tone, for id: String, say: String) {
+        tones[id] = t.isNeutral ? nil : t
+        compareOriginal = false
+        status = say
+        toneSave?.cancel()
+        saveTones(say: say)
+    }
+
+    private func saveTones(say: String) {
+        guard let f = folder else { return }
+        do { try toneStore.save(tones, for: f) }
+        catch { status = say.isEmpty ? "Tone couldn't be remembered: \(error.localizedDescription)" : "\(say) (couldn't be remembered: \(error.localizedDescription))" }
+    }
+
     func toggleRAW() {
         guard let p = selected, p.raw != nil else { status = "No RAW for this photo."; return }
         showRAW.toggle()
     }
 
     func zoomToFocus() {
-        guard let f = focusPoint else { zoomToSharpest(); return }
-        status = "Focus point recorded by the camera"; focusStatus = status
+        guard let f = focusPoint, f.trust != .manual else { zoomToSharpest(manual: focusPoint?.trust == .manual); return }
+        status = f.context?.caveat.map { "Focus frame: \($0)" } ?? "Focus point recorded by the camera. If you recomposed after focusing, the subject may be elsewhere."
+        focusStatus = status
         zoomCenter = f.center
         actualSize = true
         recenter += 1
@@ -1237,7 +1335,7 @@ final class CullModel: ObservableObject {
 
     /// For photos without a recorded focus point (other makes, edited or converted JPEGs): zoom to where the picture
     /// is sharpest instead, and say so.
-    private func zoomToSharpest() {
+    private func zoomToSharpest(manual: Bool = false) {
         guard let p = selected, let jpeg = p.jpeg else {
             status = "No focus point recorded, and no JPEG to look for the sharpest area in."; focusStatus = status
             NSSound.beep()
@@ -1251,7 +1349,9 @@ final class CullModel: ObservableObject {
             zoomCenter = spot
             actualSize = true
             recenter += 1
-            status = "This photo has no recorded focus point (not every camera saves one): showing its sharpest area instead."; focusStatus = status
+            status = manual ? "Focused by hand, so there is no focus point: showing the sharpest area instead."
+                                : "This photo has no recorded focus point (not every camera saves one): showing its sharpest area instead."
+            focusStatus = status
         }
     }
 
@@ -1690,6 +1790,53 @@ final class CullModel: ObservableObject {
         syncMarks()
         loupe = true
         selection = b[2]
+    }
+
+    /// For the self-snapshots of the focus frame (demo only, FUJI_CULL_SNAPSHOT_LOUPE=focus-exact|focus-area|focus-manual):
+    /// the loupe on a demo photo with a made-up focus frame and the camera settings that go with it.
+    var snapshotFocus: FocusArea?
+    func snapshotLoupeFocus(_ how: String) {
+        guard isDemo, let first = navigationIDs.first else { return }
+        let size = CGSize(width: 0.05, height: 0.05)
+        switch how {
+        case "focus-exact": snapshotFocus = FocusArea(center: CGPoint(x: 0.42, y: 0.5), size: size, context: FocusContext())
+        case "focus-area": snapshotFocus = FocusArea(center: CGPoint(x: 0.42, y: 0.5), size: size, context: FocusContext(continuous: true, areaMode: 2))
+        default: snapshotFocus = FocusArea(center: CGPoint(x: 0.42, y: 0.5), size: size, context: FocusContext(manual: true))
+        }
+        loupe = true
+        selection = first
+    }
+
+    /// For the self-snapshots of the tone panel and the viewfinder (demo only), like the focus ones: FUJI_CULL_SNAPSHOT_TONE=
+    /// panel|night|backlit|auto (the panel over the first photo, with that tone) and FUJI_CULL_SNAPSHOT_VIEWFINDER=exact|area|manual
+    /// (the brackets and the readout, with made-up camera settings).
+    var snapshotShot: ShotData?
+    func snapshotLoupeTone(_ how: String) {
+        guard isDemo, let first = navigationIDs.first else { return }
+        loupe = true
+        selection = first
+        if toneInInspector { infoOpen = true } else { showTonePanel = true }
+        switch how {
+        case "night": tones[first] = Tone.presets[0].tone
+        case "backlit": tones[first] = Tone.presets[3].tone
+        case "manual": tones[first] = Tone(exposure: 0.5, shadows: 0.45, highlights: -0.3, contrast: 0.1, vibrance: 0.1)
+        case "auto": DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.autoTone() }
+        default: break
+        }
+    }
+    func snapshotLoupeViewfinder(_ how: String) {
+        guard isDemo, let first = navigationIDs.first else { return }
+        let size = CGSize(width: 0.05, height: 0.05)
+        let at = CGPoint(x: 0.42, y: 0.5)
+        switch how {
+        case "area": snapshotFocus = FocusArea(center: at, size: size, context: FocusContext(continuous: true, areaMode: 2))
+        case "manual": snapshotFocus = FocusArea(center: at, size: size, context: FocusContext(manual: true))
+        default: snapshotFocus = FocusArea(center: at, size: size, context: FocusContext())
+        }
+        snapshotShot = ShotData(shutter: 1.0 / 250, aperture: 5.6, iso: 400, bias: 0.67, focalLength: 23)
+        showViewfinder = true
+        loupe = true
+        selection = first
     }
 
     /// For the self-snapshots of bulk marking (demo only, FUJI_CULL_SNAPSHOT_BULK=select|mark): a run of new entries
@@ -3353,19 +3500,56 @@ final class FullImages: @unchecked Sendable {
             guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
             return CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]
         }
+        func head(_ url: URL) -> Data? {   // the Exif block sits in the first bytes: nothing like the whole file is read
+            guard let h = try? FileHandle(forReadingFrom: url) else { return nil }
+            defer { try? h.close() }
+            return try? h.read(upToCount: 256 * 1024)
+        }
+        /// The focus settings, from the maker note; the {ExifAux} FocusMode (1 = manual) when that can't be read.
+        func context(_ url: URL, aux: [String: Any]?) -> FocusContext? {
+            if let c = head(url).flatMap({ FujiMakerNote.context(from: $0) }) { return c }
+            if let m = (aux?["FocusMode"] as? NSNumber)?.intValue ?? (aux?["FocusMode"] as? String).flatMap(Int.init), m == 1 {
+                return FocusContext(manual: true)
+            }
+            return nil
+        }
         if let jpeg, let p = properties(jpeg) {
             let orientation = p[kCGImagePropertyOrientation] as? Int ?? 1
-            if let a = FocusPoint.area(exifAux: p[kCGImagePropertyExifAuxDictionary] as? [String: Any],
-                                       orientation: orientation) { return a }
+            let aux = p[kCGImagePropertyExifAuxDictionary] as? [String: Any]
+            let ctx = context(jpeg, aux: aux)
+            if var a = FocusPoint.area(exifAux: aux, orientation: orientation) { a.context = ctx; return a }
             if let c = FocusPoint.normalised(makerFuji: p[kCGImagePropertyMakerFujiDictionary] as? [String: Any],
                                              width: p[kCGImagePropertyPixelWidth] as? Int ?? 0,
                                              height: p[kCGImagePropertyPixelHeight] as? Int ?? 0,
-                                             orientation: orientation) { return FocusArea(center: c, size: nil) }
+                                             orientation: orientation) { return FocusArea(center: c, size: nil, context: ctx) }
         }
         if let raw, isLocal(raw), let p = properties(raw) {
-            return FocusPoint.area(exifAux: p[kCGImagePropertyExifAuxDictionary] as? [String: Any],
-                                   orientation: p[kCGImagePropertyOrientation] as? Int ?? 1)
+            let aux = p[kCGImagePropertyExifAuxDictionary] as? [String: Any]
+            if var a = FocusPoint.area(exifAux: aux, orientation: p[kCGImagePropertyOrientation] as? Int ?? 1) {
+                a.context = context(raw, aux: aux)   // the RAF has no JPEG header: this reads its ExifAux FocusMode only
+                return a
+            }
         }
+        return nil
+    }
+
+    /// What the camera recorded about the shot, from the JPEG's Exif block (else the RAF's, if it is on this Mac).
+    static func shotData(jpeg: URL?, raw: URL?) -> ShotData? {
+        func read(_ url: URL) -> ShotData? {
+            guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+                  let p = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+                  let exif = p[kCGImagePropertyExifDictionary] as? [CFString: Any] else { return nil }
+            func num(_ key: CFString) -> Double? { (exif[key] as? NSNumber)?.doubleValue }
+            var d = ShotData()
+            d.shutter = num(kCGImagePropertyExifExposureTime)
+            d.aperture = num(kCGImagePropertyExifFNumber)
+            d.iso = (exif[kCGImagePropertyExifISOSpeedRatings] as? [NSNumber])?.first?.intValue
+            d.bias = num(kCGImagePropertyExifExposureBiasValue)
+            d.focalLength = num(kCGImagePropertyExifFocalLength)
+            return d.isEmpty ? nil : d
+        }
+        if let jpeg, let d = read(jpeg) { return d }
+        if let raw, isLocal(raw) { return read(raw) }
         return nil
     }
 
@@ -3424,6 +3608,51 @@ final class FullImages: @unchecked Sendable {
     }
 }
 
+/// Draws a photo's tone (Tone) onto a picture with Core Image, off the main thread. The picture is the one the large
+/// view already holds (the developed RAW or the JPEG), so nothing is read from the photo's files again.
+enum ToneRender {
+    private static let context = CIContext(options: [.cacheIntermediates: false])
+
+    static func apply(_ t: Tone, to image: CGImage) -> CGImage? {
+        var ci = CIImage(cgImage: image)
+        let extent = ci.extent
+        if t.exposure != 0 {
+            ci = ci.applyingFilter("CIExposureAdjust", parameters: ["inputEV": t.exposure])
+        }
+        if t.shadows != 0 || t.highlights != 0 {
+            // CIHighlightShadowAdjust: shadow amount -1...1 (0 = none); highlight amount 0...1 (1 = none).
+            ci = ci.applyingFilter("CIHighlightShadowAdjust", parameters: [
+                "inputShadowAmount": t.shadows,
+                "inputHighlightAmount": 1 + t.highlights * 0.7,
+            ])
+        }
+        if t.contrast != 0 {
+            ci = ci.applyingFilter("CIColorControls", parameters: ["inputContrast": 1 + t.contrast * 0.4])
+        }
+        if t.vibrance != 0 {
+            ci = ci.applyingFilter("CIVibrance", parameters: ["inputAmount": t.vibrance])
+        }
+        return context.createCGImage(ci.cropped(to: extent), from: extent, format: .RGBA8,
+                                     colorSpace: image.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB))
+    }
+}
+
+extension ToneRender {
+    /// A small grey copy of a picture (96 pixels across) for Auto to read: the values as displayed, 0 black to 255 white.
+    static func luma(of image: CGImage, width: Int = 96) -> [UInt8] {
+        let h = max(1, width * image.height / max(image.width, 1))
+        var px = [UInt8](repeating: 0, count: width * h)
+        let ok = px.withUnsafeMutableBytes { buf -> Bool in
+            guard let ctx = CGContext(data: buf.baseAddress, width: width, height: h, bitsPerComponent: 8, bytesPerRow: width,
+                                      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
+            ctx.interpolationQuality = .medium
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: h))
+            return true
+        }
+        return ok ? px : []
+    }
+}
+
 /// Draws a CGImage filling its bounds. Click toggles fit / 100% at the clicked point; drag pans.
 final class ImageCanvas: NSView {
     var onClick: ((CGPoint) -> Void)?       // point normalised to 0...1 in the image
@@ -3448,6 +3677,36 @@ final class ImageCanvas: NSView {
     /// keeps the same weight whatever the zoom: drawn in the photo's own units it was a 2 pt line shrunk to a fraction
     /// of a pixel in the fitted view of a 6240-pixel photo, nearly invisible on a large non-Retina display.
     var magnification: CGFloat = 1 { didSet { if magnification != oldValue { needsLayout = true } } }
+    /// The viewfinder's style of the same frame: four corner brackets, as a camera draws its AF square.
+    var brackets = false { didSet { if brackets != oldValue { needsLayout = true } } }
+    /// A Fujifilm viewfinder's frame, in white over a darker, wider copy (so it stands out on light and dark parts of a
+    /// photo alike): thick corner brackets, a hairline square, and for a wide area a 3 x 3 grid.
+    private lazy var bracketLayers: (shadow: CAShapeLayer, line: CAShapeLayer, grid: CAShapeLayer, gridShadow: CAShapeLayer) = {
+        func shape(_ color: NSColor) -> CAShapeLayer {
+            let l = CAShapeLayer()
+            l.fillColor = nil
+            l.strokeColor = color.cgColor
+            l.lineCap = .butt
+            l.lineJoin = .miter
+            l.actions = ["path": NSNull(), "lineWidth": NSNull(), "position": NSNull(), "bounds": NSNull(), "opacity": NSNull()]
+            layer?.addSublayer(l)
+            return l
+        }
+        let gridShadow = shape(NSColor.black.withAlphaComponent(0.35))
+        let grid = shape(NSColor.white.withAlphaComponent(0.6))
+        return (shape(NSColor.black.withAlphaComponent(0.6)), shape(.white), grid, gridShadow)
+    }()
+    /// The green a Fujifilm camera lights once focus is confirmed: the cell, or the square, where the camera focused.
+    private static let afGreen = NSColor(srgbRed: 0.25, green: 0.86, blue: 0.40, alpha: 1)
+    private lazy var lit: CALayer = {
+        let l = CALayer()
+        l.backgroundColor = Self.afGreen.withAlphaComponent(0.38).cgColor
+        l.borderColor = Self.afGreen.cgColor
+        l.actions = ["bounds": NSNull(), "position": NSNull(), "borderWidth": NSNull(), "opacity": NSNull()]
+        layer?.addSublayer(l)
+        return l
+    }()
+
     /// White frame between two dark hairlines, so it stands out on light and dark parts of a photo alike.
     private lazy var markers: (outer: CALayer, white: CALayer, inner: CALayer) = {
         func ring(_ color: NSColor) -> CALayer {
@@ -3468,9 +3727,12 @@ final class ImageCanvas: NSView {
             let m = max(magnification, 0.01)
             let side = max(bounds.width, bounds.height) * 0.035
             // At least 26 screen points across, so a small AF point is still seen in the fitted view.
-            let minSide = 26 / m
-            let w = max(minSide, f.size.map { $0.width * bounds.width } ?? side)
-            let h = max(minSide, f.size.map { $0.height * bounds.height } ?? side)
+            let minSide = (brackets ? 44 : 26) / m
+            // Only a single-point AF-S frame is a point. Otherwise it is drawn as a wider, fainter region: the camera chose
+            // the spot or was following a subject, so the exact centre would promise more than the file knows.
+            let region: CGFloat = f.trust == .exact ? 1 : (brackets ? 3 : 2.5)   // 3: the recorded area is the grid's middle cell
+            let w = max(minSide, f.size.map { $0.width * bounds.width } ?? side) * region
+            let h = max(minSide, f.size.map { $0.height * bounds.height } ?? side) * region
             // Whole screen points, so each line falls on whole pixels on a 1x display too.
             func snap(_ v: CGFloat) -> CGFloat { (v * m).rounded() / m }
             let frame = CGRect(x: snap(f.center.x * bounds.width - w / 2), y: snap(f.center.y * bounds.height - h / 2),
@@ -3479,9 +3741,61 @@ final class ImageCanvas: NSView {
             markers.outer.frame = frame.insetBy(dx: -dark, dy: -dark); markers.outer.borderWidth = dark
             markers.white.frame = frame; markers.white.borderWidth = white
             markers.inner.frame = frame.insetBy(dx: white, dy: white); markers.inner.borderWidth = dark
-            rings.forEach { $0.isHidden = false }
+            let faint: Float = f.trust == .exact ? 1 : 0.55
+            rings.forEach { $0.isHidden = brackets; $0.opacity = faint }
+            let b = bracketLayers
+            for l in [b.shadow, b.line, b.grid, b.gridShadow] { l.isHidden = !brackets }
+            lit.isHidden = !brackets
+            if brackets {
+                // Drawn in each layer's own space. Every shape here (four corners, a grid, a centred cell) looks the
+                // same upside down, so the layer's flipped geometry can't show.
+                let wide = f.trust != .exact          // the camera chose the area, or followed a subject: a grid of cells
+                let side = min(frame.width, frame.height)
+                let arm = wide ? side / 3 : min(max(side * 0.34, 8 / m), side / 2)
+                let r = CGRect(origin: .zero, size: frame.size)
+                let path = CGMutablePath()
+                let corners: [(CGPoint, CGFloat, CGFloat)] = [(CGPoint(x: r.minX, y: r.minY), 1, 1), (CGPoint(x: r.maxX, y: r.minY), -1, 1),
+                                                              (CGPoint(x: r.minX, y: r.maxY), 1, -1), (CGPoint(x: r.maxX, y: r.maxY), -1, -1)]
+                for (corner, dx, dy) in corners {
+                    path.move(to: CGPoint(x: corner.x + dx * arm, y: corner.y))
+                    path.addLine(to: corner)
+                    path.addLine(to: CGPoint(x: corner.x, y: corner.y + dy * arm))
+                }
+                // Faint when the camera only chose an area; the corners keep their weight, so the frame is found at once.
+                for (l, w) in [(b.shadow, 6 / m), (b.line, 3 / m)] {
+                    l.frame = frame
+                    l.path = path
+                    l.lineWidth = w
+                    l.opacity = wide ? 0.9 : 1
+                }
+                // A single AF point is a square (its hairline outline). A wider area is the 3 x 3 grid: the outline plus
+                // two lines each way.
+                let grid = CGMutablePath()
+                grid.addRect(r)
+                if wide {
+                    for i in 1...2 {
+                        let x = r.width * CGFloat(i) / 3, y = r.height * CGFloat(i) / 3
+                        grid.move(to: CGPoint(x: x, y: 0)); grid.addLine(to: CGPoint(x: x, y: r.height))
+                        grid.move(to: CGPoint(x: 0, y: y)); grid.addLine(to: CGPoint(x: r.width, y: y))
+                    }
+                }
+                for (l, w) in [(b.gridShadow, 2.5 / m), (b.grid, 1 / m)] {
+                    l.frame = frame
+                    l.path = grid
+                    l.lineWidth = w
+                    l.opacity = wide ? 1 : 0.7
+                }
+                // Green where the camera says it focused: the whole square, or the middle cell of the grid, which is
+                // the recorded area (the cells around it are only the room the camera was working in).
+                let cell = wide ? CGRect(x: frame.midX - frame.width / 6, y: frame.midY - frame.height / 6,
+                                         width: frame.width / 3, height: frame.height / 3) : frame
+                lit.frame = cell
+                lit.borderWidth = 2 / m
+            }
         } else {
             rings.forEach { $0.isHidden = true }
+            for l in [bracketLayers.shadow, bracketLayers.line, bracketLayers.grid, bracketLayers.gridShadow] { l.isHidden = true }
+            lit.isHidden = true
         }
         CATransaction.commit()
     }
@@ -3506,6 +3820,246 @@ final class ImageCanvas: NSView {
     }
 }
 
+// MARK: - Tone panel
+
+/// T in full screen: sliders for the five tone values, presets for the common problems, and Auto. Over the photo (the
+/// glass the other overlays use) or, with the "toneWhere" setting at "inspector", a section of the details panel.
+/// Everything here redraws the photo in the loupe only; nothing is written to its files.
+struct TonePanel: View {
+    @EnvironmentObject var model: CullModel
+    /// Floating over the photo, on glass. Unframed it sits in the inspector, which brings its own surface.
+    var framed: Bool
+
+    var body: some View {
+        if let p = model.selected {
+            let tone = model.tone(for: p.id)
+            let content = VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 6) {
+                    Text("Tone").font(.system(size: 13, weight: .semibold))
+                    Spacer()
+                    Button { model.autoTone() } label: { Label("Auto", systemImage: "wand.and.sparkles") }
+                        .help("Brightens a dark frame, lowers a bright one, from the picture itself.")
+                    Button("Reset") { model.resetTone() }
+                        .disabled(tone.isNeutral)
+                }
+                .controlSize(.small)
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
+                    ForEach(Tone.presets) { preset in presetButton(preset, selected: tone.presetName == preset.name) }
+                }
+                VStack(spacing: 9) {
+                    ForEach(Tone.Adjust.allCases, id: \.self) { a in sliderRow(a, tone) }
+                }
+                Divider().opacity(0.5)
+                HStack {
+                    Button { model.toggleOriginal() } label: {
+                        Label(model.compareOriginal ? "Back to adjusted" : "Show original", systemImage: "eye")
+                    }
+                    .controlSize(.small)
+                    .disabled(tone.isNeutral)
+                    Spacer()
+                    Text("O").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                }
+                // A tone tweak usually means the frame needs a real edit: the To Edit mark is offered, lit, until it is set.
+                // Its room is always kept, so the panel never changes height under the pointer when a preset is clicked.
+                let showEdit = !tone.isNeutral || model.toEdit.contains(p.id)
+                let inEdit = model.toEdit.contains(p.id)
+                Button { model.toggleEdit() } label: {
+                    HStack {
+                        Label(inEdit ? "In To Edit" : "Add to To Edit", systemImage: inEdit ? "checkmark" : "slider.horizontal.3")
+                        Spacer()
+                        Text("E").font(.system(size: 11, weight: .medium)).opacity(0.7)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 10).padding(.vertical, 7)
+                .foregroundStyle(inEdit ? Color.primary : Color.white)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(inEdit ? Color.primary.opacity(0.12) : Color.accentColor))
+                .help("Does the photo need an edit? The tone here is only a look. To Edit puts the photo in the list to open in Affinity.")
+                .opacity(showEdit ? 1 : 0)
+                .allowsHitTesting(showEdit)
+                .accessibilityHidden(!showEdit)
+                Text("A quick look to judge the frame. Nothing is written to the photo.")
+                    .font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if framed {
+                content.padding(14).frame(width: 264)
+                    .glassChip(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            } else {
+                content
+            }
+        }
+    }
+
+    private func presetButton(_ preset: Tone.Preset, selected: Bool) -> some View {
+        Button { model.applyPreset(preset) } label: {
+            HStack(spacing: 4) {
+                Image(systemName: preset.symbol).imageScale(.small)
+                Text(preset.name).lineLimit(1)
+            }
+            .font(.system(size: 11, weight: .medium))
+            .frame(maxWidth: .infinity).padding(.vertical, 5)
+            .foregroundStyle(selected ? Color.white : Color.primary)
+            .background(Capsule().fill(selected ? Color.accentColor : Color.primary.opacity(0.1)))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .help("\(preset.name): a starting point for the sliders. Click again to take it off.")
+    }
+
+    private func sliderRow(_ a: Tone.Adjust, _ tone: Tone) -> some View {
+        let v = tone.value(a)
+        return VStack(alignment: .leading, spacing: 1) {
+            HStack {
+                Text(Tone.title(a)).font(.system(size: 11))
+                Spacer()
+                Text(v == 0 ? "0" : a == .exposure ? String(format: "%+.2f EV", v) : String(format: "%+.2f", v))
+                    .font(.system(size: 11, design: .monospaced)).foregroundStyle(v == 0 ? .tertiary : .secondary)
+            }
+            // Double-click a name to put that slider back to zero.
+            .contentShape(Rectangle())
+            .onTapGesture(count: 2) { model.setToneValue(a, 0) }
+            Slider(value: Binding(get: { v }, set: { model.setToneValue(a, $0) }), in: Tone.range(a))
+                .controlSize(.small)
+                .accessibilityLabel(Tone.title(a))
+        }
+    }
+}
+
+// MARK: - Viewfinder
+
+/// A 5 x 7 dot font, the kind a camera's viewfinder draws its numbers with: low resolution on purpose, quiet beside a
+/// photo. Only what the readout says is in it.
+enum DotFont {
+    static let cell = 2.0                       // points per dot (whole, so each dot is whole pixels on a 1x screen too)
+    static let advance = 6 * cell
+    static func width(_ text: String) -> Double { Double(text.count) * advance - cell }
+    static let height = 7 * cell
+
+    static func glyph(_ c: Character) -> [String]? { glyphs[c] }
+    private static let glyphs: [Character: [String]] = [
+        "0": [" ### ", "#   #", "#  ##", "# # #", "##  #", "#   #", " ### "],
+        "1": ["  #  ", " ##  ", "  #  ", "  #  ", "  #  ", "  #  ", " ### "],
+        "2": [" ### ", "#   #", "    #", "   # ", "  #  ", " #   ", "#####"],
+        "3": [" ### ", "#   #", "    #", "  ## ", "    #", "#   #", " ### "],
+        "4": ["   # ", "  ## ", " # # ", "#  # ", "#####", "   # ", "   # "],
+        "5": ["#####", "#    ", "#### ", "    #", "    #", "#   #", " ### "],
+        "6": ["  ## ", " #   ", "#    ", "#### ", "#   #", "#   #", " ### "],
+        "7": ["#####", "    #", "   # ", "  #  ", " #   ", " #   ", " #   "],
+        "8": [" ### ", "#   #", "#   #", " ### ", "#   #", "#   #", " ### "],
+        "9": [" ### ", "#   #", "#   #", " ####", "    #", "   # ", " ##  "],
+        "/": ["    #", "    #", "   # ", "  #  ", " #   ", "#    ", "#    "],
+        ".": ["     ", "     ", "     ", "     ", "     ", " ##  ", " ##  "],
+        "+": ["     ", "  #  ", "  #  ", "#####", "  #  ", "  #  ", "     "],
+        "-": ["     ", "     ", "     ", "#####", "     ", "     ", "     "],
+        "±": ["  #  ", "  #  ", "#####", "  #  ", "  #  ", "     ", "#####"],
+        "\"": [" # # ", " # # ", "     ", "     ", "     ", "     ", "     "],
+        "A": [" ### ", "#   #", "#   #", "#####", "#   #", "#   #", "#   #"],
+        "C": [" ### ", "#   #", "#    ", "#    ", "#    ", "#   #", " ### "],
+        "D": ["#### ", "#   #", "#   #", "#   #", "#   #", "#   #", "#### "],
+        "E": ["#####", "#    ", "#    ", "#### ", "#    ", "#    ", "#####"],
+        "F": ["#####", "#    ", "#    ", "#### ", "#    ", "#    ", "#    "],
+        "I": [" ### ", "  #  ", "  #  ", "  #  ", "  #  ", "  #  ", " ### "],
+        "M": ["#   #", "## ##", "# # #", "# # #", "#   #", "#   #", "#   #"],
+        "N": ["#   #", "##  #", "# # #", "# # #", "#  ##", "#   #", "#   #"],
+        "O": [" ### ", "#   #", "#   #", "#   #", "#   #", "#   #", " ### "],
+        "S": [" ####", "#    ", "#    ", " ### ", "    #", "    #", "#### "],
+        "W": ["#   #", "#   #", "#   #", "# # #", "# # #", "## ##", "#   #"],
+        "Z": ["#####", "    #", "   # ", "  #  ", " #   ", "#    ", "#####"],
+    ]
+}
+
+/// Text in the dot font, with a one-dot shadow so it reads on a bright part of a photo.
+struct DotText: View {
+    let text: String
+    var body: some View {
+        Canvas { ctx, _ in
+            var path = Path()
+            var x = 0.0
+            for ch in text {
+                if let rows = DotFont.glyph(ch) {
+                    for (r, row) in rows.enumerated() {
+                        for (c, bit) in Array(row).enumerated() where bit == "#" {
+                            path.addRect(CGRect(x: x + Double(c) * DotFont.cell, y: Double(r) * DotFont.cell, width: DotFont.cell, height: DotFont.cell))
+                        }
+                    }
+                }
+                x += DotFont.advance
+            }
+            ctx.fill(path.offsetBy(dx: 1, dy: 1), with: .color(.black.opacity(0.5)))
+            ctx.fill(path, with: .color(.white.opacity(0.92)))
+        }
+        .frame(width: DotFont.width(text) + 1, height: DotFont.height + 1)
+        .accessibilityElement()
+        .accessibilityLabel(text)
+    }
+}
+
+/// The exposure compensation scale a camera draws: a tick for every third of a stop from -3 to +3, longer at whole
+/// stops, and a marker over the value.
+struct BiasScale: View {
+    let bias: Double
+    private static let pitch = 4.0
+    static let width = 18 * pitch + DotFont.cell
+    var body: some View {
+        let mark = Viewfinder.biasTick(bias)
+        Canvas { ctx, size in
+            var ticks = Path(), marker = Path()
+            let base = size.height - 1
+            for i in 0...18 {
+                let x = Double(i) * Self.pitch
+                let h = i % 3 == 0 ? 4 * DotFont.cell : 2 * DotFont.cell
+                ticks.addRect(CGRect(x: x, y: base - h, width: DotFont.cell, height: h))
+            }
+            if let m = mark {
+                // A downward triangle, three dot rows, over the tick.
+                let cx = Double(m) * Self.pitch + DotFont.cell / 2
+                for (row, dots) in [5, 3, 1].enumerated() {
+                    let w = Double(dots) * DotFont.cell
+                    marker.addRect(CGRect(x: cx - w / 2, y: Double(row) * DotFont.cell, width: w, height: DotFont.cell))
+                }
+            }
+            ctx.fill(ticks.offsetBy(dx: 1, dy: 1), with: .color(.black.opacity(0.5)))
+            ctx.fill(marker.offsetBy(dx: 1, dy: 1), with: .color(.black.opacity(0.5)))
+            ctx.fill(ticks, with: .color(.white.opacity(0.6)))
+            ctx.fill(marker, with: .color(.white.opacity(0.92)))
+        }
+        .frame(width: Self.width + 1, height: 8 * DotFont.cell + 1)
+        .accessibilityElement()
+        .accessibilityLabel("Exposure compensation \(Viewfinder.bias(bias)) stops")
+    }
+}
+
+/// V in full screen: what the camera's own viewfinder shows under the picture. Focus mode at the left, then shutter,
+/// aperture, ISO and the compensation scale, the focal length at the right. A faint shade under it keeps it legible on
+/// a bright photo; the middle of the photo stays clear. Only what the file records is shown, so a photo from a camera
+/// that saves little shows little.
+struct ViewfinderReadout: View {
+    let data: ShotData?
+    let focusMode: String?
+
+    var body: some View {
+        let d = data ?? ShotData()
+        ZStack {
+            HStack(spacing: 18) {
+                ForEach(Viewfinder.exposure(d), id: \.self) { DotText(text: $0) }
+                if let b = d.bias {
+                    BiasScale(bias: b)
+                    DotText(text: Viewfinder.bias(b))
+                }
+            }
+            HStack {
+                if let m = focusMode { DotText(text: m) }
+                Spacer()
+                if let f = d.focalLength { DotText(text: Viewfinder.focal(f)) }
+            }
+        }
+        .padding(.horizontal, 22).padding(.bottom, 14).padding(.top, 34)
+        .frame(maxWidth: .infinity)
+        .background(LinearGradient(colors: [.black.opacity(0), .black.opacity(0.35)], startPoint: .top, endPoint: .bottom))
+    }
+}
+
 /// Keeps the image centred when it is smaller than the window.
 final class CenteringClipView: NSClipView {
     override func constrainBoundsRect(_ proposed: NSRect) -> NSRect {
@@ -3523,6 +4077,7 @@ struct ZoomView: NSViewRepresentable {
     let center: CGPoint                         // where to look at 100%, normalised
     var recenter = 0
     var focus: FocusArea? = nil
+    var brackets = false
     let onClick: (CGPoint) -> Void
     let onCenterChange: (CGPoint) -> Void
 
@@ -3582,6 +4137,7 @@ struct ZoomView: NSViewRepresentable {
         c.parent = self
         guard let canvas = sv.documentView as? ImageCanvas else { return }
         canvas.onClick = onClick
+        canvas.brackets = brackets
         canvas.focus = focus
         guard let image else { canvas.layer?.contents = nil; c.shown = nil; return }
         c.applying = true
@@ -3623,6 +4179,9 @@ struct LoupePane: View {
     /// The photo whose grid thumbnail stands in until its own preview is decoded (it is shown at once, so a step
     /// with the arrow keys never leaves the previous photo, or a black pane, on screen).
     @State private var stand: String?
+    /// The shown picture with its photo's tone applied, and what it was made from. The photo's own pixels in `shown`
+    /// are never changed, so O and ⇧T go back to the original at once.
+    @State private var toned: (base: CGImage, tone: Tone, image: CGImage)?
     /// Snapshot runs only: keeps the spinner on, so it can be drawn.
     private static let holdSpinner = ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT_LOUPE"] == "loading"
 
@@ -3633,8 +4192,9 @@ struct LoupePane: View {
     @ViewBuilder private var pane: some View {
         if let p = model.selected {
             VStack(spacing: 0) {
-                ZoomView(image: model.loupeShownID == p.id || stand == p.id || !slowLoad ? shown : nil, actualSize: model.actualSize, center: model.zoomCenter,
-                         recenter: model.recenter, focus: model.showFocus && model.loupeShownID == p.id ? model.focusPoint : nil,
+                ZoomView(image: model.loupeShownID == p.id || stand == p.id || !slowLoad ? display(p) : nil, actualSize: model.actualSize, center: model.zoomCenter,
+                         recenter: model.recenter, focus: model.showFocus && model.loupeShownID == p.id && model.focusPoint?.trust != .manual ? model.focusPoint : nil,
+                         brackets: true,
                          onClick: { pt in model.toggleZoom(at: pt) },
                          onCenterChange: { pt in model.zoomCenter = pt })
                 .overlay(alignment: .topLeading) {
@@ -3652,6 +4212,24 @@ struct LoupePane: View {
                     .scaleEffect(1.2, anchor: .topLeading).padding(14)
                 }
                 .overlay(alignment: .topTrailing) { if !model.infoOpen { modeLabel(p).padding(12) } }
+                // The viewfinder's data line, along the bottom edge: shown with its own photo only.
+                .overlay(alignment: .bottom) {
+                    if model.showViewfinder, model.loupeShownID == p.id {
+                        // As wide as the photo, not the pane: the words sit on the picture, never in the black beside it.
+                        GeometryReader { geo in
+                            let ratio = (shown?.fullSize).map { $0.height > 0 ? $0.width / $0.height : 1 } ?? 1
+                            let w = model.actualSize ? geo.size.width : min(geo.size.width, geo.size.height * ratio)
+                            ViewfinderReadout(data: model.shotData, focusMode: Viewfinder.focusMode(model.focusPoint?.context))
+                                .frame(width: w)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                        }
+                        .allowsHitTesting(false)
+                    }
+                }
+                .overlay(alignment: .trailing) {
+                    if model.showTonePanel, !model.toneInInspector { TonePanel(framed: true).padding(14).transition(.opacity) }
+                }
+                .animation(.easeOut(duration: 0.15), value: model.showTonePanel)
                 // A load that outlasts a short grace (so quick ones never flash it) shows it is working: the system's
                 // small indeterminate spinner on a glass disc, in the middle of the photo. It never takes input.
                 .overlay {
@@ -3695,10 +4273,23 @@ struct LoupePane: View {
                 .background(Color(white: 0.1))
             }
             .task(id: "\(p.id)#\(model.showRAW)") { await load(p) }
+            .task(id: toneJob(p)) {
+                guard let job = toneJob(p), let base = shown?.image else { return }
+                let t = job.tone
+                let out = await Task.detached(priority: .userInitiated) { ToneRender.apply(t, to: base) }.value
+                if !Task.isCancelled, let out { toned = (base, t, out) }
+            }
+            .task(id: shown.map { ObjectIdentifier($0.image) }) {
+                guard let img = shown?.image else { model.toneLuma = []; return }
+                model.toneLuma = await Task.detached(priority: .utility) { ToneRender.luma(of: img) }.value
+            }
             .task(id: p.id) {
                 model.requestSharpness(p)
                 let (jpeg, raw) = (p.jpeg, p.raw)
                 model.focusPoint = nil
+                model.shotData = nil
+                if let fake = model.snapshotFocus { model.focusPoint = fake; model.shotData = model.snapshotShot; return }
+                model.shotData = await Task.detached { FullImages.shotData(jpeg: jpeg, raw: raw) }.value
                 model.focusPoint = await Task.detached { FullImages.focusArea(jpeg: jpeg, raw: raw) }.value
             }
         } else {
@@ -3706,11 +4297,29 @@ struct LoupePane: View {
         }
     }
 
+    private struct ToneJob: Equatable { let photo: String; let base: ObjectIdentifier; let tone: Tone }
+
+    /// What needs rendering: nothing for a neutral photo or while comparing with the original.
+    private func toneJob(_ p: Photo) -> ToneJob? {
+        let t = model.tone(for: p.id)
+        guard let s = shown, !t.isNeutral, !model.compareOriginal else { return nil }
+        return ToneJob(photo: p.id, base: ObjectIdentifier(s.image), tone: t)
+    }
+
+    /// The picture to draw: with the tone once it is rendered (the last render of the same picture stands in while
+    /// a new one is made, so a held key never flashes the original), else the original.
+    private func display(_ p: Photo) -> LoupeImage? {
+        guard let s = shown else { return nil }
+        guard toneJob(p) != nil, let d = toned, d.base === s.image else { return s }
+        return LoupeImage(image: d.image, fullSize: s.fullSize, isFull: s.isFull, isRAW: s.isRAW)
+    }
+
     private func modeLabel(_ p: Photo) -> some View {
         let source = model.showRAW && p.raw != nil ? "RAW" : (p.jpeg != nil ? "JPEG" : "RAW")
         let zoom = model.actualSize ? "100%" : "Fit"
+        let adjusted = !model.tone(for: p.id).isNeutral && !model.compareOriginal ? " · Adjusted" : ""
         // The spinner for a slow load is the one in the middle of the photo, not a second one here.
-        return Text(loading && (model.showRAW || p.jpeg == nil) ? "Loading RAW…" : "\(source) · \(zoom)")
+        return Text(loading && (model.showRAW || p.jpeg == nil) ? "Loading RAW…" : "\(source) · \(zoom)\(adjusted)")
             .font(.system(size: 11, weight: .medium))
             .padding(.horizontal, 8).padding(.vertical, 4)
             .glassChip(in: Capsule())
@@ -3966,12 +4575,17 @@ enum Details {
                 let (W, H) = o >= 5 ? (h, w) : (w, h)
                 pic.append(.init(label: "Size", value: "\(W) × \(H) (\(String(format: "%.1f", Double(W * H) / 1e6)) MP)"))
             }
-            let o = props[kCGImagePropertyOrientation] as? Int ?? 1
-            if let a = FocusPoint.area(exifAux: aux, orientation: o) {
+            let focus = FullImages.focusArea(jpeg: p.jpeg, raw: p.raw)
+            if let a = focus, a.trust != .manual {
                 pic.append(.init(label: "Focus point", value: String(format: "%.0f%% across, %.0f%% down", a.center.x * 100, a.center.y * 100)))
+            } else if focus != nil {
+                pic.append(.init(label: "Focus point", value: "None: focused by hand"))
             } else {
                 pic.append(.init(label: "Focus point", value: "Not recorded (F shows the sharpest area)"))
             }
+            if let c = focus?.context { pic.append(.init(label: "Focus mode", value: c.summary)) }
+            if let note = focus?.context?.caveat { pic.append(.init(label: "Focus frame", value: note)) }
+            else if focus?.trust == .exact { pic.append(.init(label: "Focus frame", value: "Where the camera focused. If you recomposed after focusing, the subject may be elsewhere.")) }
             if !pic.isEmpty { out.append(.init(title: "Photo", rows: pic)) }
         } else if p.jpeg == nil {
             out.append(.init(title: "Photo", rows: [.init(label: "Details", value: "In the RAW, which isn't on this Mac (not downloaded for this)")]))
@@ -4165,8 +4779,12 @@ struct InfoPanel: View {
                     .disabled(!hasBoth)
                 ActionRow(icon: .symbol("plus.magnifyingglass"), title: "Actual Size", key: "Z", checked: model.actualSize,
                           tip: "One photo pixel per screen pixel. Click the photo to switch too.") { model.toggleZoom() }
-                ActionRow(icon: .symbol("scope"), title: "Focus Frame", key: "G", checked: model.showFocus,
-                          tip: "Shows or hides the frame where the camera focused.") { model.showFocus.toggle() }
+                ActionRow(icon: .symbol("viewfinder"), title: "Viewfinder", key: "V", checked: model.showViewfinder,
+                          tip: "Shows where the camera focused, as its own frame, and the camera's settings along the bottom edge.") { model.toggleViewfinder() }
+                if !model.toneInInspector {
+                    ActionRow(icon: .symbol("slider.horizontal.3"), title: "Tone", key: "T", checked: model.showTonePanel,
+                              tip: "Sliders, presets and Auto to judge a frame that is too dark, too bright or flat. Nothing is written to the photo.") { model.toggleTonePanel() }
+                }
             }
             .padding(.horizontal, -ActionRow.inset)
         }
@@ -4207,6 +4825,10 @@ struct InfoPanel: View {
                         Divider().opacity(0.5)
                         viewRows(p)
                         Divider().opacity(0.5)
+                        if model.toneInInspector {
+                            TonePanel(framed: false)
+                            Divider().opacity(0.5)
+                        }
                         actionRows(p)
                         if !sections.isEmpty { Divider().opacity(0.5) }
                     }
@@ -4965,6 +5587,8 @@ enum KeyList {
                   ("Home  End", "First, last photo"),
                   ("Z", "Actual size (in full screen)"), ("⌘=  ⌘−  ⌘0", "Zoom in, out, to fit (full screen)"), ("F", "Focus point (in full screen)"), ("Tab", "Developed RAW (in full screen)"),
                   ("Esc", "Back to the grid")]),
+        ("Tone and viewfinder (in full screen)", [("T", "Tone panel: sliders, presets, Auto"), ("O", "Show the original"),
+                  ("V  G", "Viewfinder: the focus frame and the camera's settings")]),
         ("Files", [("A", "Open in Affinity"), ("⇧⌘R", "Show in Finder"), ("⌘⌫", "Move marked photos to the Trash"), ("⌘Z", "Undo")]),
         ("Filters", [("⌘1 – ⌘5", "All, Unmarked, Kept, To Remove, To Edit")]),
     ]
@@ -5526,6 +6150,7 @@ struct ContentView: View {
         }
         // Shift-arrows grow the selection from where it started, as in the Finder.
         let extend = press.modifiers.contains(.shift)
+        let shift = extend
         switch press.key {
         // As in Photos: Delete marks the photo for deletion (here only a mark, undone by ⌘Z; ⌘⌫ moves it), and Home and
         // End go to the first and last photo, as in any scrolling list.
@@ -5557,10 +6182,14 @@ struct ContentView: View {
             case "a": model.openInAffinity()
             case "e": model.toggleEdit()
             case "f": if model.loupe { model.zoomToFocus() } else { model.loupe = true; model.zoomToFocus() }
-            case "g": model.showFocus.toggle()
+            case "g": model.toggleViewfinder()      // G, the focus frame's old key, is the same switch now
             case "i": model.toggleDetails()
             case "z": if model.loupe { model.toggleZoom() } else { model.loupe = true; model.actualSize = true }
             case "s": withAnimation(Motion.stack) { model.toggleStack() }
+            // The tone panel and the viewfinder, in the large view.
+            case "t": model.toggleTonePanel()
+            case "o": model.toggleOriginal()
+            case "v": model.toggleViewfinder()
             default: return .ignored
             }
         }
@@ -5991,6 +6620,9 @@ enum SelfSnapshot {
             if env["FUJI_CULL_SNAPSHOT_LOUPE"] == "burst" { CullModel.current?.snapshotLoupeBurst() }
             // "loading" (demo only): the loupe with its spinner held on, over the photo's grid thumbnail.
             if env["FUJI_CULL_SNAPSHOT_LOUPE"] == "loading" { CullModel.current?.loupe = true }
+            if let f = env["FUJI_CULL_SNAPSHOT_LOUPE"], f.hasPrefix("focus-") { CullModel.current?.snapshotLoupeFocus(f) }
+            if let t = env["FUJI_CULL_SNAPSHOT_TONE"] { CullModel.current?.snapshotLoupeTone(t) }
+            if let v = env["FUJI_CULL_SNAPSHOT_VIEWFINDER"] { CullModel.current?.snapshotLoupeViewfinder(v) }
             if let b = env["FUJI_CULL_SNAPSHOT_BULK"] { CullModel.current?.snapshotBulk(b) }
             var report = "window: \(Int(window.frame.width))x\(Int(window.frame.height)) title: \(window.title) subtitle: \(window.subtitle)"
                 + " screen: \(NSScreen.main.map { "\(Int($0.frame.width))x\(Int($0.frame.height))" } ?? "none")\n"

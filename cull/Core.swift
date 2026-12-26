@@ -721,6 +721,163 @@ struct MarkStore {
     }
 }
 
+// MARK: - Tone
+
+/// Quick tone fixes for the large view: how a photo is drawn while judging it, never written into its files. Each
+/// step of a key press moves one value; the picture is redrawn from the untouched original every time.
+struct Tone: Codable, Equatable, Hashable {
+    var exposure = 0.0      // EV, -2...2
+    var shadows = 0.0       // -1...1, positive lifts
+    var highlights = 0.0    // -1...0, negative pulls bright areas down
+    var contrast = 0.0      // -1...1
+    var vibrance = 0.0      // -1...1
+
+    enum Adjust: String, CaseIterable { case exposure, shadows, highlights, contrast, vibrance }
+
+    var isNeutral: Bool { self == Tone() }
+
+    /// The presets in the tone panel: where a photo of that kind usually starts. Starting points to judge a frame by,
+    /// not a look: the sliders move from here.
+    struct Preset: Identifiable {
+        let name: String
+        let symbol: String      // SF Symbol
+        let tone: Tone
+        var id: String { name }
+    }
+    static let presets: [Preset] = [
+        Preset(name: "Night", symbol: "moon.stars", tone: Tone(exposure: 0.5, shadows: 0.6, highlights: -0.3, contrast: -0.1, vibrance: 0.1)),
+        Preset(name: "Underexposed", symbol: "sun.min", tone: Tone(exposure: 1.0, shadows: 0.4, highlights: -0.2, contrast: 0, vibrance: 0.1)),
+        Preset(name: "Overexposed", symbol: "sun.max", tone: Tone(exposure: -0.75, shadows: 0, highlights: -0.7, contrast: 0.1, vibrance: 0)),
+        Preset(name: "Backlit", symbol: "sun.horizon", tone: Tone(exposure: 0.25, shadows: 0.8, highlights: -0.5, contrast: 0.1, vibrance: 0.1)),
+    ]
+
+    /// The preset these values are exactly, if any (the panel marks it).
+    var presetName: String? { Tone.presets.first { $0.tone == self }?.name }
+
+    /// Auto: from a small grey copy of the picture (0 = black, 255 = white, as displayed), the fixes a quick look would
+    /// make. Exposure moves the middle grey toward a mid tone, shadows lift when much of the frame is near black,
+    /// highlights come down when much is near white, and a flat frame gets contrast. Neutral for an even frame.
+    static func auto(luma: [UInt8]) -> Tone {
+        guard luma.count >= 16 else { return Tone() }
+        var hist = [Int](repeating: 0, count: 256)
+        for v in luma { hist[Int(v)] += 1 }
+        let n = Double(luma.count)
+        func percentile(_ q: Double) -> Double {
+            var acc = 0.0
+            for (i, c) in hist.enumerated() { acc += Double(c); if acc / n >= q { return Double(i) / 255 } }
+            return 1
+        }
+        let median = max(percentile(0.5), 0.02)
+        let dark = Double(hist[0...30].reduce(0, +)) / n         // under about 12%
+        let bright = Double(hist[240...255].reduce(0, +)) / n    // over about 94%
+        let range = percentile(0.99) - percentile(0.01)
+        // Middle grey as light, 0.42 as displayed (a touch under the middle: a photo is judged a little dim).
+        var ev = log2(pow(0.42, 2.2) / pow(median, 2.2)) * 0.7
+        ev = min(max(ev, -1.5), 1.5)
+        if abs(ev) < 0.2 { ev = 0 }
+        var t = Tone()
+        t.exposure = (ev * 20).rounded() / 20
+        // Brightening shows the dark parts too, so only what is still dark after it asks for lifting.
+        let lift = ev > 0 ? dark * 0.6 : dark
+        t.shadows = lift > 0.08 ? (min(0.8, lift * 1.6) * 10).rounded() / 10 : 0
+        t.highlights = bright > 0.04 ? -(min(0.8, bright * 3) * 10).rounded() / 10 : 0
+        t.contrast = range < 0.7 ? (min(0.3, (0.7 - range) * 0.8) * 10).rounded() / 10 : 0
+        t.vibrance = t.isNeutral ? 0 : 0.1
+        return t
+    }
+
+    static func range(_ a: Adjust) -> ClosedRange<Double> {
+        switch a {
+        case .exposure: return -2...2
+        case .highlights: return -1...0
+        default: return -1...1
+        }
+    }
+    static func step(_ a: Adjust) -> Double { a == .exposure ? 0.25 : 0.1 }
+
+    /// The slider's name in the panel.
+    static func title(_ a: Adjust) -> String { a.rawValue.capitalized }
+
+    /// A slider's value moved to `v`, kept in range and rounded to hundredths.
+    func setting(_ a: Adjust, to v: Double) -> Tone {
+        let r = Tone.range(a)
+        let x = (min(max(v, r.lowerBound), r.upperBound) * 100).rounded() / 100
+        var t = self
+        switch a {
+        case .exposure: t.exposure = x
+        case .shadows: t.shadows = x
+        case .highlights: t.highlights = x
+        case .contrast: t.contrast = x
+        case .vibrance: t.vibrance = x
+        }
+        return t
+    }
+
+    func value(_ a: Adjust) -> Double {
+        switch a {
+        case .exposure: return exposure
+        case .shadows: return shadows
+        case .highlights: return highlights
+        case .contrast: return contrast
+        case .vibrance: return vibrance
+        }
+    }
+
+    /// One step up (+1) or down (-1), kept inside its range and rounded so repeated steps never drift.
+    func nudged(_ a: Adjust, _ direction: Int) -> Tone {
+        let r = Tone.range(a)
+        let v = min(max(value(a) + Double(direction) * Tone.step(a), r.lowerBound), r.upperBound)
+        let rounded = (v * 100).rounded() / 100
+        var t = self
+        switch a {
+        case .exposure: t.exposure = rounded
+        case .shadows: t.shadows = rounded
+        case .highlights: t.highlights = rounded
+        case .contrast: t.contrast = rounded
+        case .vibrance: t.vibrance = rounded
+        }
+        return t
+    }
+
+    /// The words for the status line after a key: "Shadows +0.3", "Exposure -0.50 EV".
+    func describe(_ a: Adjust) -> String {
+        let v = value(a)
+        switch a {
+        case .exposure: return String(format: "Exposure %+.2f EV", v)
+        case .shadows: return String(format: "Shadows %+.1f", v)
+        case .highlights: return String(format: "Highlights %+.1f", v)
+        case .contrast: return String(format: "Contrast %+.1f", v)
+        case .vibrance: return String(format: "Vibrance %+.1f", v)
+        }
+    }
+}
+
+/// Tone per photo, kept per folder in tone.json beside the marks (never in marks.json, never next to the photos).
+/// A neutral tone is not stored.
+struct ToneStore {
+    let url: URL
+
+    static var standard: ToneStore { ToneStore(url: AppSupport.dir.appendingPathComponent("tone.json")) }
+
+    private func read() -> [String: [String: Tone]]? {
+        guard FileManager.default.fileExists(atPath: url.path) else { return [:] }
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode([String: [String: Tone]].self, from: data)
+    }
+
+    func load(for folder: URL) -> [String: Tone] { read()?[folder.standardizedFileURL.path] ?? [:] }
+
+    /// Throws rather than write over a file it can't read.
+    func save(_ tones: [String: Tone], for folder: URL) throws {
+        guard var all = read() else { throw CocoaError(.fileReadCorruptFile) }
+        all[folder.standardizedFileURL.path] = tones.isEmpty ? nil : tones
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try enc.encode(all).write(to: url, options: .atomic)
+    }
+}
+
 // MARK: - Trash log
 
 /// Every file moved to the Trash, appended to a log that survives quitting (⌘Z doesn't, and the Finder's Put Back
@@ -1235,15 +1392,125 @@ enum ScrollThumb {
 struct FocusArea: Equatable {
     var center: CGPoint
     var size: CGSize?
+    /// How far the frame can be trusted, from the camera's own focus settings (unknown when they weren't readable).
+    var context: FocusContext?
+    var trust: FocusTrust { context?.trust ?? .unknown }
+}
+
+/// What the recorded AF frame really tells you. The camera saves where its AF frame was when it locked, not where the
+/// subject is: with the camera moved afterwards (focus and recompose), a subject that moved (AF-C), or the camera
+/// choosing the spot itself (zone, wide/tracking, face detection), the frame can sit nowhere near what looks sharp.
+enum FocusTrust: Equatable {
+    case exact          // single-point AF-S: the frame is where the camera focused
+    case approximate    // the camera picked the spot, or it was tracking: the frame is only a region
+    case manual         // focused by hand: the frame is a leftover, not a focus point
+    case unknown        // focus settings not readable (other cameras, edited files)
+}
+
+struct FocusContext: Equatable {
+    var manual = false
+    var continuous = false
+    /// 0 single point, 1 zone, 2 wide/tracking (Fujifilm's FocusSettings).
+    var areaMode: Int?
+    var faces = 0
+    var known = true
+
+    var trust: FocusTrust {
+        if manual { return .manual }
+        if !known { return .unknown }
+        if continuous || faces > 0 || (areaMode ?? 0) > 0 { return .approximate }
+        return .exact
+    }
+
+    /// "AF-S, single point", for the details panel.
+    var summary: String {
+        if manual { return "Manual focus" }
+        var parts = [continuous ? "AF-C" : "AF-S"]
+        switch areaMode { case 1?: parts.append("zone"); case 2?: parts.append("wide/tracking"); default: parts.append("single point") }
+        if faces > 0 { parts.append(faces == 1 ? "1 face detected" : "\(faces) faces detected") }
+        return parts.joined(separator: ", ")
+    }
+
+    /// Why the frame may not sit on the subject; nil when it can be taken at its word.
+    var caveat: String? {
+        switch trust {
+        case .exact: return nil
+        case .approximate:
+            if faces > 0 { return "Face detection chose the spot, so the frame is only the area it worked in." }
+            if (areaMode ?? 0) > 0 { return "The camera chose the spot inside a zone, so the frame is only the area it worked in." }
+            return "AF-C follows a moving subject, so the frame is where focus last was, not necessarily the subject."
+        case .manual: return "Focused by hand: the camera has no focus point for this photo."
+        case .unknown: return "This camera's focus settings can't be read, so the frame may not match the subject."
+        }
+    }
+}
+
+/// Reads Fujifilm's focus settings straight from the start of a JPEG (its Exif block, then the maker note), because
+/// ImageIO doesn't expose them all. Tags (ExifTool's FujiFilm table): 0x1021 FocusMode (1 = manual), 0x102d
+/// FocusSettings (bits 0-3: 0 AF-M, 1 AF-S, 2 AF-C; bits 8-11: area, 0 single, 1 zone, 2 wide/tracking),
+/// 0x4100 FacesDetected. Reads bytes only; returns nil if the file holds no Fujifilm maker note.
+enum FujiMakerNote {
+    static func context(from data: Data) -> FocusContext? {
+        let b = [UInt8](data)
+        func u16(_ o: Int, _ le: Bool) -> Int? {
+            guard o >= 0, o + 2 <= b.count else { return nil }
+            return le ? Int(b[o]) | Int(b[o + 1]) << 8 : Int(b[o]) << 8 | Int(b[o + 1])
+        }
+        func u32(_ o: Int, _ le: Bool) -> Int? {
+            guard let a = u16(o, le), let c = u16(o + 2, le) else { return nil }
+            return le ? a | c << 16 : a << 16 | c
+        }
+        /// tag → (type, offset of its 4-byte value field) for the IFD at `ifd`.
+        func entries(_ ifd: Int, _ le: Bool) -> [Int: (type: Int, field: Int)] {
+            guard let n = u16(ifd, le), n < 500 else { return [:] }
+            var out: [Int: (type: Int, field: Int)] = [:]
+            for k in 0..<n {
+                let p = ifd + 2 + 12 * k
+                if let tag = u16(p, le), let type = u16(p + 2, le) { out[tag] = (type: type, field: p + 8) }
+            }
+            return out
+        }
+        guard b.count > 16, b[0] == 0xFF, b[1] == 0xD8 else { return nil }
+        var i = 2
+        while i + 4 < b.count, b[i] == 0xFF, let len = u16(i + 2, false) {
+            if b[i + 1] == 0xDA { return nil }
+            if b[i + 1] == 0xE1, i + 10 <= b.count, Array(b[i + 4..<i + 10]) == [0x45, 0x78, 0x69, 0x66, 0, 0] {
+                let t = i + 10
+                guard t + 8 <= b.count else { return nil }
+                let le = b[t] == 0x49
+                guard let ifd0 = u32(t + 4, le), let exifPtr = entries(t + ifd0, le)[0x8769],
+                      let exifOff = u32(exifPtr.field, le), let note = entries(t + exifOff, le)[0x927C],
+                      let noteOff = u32(note.field, le) else { return nil }
+                let m = t + noteOff
+                guard m + 12 <= b.count, Array(b[m..<m + 8]) == Array("FUJIFILM".utf8), let first = u32(m + 8, true) else { return nil }
+                let tags = entries(m + first, true)
+                func short(_ tag: Int) -> Int? { tags[tag].flatMap { $0.type == 3 ? u16($0.field, true) : nil } }
+                let mode = short(0x1021)
+                var c = FocusContext()
+                var settings: Int?
+                if let s = tags[0x102D], s.type == 4 { settings = u32(s.field, true) }
+                if let s = settings {
+                    c.continuous = s & 0xF == 2
+                    c.areaMode = (s >> 8) & 0xF
+                }
+                c.manual = mode == 1 || (mode == nil && settings.map { $0 & 0xF == 0 } == true)
+                c.faces = short(0x4100) ?? 0
+                c.known = mode != nil || settings != nil
+                return c
+            }
+            i += 2 + len
+        }
+        return nil
+    }
 }
 
 enum FocusPoint {
-    /// Fujifilm's maker note "FocusPixel" (tag 0x1031): x, y in the unrotated image. Returns it normalised to 0...1
+    /// Fujifilm's maker note "FocusPixel" (tag 0x1023, not 0x1031, which is the picture mode): x, y in the unrotated image. Returns it normalised to 0...1
     /// in the upright image, or nil if it is missing or doesn't fit the image. How ImageIO exposes the tag (name or
     /// number) is a guess, so both are tried.
     static func normalised(makerFuji: [String: Any]?, width: Int, height: Int, orientation: Int) -> CGPoint? {
         guard let d = makerFuji, width > 0, height > 0 else { return nil }
-        let raw = d["FocusPixel"] ?? d["4145"] ?? d["0x1031"]
+        let raw = d["FocusPixel"] ?? d["4131"] ?? d["0x1023"]
         let nums: [Double]
         if let a = raw as? [NSNumber] { nums = a.map(\.doubleValue) }
         else if let a = raw as? [Double] { nums = a }
@@ -1403,6 +1670,59 @@ struct SyncSummary: Equatable {
         if let e = states.first(where: \.isError) { return e }
         if let p = states.first(where: \.isPending) { return p }
         return states.first
+    }
+}
+
+// MARK: - Viewfinder readout
+
+/// What the camera recorded about the shot, for the viewfinder readout over the photo (any field may be missing).
+struct ShotData: Equatable {
+    var shutter: Double?        // seconds
+    var aperture: Double?       // f-number
+    var iso: Int?
+    var bias: Double?           // exposure compensation, EV
+    var focalLength: Double?    // mm
+
+    var isEmpty: Bool { shutter == nil && aperture == nil && iso == nil && bias == nil && focalLength == nil }
+}
+
+/// The words of the readout, in the plain upper-case a camera's viewfinder uses. Kept apart from how they are drawn.
+enum Viewfinder {
+    static func shutter(_ s: Double) -> String {
+        guard s > 0 else { return "" }
+        if s >= 1 { return s == s.rounded() ? "\(Int(s))\"" : String(format: "%.1f\"", s) }
+        return "1/\(Int((1 / s).rounded()))"
+    }
+    static func aperture(_ f: Double) -> String { f == f.rounded() ? "F\(Int(f))" : String(format: "F%.1f", f) }
+    static func iso(_ v: Int) -> String { "ISO \(v)" }
+    static func focal(_ mm: Double) -> String { "\(Int(mm.rounded()))MM" }
+    static func bias(_ ev: Double) -> String {
+        let r = (ev * 3).rounded() / 3     // cameras step in thirds
+        if abs(r) < 0.05 { return "±0" }
+        return String(format: "%@%.1f", r > 0 ? "+" : "-", abs(r))
+    }
+
+    /// The camera's focus mode and area as the viewfinder would name it: "AF-S", "AF-C", "AF-C WIDE", "MF". nil when the
+    /// file doesn't say.
+    static func focusMode(_ c: FocusContext?) -> String? {
+        guard let c else { return nil }
+        if c.manual { return "MF" }
+        guard c.known else { return nil }
+        var s = c.continuous ? "AF-C" : "AF-S"
+        switch c.areaMode { case 1?: s += " ZONE"; case 2?: s += " WIDE"; default: break }
+        if c.faces > 0 { s += " FACE" }
+        return s
+    }
+
+    /// The three values in the middle of the readout, in the order of a camera's: shutter, aperture, ISO.
+    static func exposure(_ d: ShotData) -> [String] {
+        [d.shutter.map(shutter), d.aperture.map(aperture), d.iso.map(iso)].compactMap { $0 }.filter { !$0.isEmpty }
+    }
+
+    /// Where the exposure compensation marker sits on the scale of -3...+3 EV in thirds: 0...18, nil outside the scale.
+    static func biasTick(_ ev: Double) -> Int? {
+        let t = Int((ev * 3).rounded()) + 9
+        return (0...18).contains(t) ? t : nil
     }
 }
 

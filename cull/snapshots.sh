@@ -67,6 +67,19 @@ for look in light dark; do
         shot welcome "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_WELCOME=1
         shot settings "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_SETTINGS=1
         shot keys "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_KEYS=1
+        for f in exact area manual; do   # the focus frame for single-point AF-S, AF-C wide/tracking, and manual focus
+            shot "focus-$f" "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=10 FUJI_CULL_SNAPSHOT_LOUPE="focus-$f"
+        done
+        for v in exact area manual; do   # the viewfinder: brackets and the camera's data line, for the same three focus cases
+            shot "viewfinder-$v" "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=10 FUJI_CULL_SNAPSHOT_VIEWFINDER="$v"
+        done
+        for t in panel manual night auto; do   # the tone panel over the photo: untouched, a hand-set tone, the Night preset, Auto
+            shot "tone-$t" "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=10 FUJI_CULL_SNAPSHOT_TONE="$t"
+        done
+        # The other place for the panel: a section of the details panel (the "toneWhere" setting).
+        defaults write local.fuji-cull toneWhere inspector
+        shot tone-inspector "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=10 FUJI_CULL_SNAPSHOT_TONE=manual
+        defaults delete local.fuji-cull toneWhere
     fi
 done
 
