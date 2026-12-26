@@ -611,7 +611,11 @@ if args.count > 1 && args[1] == "together" {         // development: what the on
     let cards = Array(readStatus().values)
     let now = (cards.map { $0.updated }.max() ?? 0) + 1
     if let t = together(cards, now: now, since: 0) {
-        print("phase=\(t.phase) title=\(t.title) done=\(t.allDone.map(String.init) ?? "-") total=\(t.allTotal.map(String.init) ?? "-") cards=\(t.cards.map(String.init) ?? "-")")
+        func lane(_ l: ActivityLanes.Lane?) -> String { l.map { "\($0.done)/\($0.total)" } ?? "-" }
+        var line = "phase=\(t.phase) title=\(t.title) done=\(t.allDone.map(String.init) ?? "-") total=\(t.allTotal.map(String.init) ?? "-")"
+        line += " cards=\(t.cards.map(String.init) ?? "-")"
+        if let l = t.lanes { line += " lanes=copy:\(lane(l.copy)),up:\(lane(l.upload)),queued:\(l.queued)" }
+        print(line)
     } else {
         print("nothing")
     }

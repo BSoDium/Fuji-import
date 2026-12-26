@@ -7,10 +7,10 @@
 // activity of a single card is what it always was.
 //
 //   problem on any card   that card's problem (several: one line saying to check the cards)
-//   cards running         "Copying 64 GB card · Uploading 32 GB card" (cards in line only count in the "3 cards" line under
-//                         it, so the headline stays one line), the ring and the percentage over all their files
-//                         (copying and uploading both counted, cards waiting for their turn and cards finished since the
-//                         batch began included, so the ring only goes forward)
+//   cards running         by stage (ActivityLanes): what is being copied, what is being uploaded, how many cards wait.
+//                         "Copying and uploading", a two-ring glyph (outer: upload, inner: copy), a row per stage.
+//                         allDone/allTotal count every file of every card, copying and uploading both, cards in line and
+//                         cards finished since the batch began included, so a ring over all of it only goes forward
 //   everything finished   "Your 2 cards are safe to format" (all safe) or "… fully uploaded"; a card waiting for its turn
 //                         with nothing running is not shown
 // since: when the activity began. A card finished before that belongs to an earlier import and is left out.
@@ -38,10 +38,16 @@ func together(_ cards: [CardStatus], now: Double, since: Double) -> CardStatus? 
 
     if !running.isEmpty {
         if running.count == 1, waiting.isEmpty { return running[0] }
-        var parts: [String] = []
-        for (verb, group) in [("Copying", copying), ("Uploading", uploading)] where !group.isEmpty {
-            parts.append(group.count == 1 ? "\(verb) \(group[0].name)" : "\(verb) \(group.count) cards")
+        func lane(_ group: [CardStatus], done: KeyPath<CardStatus, Int?>, total: KeyPath<CardStatus, Int?>) -> ActivityLanes.Lane? {
+            guard !group.isEmpty else { return nil }
+            return ActivityLanes.Lane(done: group.reduce(0) { $0 + ($1[keyPath: done] ?? 0) },
+                                      total: group.reduce(0) { $0 + ($1[keyPath: total] ?? 0) },
+                                      cards: group.count, name: group.count == 1 ? group[0].name : "\(group.count) cards")
         }
+        let lanes = ActivityLanes(copy: lane(copying, done: \.copied, total: \.copyTotal),
+                                  upload: lane(uploading, done: \.uploaded, total: \.uploadTotal),
+                                  queued: waiting.count, queuedFiles: waiting.reduce(0) { $0 + ($1.copyTotal ?? 0) },
+                                  queuedName: waiting.count == 1 ? waiting[0].name : nil)
         var done = 0, total = 0
         for c in running + waiting {
             done += (c.copied ?? 0) + (c.uploaded ?? 0)
@@ -54,13 +60,20 @@ func together(_ cards: [CardStatus], now: Double, since: Double) -> CardStatus? 
         }
         var c = copying.first ?? uploading[0]
         c.phase = copying.isEmpty ? "uploading" : "copying"
-        c.title = parts.joined(separator: " \u{00B7} ")
+        switch (copying.count, uploading.count) {
+        case (_, 0) where copying.count == 1: c.title = "Copying your \(copying[0].name)"
+        case (0, _) where uploading.count == 1: c.title = "Uploading your \(uploading[0].name)"
+        case (_, 0): c.title = "Copying \(copying.count) cards"
+        case (0, _): c.title = "Uploading \(uploading.count) cards"
+        default: c.title = "Copying and uploading"
+        }
         c.detail = c.title
         c.note = nil
         c.name = "\(running.count + waiting.count) cards"
         c.allDone = done
         c.allTotal = total
-        c.cards = running.count + waiting.count + finished.count
+        c.cards = running.count + waiting.count
+        c.lanes = lanes
         return c
     }
 

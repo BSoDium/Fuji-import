@@ -108,8 +108,8 @@ jobs:
         run: |
           bin="$RUNNER_TEMP/Fuji Import.app/Contents/MacOS/Fuji Import"
           say() { FUJI_IMPORT_STATUS="tests/status-fixtures/$1.json" "$bin" together; }
-          say two-cards | tee /dev/stderr | grep -qx 'phase=copying title=Copying 64 GB card · Uploading 32 GB card done=437 total=718 cards=2'
-          say three-cards-one-waiting | tee /dev/stderr | grep -qx 'phase=copying title=Copying 64 GB card · Uploading 32 GB card done=437 total=1142 cards=3'
+          say two-cards | tee /dev/stderr | grep -qx 'phase=copying title=Copying and uploading done=437 total=718 cards=2 lanes=copy:5/48,up:121/311,queued:0'
+          say three-cards-one-waiting | tee /dev/stderr | grep -qx 'phase=copying title=Copying and uploading done=437 total=1142 cards=3 lanes=copy:5/48,up:121/311,queued:1'
           say copying | tee /dev/stderr | grep -q 'done=- total=- cards=-'      # one card on its own: passed through
           say safe | tee /dev/stderr | grep -q '^phase=safe '
           say problem | tee /dev/stderr | grep -q '^phase=problem '
@@ -119,7 +119,7 @@ jobs:
           say cards-both-safe | tee /dev/stderr | grep -qx 'phase=safe title=Your 2 cards are safe to format done=- total=- cards=-'
           say cards-safe-and-uploaded | tee /dev/stderr | grep -qx 'phase=uploaded title=Your 2 cards are fully uploaded done=- total=- cards=-'
           # one copying, one in line, one finished: the ring counts all three, the finished one in full
-          say copying-waiting-and-finished | tee /dev/stderr | grep -qx 'phase=copying title=Copying 64 GB card done=627 total=1142 cards=3'
+          say copying-waiting-and-finished | tee /dev/stderr | grep -qx 'phase=copying title=Copying your 64 GB card done=627 total=1142 cards=2 lanes=copy:5/48,up:-,queued:1'
           # a card in line that nobody has touched for a while is not counted
           say copying-stale-waiting | tee /dev/stderr | grep -q 'done=- total=- cards=-'
       - name: Live activity in each state, drawn by itself (made-up cards)

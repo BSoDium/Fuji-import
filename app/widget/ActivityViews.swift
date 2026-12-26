@@ -22,6 +22,7 @@ struct ActivityLook: Equatable {
     var drive: String?
     var note: String? = nil
     var cards: Int? = nil           // more than one: one activity for several cards
+    var lanes: ActivityLanes? = nil // then, by stage
 
     var ring: StageRing.Look {
         switch phase {
@@ -34,6 +35,13 @@ struct ActivityLook: Equatable {
     }
 
     var fraction: Double? {
+        if let l = lanes {      // one stage going on: its own progress; both: each ring has its own (DoubleRing)
+            switch (l.copy, l.upload) {
+            case let (c?, nil): return c.fraction
+            case let (nil, u?): return u.fraction
+            default: return nil
+            }
+        }
         guard phase == "copying" || phase == "uploading", total > 0 else { return nil }
         return min(1, Double(done) / Double(total))
     }
@@ -55,6 +63,7 @@ struct ActivityLook: Equatable {
 
     /// The line under the headline: the running stage and its count, or the importer's note with its verdict.
     var line: String? {
+        if lanes != nil { return nil }       // the lanes say it
         if let n = cards, n > 1, phase == "copying" || phase == "uploading" { return "\(n) cards in progress" }
         let copying = phase == "copying"
         let stages = ImportStage.of(phase: phase,
@@ -91,28 +100,83 @@ enum PillGeometry {
     static let vertical = (30 - ring) / 2
 }
 
+/// How the pill says that two stages are going on (several cards). Tried side by side in pictures; the app uses `current`.
+enum PillStyle: String, CaseIterable {
+    case arrows     // two-ring glyph, then the two percentages, each after its arrow: ↓75% ↑47%
+    case rings      // a ring with its arrow and percentage per stage: (↓) 75% (↑) 47%
+    case cards      // the two-ring glyph and how many cards: no numbers, the expanded view has them
+    static let current = PillStyle.arrows
+}
+
+extension ActivityLanes {
+    /// Both stages are going on: the pill has two things to say.
+    var both: Bool { copy != nil && upload != nil }
+}
+
 /// Leading part of the menu bar pill: the ring, at the start of the place macOS gives it (see PillGeometry).
 struct ActivityCompactLeading: View {
     let look: ActivityLook
+    var style: PillStyle = .current
     var body: some View {
-        StageRing(look: look.ring, fraction: look.fraction, line: PillGeometry.line, weight: PillGeometry.symbol)
+        ring
             .frame(width: PillGeometry.ring, height: PillGeometry.ring)
             .padding(.trailing, PillGeometry.gap)
             .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private var ring: some View {
+        if let l = look.lanes, l.both, style != .rings {
+            DoubleRing(outer: l.upload?.fraction, inner: l.copy?.fraction, line: PillGeometry.line, gap: 1.5)
+        } else if let l = look.lanes, l.both, let c = l.copy {
+            StageRing(look: .copying, fraction: c.fraction, line: PillGeometry.line, weight: PillGeometry.symbol)
+        } else {
+            StageRing(look: look.ring, fraction: look.fraction, line: PillGeometry.line, weight: PillGeometry.symbol)
+        }
     }
 }
 
 /// Trailing part: the stage or verdict, in the ring's color so the two read as one piece.
 struct ActivityCompactTrailing: View {
     let look: ActivityLook
+    var style: PillStyle = .current
     var body: some View {
-        word
+        content
             .font(.system(size: PillGeometry.word, weight: .medium))
             .monospacedDigit()
             .foregroundColor(StageRing(look: look.ring, fraction: nil).tint)
             .lineLimit(1)
             .accessibilityHidden(true)      // the ring says it, percentage included
             .animation(.spring(response: 0.45, dampingFraction: 1), value: look.word)
+    }
+
+    @ViewBuilder private var content: some View {
+        if let l = look.lanes, l.both, let c = l.copy, let u = l.upload {
+            switch style {
+            case .arrows:
+                (Text(Image(systemName: "arrow.down")).fontWeight(.black) + Text("\(c.percent ?? 0)%  ")
+                    + Text(Image(systemName: "arrow.up")).fontWeight(.black) + Text("\(u.percent ?? 0)%")
+                    + queued(l))
+            case .rings:
+                HStack(spacing: 4) {
+                    Text("\(c.percent ?? 0)%")
+                    StageRing(look: .uploading, fraction: u.fraction, line: PillGeometry.line, weight: PillGeometry.symbol)
+                        .frame(width: PillGeometry.ring, height: PillGeometry.ring)
+                    Text("\(u.percent ?? 0)%")
+                    queued(l)
+                }
+            case .cards:
+                (Text(Image(systemName: "sdcard.fill")) + Text(" \(l.cards)"))
+            }
+        } else if let l = look.lanes, l.queued > 0 {
+            (Text(look.word) + queued(l))
+        } else {
+            word
+        }
+    }
+
+    /// Cards still waiting for their turn, quiet next to the numbers.
+    private func queued(_ l: ActivityLanes) -> Text {
+        l.queued > 0 ? Text("  +\(l.queued)").foregroundColor(.secondary) : Text("")
     }
 
     /// The digits roll as they count up.
@@ -128,8 +192,14 @@ struct ActivityCompactTrailing: View {
 struct ActivityMinimal: View {
     let look: ActivityLook
     var body: some View {
-        StageRing(look: look.ring, fraction: look.fraction, line: PillGeometry.line, weight: PillGeometry.symbol)
-            .frame(width: PillGeometry.ring, height: PillGeometry.ring)
+        Group {
+            if let l = look.lanes, l.both {
+                DoubleRing(outer: l.upload?.fraction, inner: l.copy?.fraction, line: PillGeometry.line, gap: 1.5)
+            } else {
+                StageRing(look: look.ring, fraction: look.fraction, line: PillGeometry.line, weight: PillGeometry.symbol)
+            }
+        }
+        .frame(width: PillGeometry.ring, height: PillGeometry.ring)
     }
 }
 
@@ -137,6 +207,14 @@ struct ActivityMinimal: View {
 struct ActivityDetail: View {
     let look: ActivityLook
     var body: some View {
+        if let lanes = look.lanes {
+            LanesDetail(look: look, lanes: lanes)
+        } else {
+            single
+        }
+    }
+
+    private var single: some View {
         HStack(spacing: 12) {
             StageRing(look: look.ring, fraction: look.fraction, line: 3.5)
                 .frame(width: 36, height: 36)
@@ -156,5 +234,75 @@ struct ActivityDetail: View {
             Spacer(minLength: 0)
         }
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// Several cards: the stage ring (both going on: two rings), what is happening, and a row for each stage with the card
+/// it is about, then a quiet row for the cards waiting for their turn.
+struct LanesDetail: View {
+    let look: ActivityLook
+    let lanes: ActivityLanes
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                glyph
+                    .frame(width: 36, height: 36)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(look.headline)
+                        .font(.headline)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("\(lanes.cards) cards")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                }
+                Spacer(minLength: 0)
+            }
+            VStack(spacing: 6) {
+                if let c = lanes.copy { row(.copying, "Copying to this Mac", c) }
+                if let u = lanes.upload { row(.uploading, "Uploading to \(look.drive ?? "your cloud drive")", u) }
+                if lanes.queued > 0 { queuedRow }
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private var glyph: some View {
+        if lanes.both {
+            DoubleRing(outer: lanes.upload?.fraction, inner: lanes.copy?.fraction, line: 3.5, gap: 3)
+        } else {
+            StageRing(look: look.ring, fraction: look.fraction, line: 3.5)
+        }
+    }
+
+    private func row(_ stage: StageRing.Look, _ title: String, _ lane: ActivityLanes.Lane) -> some View {
+        HStack(spacing: 10) {
+            StageRing(look: stage, fraction: lane.fraction, line: 2.2)
+                .frame(width: 20, height: 20)
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+            Spacer(minLength: 8)
+            Text("\(lane.done) of \(lane.total) \u{00B7} \(lane.name)")
+                .font(.subheadline)
+                .monospacedDigit()
+                .foregroundColor(.secondary)
+        }
+    }
+
+    private var queuedRow: some View {
+        HStack(spacing: 10) {
+            StageRing(look: .copying, fraction: 0, line: 2.2)
+                .frame(width: 20, height: 20)
+                .opacity(0.45)
+            Text("Next in line")
+                .font(.subheadline)
+                .foregroundColor(.secondary)
+            Spacer(minLength: 8)
+            Text("\(lanes.queuedName ?? "\(lanes.queued) cards") \u{00B7} \(lanes.queuedFiles) files")
+                .font(.subheadline)
+                .monospacedDigit()
+                .foregroundColor(.secondary)
+        }
     }
 }

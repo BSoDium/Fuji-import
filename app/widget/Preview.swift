@@ -20,10 +20,18 @@ private let states: [(String, ActivityLook)] = [
     ("problem", ActivityLook(phase: "problem", headline: "Check before formatting your 32 GB card", done: 0, total: 0,
                              drive: "Nextcloud", note: "2 files were moved, deleted or changed before the upload was confirmed. "
                                  + "Make sure your photos are on Nextcloud.")),
-    ("two-cards", ActivityLook(phase: "copying", headline: "Copying 64 GB card \u{00B7} Uploading 32 GB card", done: 437, total: 718,
-                               drive: "Nextcloud", cards: 2)),
-    ("three-cards", ActivityLook(phase: "copying", headline: "Copying 64 GB card \u{00B7} Uploading 32 GB card",
-                                 done: 437, total: 1142, drive: "Nextcloud", cards: 3)),
+    ("two-cards", ActivityLook(phase: "copying", headline: "Copying and uploading", done: 437, total: 718, drive: "Nextcloud", cards: 2,
+                               lanes: ActivityLanes(copy: .init(done: 27, total: 36, cards: 1, name: "64 GB card"),
+                                                    upload: .init(done: 14, total: 30, cards: 1, name: "32 GB card")))),
+    ("three-cards", ActivityLook(phase: "copying", headline: "Copying and uploading", done: 437, total: 1142, drive: "Nextcloud", cards: 3,
+                                 lanes: ActivityLanes(copy: .init(done: 27, total: 36, cards: 1, name: "64 GB card"),
+                                                      upload: .init(done: 14, total: 30, cards: 1, name: "32 GB card"),
+                                                      queued: 1, queuedFiles: 20, queuedName: "128 GB card"))),
+    ("copy-and-queue", ActivityLook(phase: "copying", headline: "Copying your 64 GB card", done: 27, total: 96, drive: "Nextcloud", cards: 2,
+                                    lanes: ActivityLanes(copy: .init(done: 27, total: 36, cards: 1, name: "64 GB card"),
+                                                         queued: 1, queuedFiles: 20, queuedName: "128 GB card"))),
+    ("two-copying", ActivityLook(phase: "copying", headline: "Copying 2 cards", done: 40, total: 120, drive: "Nextcloud", cards: 2,
+                                 lanes: ActivityLanes(copy: .init(done: 40, total: 120, cards: 2, name: "2 cards")))),
     ("cards-safe", ActivityLook(phase: "safe", headline: "Your 2 cards are safe to format", done: 0, total: 0, drive: "Nextcloud", note: "")),
     ("old-build", ActivityLook(phase: "uploading", headline: "Don't format your 32 GB card yet", done: 121, total: 311)),
 ]
@@ -32,12 +40,13 @@ private let states: [(String, ActivityLook)] = [
 /// 80 %. Always dark, whatever the menu bar is.
 private struct Pill: View {
     let look: ActivityLook
+    var style: PillStyle = .current
     var body: some View {
         HStack(spacing: 3.75) {
-            ActivityCompactLeading(look: look)
+            ActivityCompactLeading(look: look, style: style)
                 .fixedSize()
                 .padding(.leading, PillGeometry.leading + 0.29)
-            ActivityCompactTrailing(look: look)
+            ActivityCompactTrailing(look: look, style: style)
                 .fixedSize()
                 .padding(.trailing, 3.75)
         }
@@ -114,9 +123,10 @@ private struct Sheet: View {
 /// The pill alone, enlarged, with the circle of its rounded end drawn over it: the ring must share its centre.
 private struct PillZoom: View {
     let look: ActivityLook
+    var style: PillStyle = .current
     var guide = true
     var body: some View {
-        Pill(look: look)
+        Pill(look: look, style: style)
             .overlay(alignment: .leading) {
                 if guide {
                     ZStack {
@@ -156,6 +166,12 @@ struct Preview {
             for (name, look) in states where !dark && name != "old-build" {      // the pill looks the same in both
                 save(PillZoom(look: look), "activity-pill-zoom-\(name).png", dark: dark, scale: 8, in: out)
                 save(PillZoom(look: look, guide: false), "activity-pill-\(name).png", dark: dark, scale: 8, in: out)
+            }
+            // The three ways the pill can say that two stages are going on, for each several-card state.
+            for style in PillStyle.allCases where !dark {
+                for (name, look) in states where look.lanes != nil {
+                    save(PillZoom(look: look, style: style, guide: false), "activity-style-\(style.rawValue)-\(name).png", dark: dark, scale: 8, in: out)
+                }
             }
             // Each state on its own, for comments on one picture.
             for (name, look) in states {

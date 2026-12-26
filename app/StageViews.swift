@@ -80,6 +80,65 @@ struct ImportStage: Equatable {
     }
 }
 
+/// What the one live activity says about several cards at once, by stage (Together.swift): what is being copied, what
+/// is being uploaded, and how many cards are waiting for their turn. Copying and uploading are the two things going on,
+/// whichever card each is about.
+struct ActivityLanes: Codable, Hashable {
+    struct Lane: Codable, Hashable {
+        var done: Int
+        var total: Int
+        var cards: Int
+        var name: String            // "64 GB card", or "2 cards"
+        var fraction: Double? { total > 0 ? min(1, Double(max(0, done)) / Double(total)) : nil }
+        var percent: Int? { fraction.map { min(99, Int($0 * 100)) } }
+    }
+    var copy: Lane?
+    var upload: Lane?
+    var queued: Int = 0
+    var queuedFiles: Int = 0
+    var queuedName: String? = nil
+
+    /// Cards in all, for "3 cards".
+    var cards: Int { (copy?.cards ?? 0) + (upload?.cards ?? 0) + queued }
+}
+
+/// Two rings, one inside the other: the outer one for the upload, the inner one for the copy. Where both are going on.
+struct DoubleRing: View {
+    var outer: Double?          // upload
+    var inner: Double?          // copy
+    var line: CGFloat
+    var gap: CGFloat
+
+    var body: some View {
+        GeometryReader { g in
+            let s = min(g.size.width, g.size.height)
+            let small = s - 2 * (line + gap)
+            ZStack {
+                ring(outer, size: s)
+                ring(inner, size: small)
+            }
+            .frame(width: s, height: s)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .animation(.spring(response: 0.6, dampingFraction: 1), value: outer)
+            .animation(.spring(response: 0.6, dampingFraction: 1), value: inner)
+        }
+        .aspectRatio(1, contentMode: .fit)
+        .accessibilityElement()
+        .accessibilityLabel("Copying and uploading")
+    }
+
+    private func ring(_ f: Double?, size: CGFloat) -> some View {
+        ZStack {
+            Circle().stroke(Color.accentColor.opacity(0.28), lineWidth: line)
+            Circle().trim(from: 0, to: CGFloat(f ?? 0))
+                .stroke(Color.accentColor, style: StrokeStyle(lineWidth: line, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+        }
+        .padding(line / 2)
+        .frame(width: size, height: size)
+    }
+}
+
 /// A ring for the live activity: an arc for the stage that is running, a full ring once the importer has given its
 /// verdict, and a symbol in the middle saying which stage or which verdict (never a percentage: the arc is the amount).
 struct StageRing: View {

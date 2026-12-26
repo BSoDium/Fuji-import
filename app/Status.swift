@@ -38,6 +38,7 @@ struct CardStatus: Decodable, Equatable {
     var allDone: Int? = nil
     var allTotal: Int? = nil
     var cards: Int? = nil
+    var lanes: ActivityLanes? = nil
 
     enum CodingKeys: String, CodingKey {
         case name, phase, title, detail, session, updated, copied, uploaded, note, drive

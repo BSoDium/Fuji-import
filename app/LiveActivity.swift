@@ -42,7 +42,7 @@ private final class Engine {
         return A.ContentState(phase: phase, headline: c.title, done: done ?? 0, total: total ?? 0,
                               copied: c.copied, copyTotal: c.copyTotal, uploaded: c.uploaded, uploadTotal: c.uploadTotal,
                               drive: c.drive, note: phase == .copying || phase == .uploading ? nil : c.shownText,
-                              cards: c.cards)
+                              cards: c.cards, lanes: c.lanes)
     }
 
     func endAll() async {
