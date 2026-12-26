@@ -4,6 +4,7 @@
 # permission is asked. Used by .github/workflows/screenshots.yml; runs on a Mac too.
 #   cull/snapshots.sh "path/to/Fuji Keep.app" OUTDIR [hooks]
 # hooks: "new" also takes the shots that need hooks added in the macOS 27 design pass (welcome, settings).
+# ONLY="grid loupe": take just those shots (by name, as the files are called without -light/-dark).
 set -uo pipefail
 APP="$1"; OUT="$2"; HOOKS="${3:-}"
 BIN="$(find "$APP/Contents/MacOS" -type f | head -n 1)"   # whatever the base branch called it
@@ -17,6 +18,7 @@ trap 'rm -rf "$WORK"' EXIT
 
 shot() {   # name appearance [ENV=VALUE ...]
     local name="$1" look="$2"; shift 2
+    if [ -n "${ONLY:-}" ] && [[ " $ONLY " != *" $name "* ]]; then return; fi
     rm -rf "$WORK/home"; cp -Rp "$WORK/base" "$WORK/home"   # -p: the demo's file times are its shooting times
     env FUJI_CULL_HOME="$WORK/home" FUJI_CULL_SNAPSHOT="$OUT/$name-$look" FUJI_CULL_SNAPSHOT_QUIT=1 \
         FUJI_CULL_SNAPSHOT_APPEARANCE="$look" FUJI_CULL_SNAPSHOT_WIDTH=1280 FUJI_CULL_SNAPSHOT_HEIGHT=820 "$@" \

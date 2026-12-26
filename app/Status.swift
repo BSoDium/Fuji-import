@@ -81,7 +81,6 @@ extension CardStatus {
 struct ShownCard: Identifiable, Equatable {
     var status: CardStatus
     var finished = false            // everything ticked off, the verdict comes next
-    var keepsArrow = false          // the verdict to come is "uploaded", not "safe to format"
     var handover = false            // its first stage has ended with this update
     var id: String { status.session }
 
@@ -142,7 +141,7 @@ final class StatusModel: ObservableObject {
             holds[c.session] = until
             if until > Date() {
                 if before.finished { return before }
-                return ShownCard(status: before.status, finished: true, keepsArrow: c.phase == "uploaded", handover: copied)
+                return ShownCard(status: before.status, finished: true, handover: copied)
             }
         }
         holds[c.session] = nil
@@ -161,7 +160,7 @@ private struct StatusContent: View {
             }
             ForEach(model.cards) { card in
                 ImportCard(phase: card.status.phase, title: card.status.title, text: card.status.shownText, stages: card.stages,
-                           keepsArrow: card.keepsArrow, handover: card.handover)
+                           handover: card.handover)
                     .transition(.asymmetric(insertion: .move(edge: .top), removal: .move(edge: .top).combined(with: .opacity)))
             }
         }

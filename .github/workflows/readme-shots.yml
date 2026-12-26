@@ -1,0 +1,110 @@
+# The pictures in the README, drawn by the apps themselves on a macOS 27 runner: Fuji Keep's demo library (with the
+# free sample photos listed in docs/images/demo-photos.txt) and Fuji Import's progress window and live activity.
+# Run it by hand, read the pictures from the log (artifacts can't always be downloaded), then compose them with
+# docs/images/make.py. Nothing real is read or moved (the films use a made-up import, tests/status-demo.py).
+name: README pictures
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['claude/project-thread-7gyxpj']
+    paths: ['.github/workflows/readme-shots.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  keep:
+    name: Fuji Keep (demo library)
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - name: Sample photos
+        run: |
+          mkdir -p "$RUNNER_TEMP/photos"
+          grep -E '^[0-9]+$' docs/images/demo-photos.txt | while read -r id; do
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/photos/$id.jpg" "https://images.pexels.com/photos/$id/pexels-photo-$id.jpeg?auto=compress&cs=tinysrgb&w=2000" || echo "::warning::no photo $id"
+          done
+          ls "$RUNNER_TEMP/photos" | wc -l
+      - name: Build
+        run: cull/build.sh
+      - name: Pictures
+        env:
+          FUJI_CULL_DEMO_PHOTOS: ${{ runner.temp }}/photos
+          ONLY: grid marked loupe details-burst trash welcome
+        run: cull/snapshots.sh "cull/build/Fuji Keep.app" "$RUNNER_TEMP/shots/keep" new
+      - name: The window drawn by itself, at 2x (the runner's screen is 1x and small)
+        env:
+          FUJI_CULL_DEMO_PHOTOS: ${{ runner.temp }}/photos
+          FUJI_CULL_SNAPSHOT_SELFDRAW: "1"
+          ONLY: grid marked details-burst
+        run: cull/snapshots.sh "cull/build/Fuji Keep.app" "$RUNNER_TEMP/shots/keep-2x" new
+      - name: Pictures in the log (PNG, base64 in chunks)
+        run: |
+          cd "$RUNNER_TEMP/shots"
+          find . -name '*.png' | sort | while read -r f; do
+            base64 -i "$f" | tr -d '\n' | fold -w 60000 | awk -v n="$f" '{ print "IMG " n " " NR " " $0 }'
+          done
+          echo "IMG-END"
+
+  import:
+    name: Fuji Import (progress window, live activity)
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - name: Progress window in each state
+        run: |
+          app="$RUNNER_TEMP/Fuji Import.app"; mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+          app/compile.sh "$app/Contents/MacOS/Fuji Import"
+          printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' '<plist version="1.0"><dict>' \
+            '<key>CFBundleIdentifier</key><string>local.fuji-import.ci</string>' '<key>CFBundleName</key><string>Fuji Import</string>' \
+            '<key>CFBundleExecutable</key><string>Fuji Import</string>' \
+            '<key>CFBundlePackageType</key><string>APPL</string>' '<key>LSUIElement</key><true/>' '</dict></plist>' > "$app/Contents/Info.plist"
+          tests/status-shots.sh "$app" "$RUNNER_TEMP/shots/status"
+      - name: Live activity pieces
+        run: |
+          swiftc -O -parse-as-library app/StageViews.swift app/widget/ActivityViews.swift app/widget/Preview.swift -o "$RUNNER_TEMP/activity-preview"
+          "$RUNNER_TEMP/activity-preview" "$RUNNER_TEMP/shots/activity"
+      - name: Pictures in the log (PNG, base64 in chunks)
+        run: |
+          cd "$RUNNER_TEMP/shots"
+          find . -name '*.png' | sort | while read -r f; do
+            base64 -i "$f" | tr -d '\n' | fold -w 60000 | awk -v n="$f" '{ print "IMG " n " " NR " " $0 }'
+          done
+          echo "IMG-END"
+
+  film:
+    name: Fuji Import progress window, filmed (macOS 27, light and dark)
+    runs-on: xcode-27
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build
+        run: |
+          # Motion on (the runner has Reduce Motion on, which would turn the window's animation off).
+          defaults write com.apple.universalaccess reduceMotion -bool false || sudo defaults write "$HOME/Library/Preferences/com.apple.universalaccess" reduceMotion -bool false || true
+          defaults write com.apple.Accessibility ReduceMotionEnabled -bool false || true
+          killall cfprefsd universalaccessd || true; sleep 2
+          app/dev-bundle.sh "$RUNNER_TEMP/Fuji Import.app"
+      - name: A sharp (2x) screen
+        run: |
+          clang -fobjc-arc -framework AppKit -framework CoreGraphics tools/hidpi.m -o "$RUNNER_TEMP/hidpi"
+          (nohup "$RUNNER_TEMP/hidpi" > "$RUNNER_TEMP/hidpi.log" 2>&1 &)
+          sleep 5; cat "$RUNNER_TEMP/hidpi.log"
+          screencapture -x "$RUNNER_TEMP/s.png" && sips -g pixelWidth "$RUNNER_TEMP/s.png"
+      - name: Film, light then dark
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          export DEMO_FILES=30 DEMO_DELAY=0.22 DEMO_PAUSE=1.2
+          FUJI_IMPORT_APPEARANCE=light tests/status-film.sh "$RUNNER_TEMP/Fuji Import.app" "$RUNNER_TEMP/out/import-light.mov" 24
+          FUJI_IMPORT_APPEARANCE=dark tests/status-film.sh "$RUNNER_TEMP/Fuji Import.app" "$RUNNER_TEMP/out/import-dark.mov" 24
+      - name: Films in the log (base64 in chunks)
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP/out"
+          for f in $(find . -type f -size -30M | sort); do
+            base64 -i "$f" | tr -d '\n' | fold -w 60000 | awk -v n="$f" '{ print "IMG " n " " NR " " $0 }'
+          done
+          echo "IMG-END"

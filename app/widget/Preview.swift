@@ -155,6 +155,9 @@ struct Preview {
             // Each state on its own, for comments on one picture.
             for (name, look) in states {
                 save(MenuBarPill(look: look), "activity-\(name)-menubar-\(a).png", dark: dark, scale: 3, in: out)
+                // The two parts alone, with nothing behind them, for composing a picture (docs/images/make.py).
+                save(Pill(look: look), "activity-\(name)-pill-bare.png", dark: dark, scale: 4, in: out)
+                save(Expanded(look: look), "activity-\(name)-panel-bare-\(a).png", dark: dark, scale: 3, in: out)
                 save(Expanded(look: look).padding(16).background(Color(nsColor: .underPageBackgroundColor)),
                      "activity-\(name)-expanded-\(a).png", dark: dark, scale: 2, in: out)
             }
