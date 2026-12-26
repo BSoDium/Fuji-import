@@ -2,7 +2,13 @@
 # Double-click this file in Finder to install Fuji Import, or to update it (your settings are kept).
 # It asks for the folder your photos should go to, then runs install.sh next to it.
 set -uo pipefail
-cd "$(dirname "$0")" || exit 1
+# Homebrew links this file into its bin folder as `fuji-import-setup`: follow the link back to the real folder.
+self="${BASH_SOURCE[0]}"
+while [ -L "$self" ]; do
+    target="$(/usr/bin/readlink "$self")"
+    case "$target" in /*) self="$target" ;; *) self="$(dirname "$self")/$target" ;; esac
+done
+cd "$(dirname "$self")" || exit 1
 
 say() { printf '\n%s\n' "$*"; }
 dialog() {  # dialog "message" -> shows a Mac dialog with an OK button
