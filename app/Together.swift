@@ -7,7 +7,8 @@
 // activity of a single card is what it always was.
 //
 //   problem on any card   that card's problem (several: one line saying to check the cards)
-//   cards running         "Copying 64 GB card · Uploading 32 GB card", the ring and the percentage over all their files
+//   cards running         "Copying 64 GB card · Uploading 32 GB card" (cards in line only count in the "3 cards" line under
+//                         it, so the headline stays one line), the ring and the percentage over all their files
 //                         (copying and uploading both counted, cards waiting for their turn and cards finished since the
 //                         batch began included, so the ring only goes forward)
 //   everything finished   "Your 2 cards are safe to format" (all safe) or "… fully uploaded"; a card waiting for its turn
@@ -41,7 +42,6 @@ func together(_ cards: [CardStatus], now: Double, since: Double) -> CardStatus? 
         for (verb, group) in [("Copying", copying), ("Uploading", uploading)] where !group.isEmpty {
             parts.append(group.count == 1 ? "\(verb) \(group[0].name)" : "\(verb) \(group.count) cards")
         }
-        if !waiting.isEmpty { parts.append("\(waiting.count) waiting") }
         var done = 0, total = 0
         for c in running + waiting {
             done += (c.copied ?? 0) + (c.uploaded ?? 0)
