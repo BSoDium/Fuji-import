@@ -2,10 +2,9 @@ cask "fuji-import" do
   version "1.3.0"
   sha256 "a65a7677e2e67ffa26a8ce7b4490637e7b4936c6e356f8ef76d5c6a9396395a4"
 
-  url "https://github.com/BSoDium/Fuji-import/releases/download/v#{version}/Fuji-Import-#{version}.zip",
-      verified: "github.com/BSoDium/Fuji-import/"
+  url "https://github.com/BSoDium/Fuji-import/releases/download/v#{version}/Fuji-Import-#{version}.zip"
   name "Fuji Import"
-  desc "Copies photos from a camera card to your cloud drive and says when it is safe to format"
+  desc "Copies camera card photos to your cloud drive and says when it is safe to format"
   homepage "https://github.com/BSoDium/Fuji-import"
 
   livecheck do

@@ -2,8 +2,7 @@ cask "fuji-keep" do
   version "1.3.0"
   sha256 "52d51bb7f3597a2b1cf64c0b7759c448b0154a9e209fac2e105242f586d9e967"
 
-  url "https://github.com/BSoDium/Fuji-import/releases/download/v#{version}/Fuji-Keep-#{version}.zip",
-      verified: "github.com/BSoDium/Fuji-import/"
+  url "https://github.com/BSoDium/Fuji-import/releases/download/v#{version}/Fuji-Keep-#{version}.zip"
   name "Fuji Keep"
   desc "Cull RAW+JPEG photos after an import: keep, edit or trash"
   homepage "https://github.com/BSoDium/Fuji-import"
@@ -14,7 +13,7 @@ cask "fuji-keep" do
   end
 
   depends_on arch: :arm64
-  depends_on macos: ">= :sonoma"
+  depends_on macos: :sonoma
 
   app "Fuji Keep.app"
 

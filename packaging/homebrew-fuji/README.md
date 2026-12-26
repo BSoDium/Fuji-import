@@ -7,7 +7,7 @@ brew install --cask bsodium/fuji/fuji-import bsodium/fuji/fuji-keep
 fuji-import-setup
 ```
 
-Homebrew 6 asks you to trust a third-party tap before it loads it. Naming the cask in full, as above, trusts just
+Homebrew 6 and later ask you to trust a third-party tap before it loads it. Naming the cask in full, as above, trusts just
 those two casks. Or trust the whole tap: `brew tap bsodium/fuji && brew trust bsodium/fuji`.
 
 Fuji Import and Fuji Keep are free and not signed by Apple (that needs a paid developer account), so macOS would
