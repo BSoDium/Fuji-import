@@ -100,14 +100,6 @@ enum PillGeometry {
     static let vertical = (30 - ring) / 2
 }
 
-/// How the pill says that two stages are going on (several cards). Tried side by side in pictures; the app uses `current`.
-enum PillStyle: String, CaseIterable {
-    case arrows     // two-ring glyph, then the two percentages, each after its arrow: ↓75% ↑47%
-    case rings      // a ring with its arrow and percentage per stage: (↓) 75% (↑) 47%
-    case cards      // the two-ring glyph and how many cards: no numbers, the expanded view has them
-    static let current = PillStyle.arrows
-}
-
 extension ActivityLanes {
     /// Both stages are going on: the pill has two things to say.
     var both: Bool { copy != nil && upload != nil }
@@ -116,7 +108,6 @@ extension ActivityLanes {
 /// Leading part of the menu bar pill: the ring, at the start of the place macOS gives it (see PillGeometry).
 struct ActivityCompactLeading: View {
     let look: ActivityLook
-    var style: PillStyle = .current
     var body: some View {
         ring
             .frame(width: PillGeometry.ring, height: PillGeometry.ring)
@@ -125,9 +116,7 @@ struct ActivityCompactLeading: View {
     }
 
     @ViewBuilder private var ring: some View {
-        if let l = look.lanes, l.both, style != .rings {
-            DoubleRing(outer: l.upload?.fraction, inner: l.copy?.fraction, line: PillGeometry.line, gap: 1.5)
-        } else if let l = look.lanes, l.both, let c = l.copy {
+        if let l = look.lanes, l.both, let c = l.copy {     // the copy's ring and arrow here; the upload's after the first percentage
             StageRing(look: .copying, fraction: c.fraction, line: PillGeometry.line, weight: PillGeometry.symbol)
         } else {
             StageRing(look: look.ring, fraction: look.fraction, line: PillGeometry.line, weight: PillGeometry.symbol)
@@ -138,7 +127,6 @@ struct ActivityCompactLeading: View {
 /// Trailing part: the stage or verdict, in the ring's color so the two read as one piece.
 struct ActivityCompactTrailing: View {
     let look: ActivityLook
-    var style: PillStyle = .current
     var body: some View {
         content
             .font(.system(size: PillGeometry.word, weight: .medium))
@@ -151,31 +139,20 @@ struct ActivityCompactTrailing: View {
 
     @ViewBuilder private var content: some View {
         if let l = look.lanes, l.both, let c = l.copy, let u = l.upload {
-            switch style {
-            case .arrows:
-                (stage(Glyphs.copy) + Text("\(c.percent ?? 0)%  ") + stage(Glyphs.upload) + Text("\(u.percent ?? 0)%")
-                    + queued(l))
-            case .rings:
-                HStack(spacing: 4) {
-                    Text("\(c.percent ?? 0)%")
-                    StageRing(look: .uploading, fraction: u.fraction, line: PillGeometry.line, weight: PillGeometry.symbol)
-                        .frame(width: PillGeometry.ring, height: PillGeometry.ring)
-                    Text("\(u.percent ?? 0)%")
-                    queued(l)
-                }
-            case .cards:
-                (Text(Image(systemName: "sdcard.fill")) + Text(" \(l.cards)"))
+            // Each percentage sits next to its own ring and arrow; the wide gap between the two pairs tells which is which.
+            HStack(spacing: 4) {
+                Text("\(c.percent ?? 0)%")
+                StageRing(look: .uploading, fraction: u.fraction, line: PillGeometry.line, weight: PillGeometry.symbol)
+                    .frame(width: PillGeometry.ring, height: PillGeometry.ring)
+                    .padding(.leading, 8)
+                Text("\(u.percent ?? 0)%")
+                queued(l)
             }
         } else if let l = look.lanes, l.queued > 0 {
             (Text(look.word) + queued(l))
         } else {
             word
         }
-    }
-
-    /// A stage's symbol among the numbers, as heavy as their strokes (the ring's line is that heavy too), a little smaller.
-    private func stage(_ name: String) -> Text {
-        Text(Image(systemName: name)).font(.system(size: PillGeometry.word * 0.82, weight: .semibold))
     }
 
     /// Cards still waiting for their turn, quiet next to the numbers.
