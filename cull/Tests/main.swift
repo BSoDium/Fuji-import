@@ -1210,6 +1210,21 @@ test("properties: every one is written, read back, removed and undone, the pictu
     check(pixels(url) == picture, "the picture is byte-for-byte what it was")
 }
 
+test("DIAG") {
+    for (name, edits) in [("latin", [(PhotoProperty.artist, "Ann")]), ("accent", [(.artist, "Élodie")]), ("with make", [(.artist, "Élodie"), (.make, "Kodak")]), ("caption", [(.caption, "Été")]), ("copy", [(.copyright, "Été")])] as [(String, [(PhotoProperty, String)])] {
+        let url = tempDir("d").appendingPathComponent("a.JPG")
+        makeJPEG(url)
+        var f = try JPEGFile(Data(contentsOf: url))
+        print("DIAG had exif \(try f.exif() != nil)")
+        try f.apply(edits.flatMap { $0.0.edits(.text($0.1)) { _, _ in false } }, xmpNames: [])
+        let d = f.data
+        try d.write(to: url)
+        let p = CGImageSourceCopyPropertiesAtIndex(CGImageSourceCreateWithURL(url as CFURL, nil)!, 0, nil) as! [CFString: Any]
+        print("DIAG \(name): " + "\(p)".replacingOccurrences(of: "\n", with: " "))
+        print("DIAG hex " + d.prefix(260).map { String(format: "%02x", $0) }.joined())
+    }
+}
+
 test("properties: credit goes into a photo that has no tags at all") {
     for (p, v) in [(PhotoProperty.artist, "Élodie"), (.copyright, "© Élodie"), (.caption, "Été")] {
         let url = tempDir("bare").appendingPathComponent("IMG_0004.JPG")
