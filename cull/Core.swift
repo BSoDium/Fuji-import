@@ -821,7 +821,7 @@ struct ExifTags: Equatable {
         if let o = orientation { set("tiff:Orientation", NSNumber(value: o)) }
         if let make { set("tiff:Make", make as CFString) }
         if let model { set("tiff:Model", model as CFString) }
-        if let lens { set("exif:LensModel", lens as CFString) }
+        if let lens { set("exifEX:LensModel", lens as CFString) }
         for tag in remove { set(tag, nil) }
         let tmp = url.deletingLastPathComponent().appendingPathComponent(".fuji-keep-\(UUID().uuidString).tmp")
         defer { try? fm.removeItem(at: tmp) }
@@ -857,7 +857,7 @@ extension ExifTags {
         var remove: Set<String> = []
         if before.make == nil { remove.insert("tiff:Make") }
         if before.model == nil { remove.insert("tiff:Model") }
-        if before.lens == nil { remove.insert("exif:LensModel") }
+        if before.lens == nil { remove.insert("exifEX:LensModel") }
         try write(url, orientation: before.orientation ?? 1, make: before.make, model: before.model, lens: before.lens, remove: remove)
     }
 }
