@@ -1160,6 +1160,7 @@ test("properties: the text shown reads back as the same value") {
         (.iso, .number(12800)), (.bias, .number(-0.7)), (.bias, .number(0)), (.focal, .number(5.6)), (.focal35, .number(53)),
         (.taken, .date("2026:12:24 16:02:11")), (.taken, .date("2026:03:29 02:30:00")), (.coordinates, .coordinates(latitude: -33.8568, longitude: 151.2153)),
         (.altitude, .number(-12)), (.artist, .text("Élodie"))]
+    check((PhotoProperty.dateText("2026:12:24 16:02:11") ?? "").count <= 23, "the date fits its field: \(PhotoProperty.dateText("2026:12:24 16:02:11") ?? "nil")")
     for (p, v) in samples { check(p.parse(p.display(v))?.matches(v) == true, "\(p): \(p.display(v))") }
 }
 

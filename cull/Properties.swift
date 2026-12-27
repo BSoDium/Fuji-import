@@ -216,15 +216,18 @@ enum PhotoProperty: String, CaseIterable, Identifiable, Sendable {
         formatter { $0.locale = Locale(identifier: "en_US_POSIX"); $0.calendar = Calendar(identifier: .gregorian); $0.dateFormat = format }
     }
 
+    /// The person's own order and clock, in digits so the whole of it fits the field: 12/24/2026, 4:02:11 PM.
+    private static var shown: DateFormatter { formatter { $0.setLocalizedDateFormatFromTemplate("yyyyMMddjmmss") } }
+
     static func dateText(_ exif: String) -> String? {
         guard let d = fixed("yyyy:MM:dd HH:mm:ss").date(from: exif) else { return nil }
-        return formatter { $0.dateStyle = .medium; $0.timeStyle = .medium }.string(from: d)
+        return shown.string(from: d)
             .replacingOccurrences(of: "\u{202F}", with: " ")
     }
 
     private static func exifDate(_ typed: String) -> String? {
         let styles: [DateFormatter.Style] = [.medium, .short]
-        var all = ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm", "yyyy:MM:dd HH:mm:ss"].map(fixed)
+        var all = ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm", "yyyy:MM:dd HH:mm:ss"].map(fixed) + [shown]
         for d in styles { for t in styles { all.append(formatter { $0.dateStyle = d; $0.timeStyle = t }) } }
         // The system writes a narrow space before PM; a person types a plain one.
         let narrow = typed.replacingOccurrences(of: " (?=[AaPp]\\.?[Mm])", with: "\u{202F}", options: .regularExpression)
