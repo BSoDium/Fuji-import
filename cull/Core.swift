@@ -814,10 +814,10 @@ struct ExifTags: Equatable {
               let type = CGImageSourceGetType(src), (type as String) == "public.jpeg",
               let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] else { throw WriteError.unreadable }
         let before = ExifTags(props)
-        let md = CGImageMetadataCreateMutable()
+        let md = CGImageMetadataCreateMutable(), source = CGImageSourceCopyMetadataAtIndex(src, 0, nil)
         if let o = orientation { CGImageMetadataSetValueWithPath(md, nil, "tiff:Orientation" as CFString, NSNumber(value: o)) }
-        for (p, v) in set { p.put(v, into: md, current: props) }
-        for p in remove where set[p] == nil { p.put(nil, into: md, current: props) }
+        for (p, v) in set { p.put(v, into: md, current: props, source: source) }
+        for p in remove where set[p] == nil { p.put(nil, into: md, current: props, source: source) }
         let tmp = url.deletingLastPathComponent().appendingPathComponent(".fuji-keep-\(UUID().uuidString).tmp")
         defer { try? fm.removeItem(at: tmp) }
         guard let dest = CGImageDestinationCreateWithURL(tmp as CFURL, type, 1, nil) else { throw WriteError.notWritten("no destination") }

@@ -1184,7 +1184,7 @@ test("properties: every one is written, read back, removed and undone, the pictu
     let second: [PhotoProperty: PropertyValue] = [
         .make: .text("Ricoh"), .model: .text("GR II"), .lens: .text("GR 18.3 mm"), .aperture: .number(8), .shutter: .number(2),
         .iso: .number(100), .bias: .number(1), .focal: .number(18.3), .focal35: .number(28), .taken: .date("2025:01:02 03:04:05"),
-        .coordinates: .coordinates(latitude: 48.8584, longitude: -2.2945), .altitude: .number(35), .artist: .text("Sam"),
+        .coordinates: .coordinates(latitude: 48.8584, longitude: -2.2945), .altitude: .number(35.5), .artist: .text("Sam"),
         .copyright: .text("CC BY"), .caption: .text("On the hill")]
     for (p, v) in second {
         do {
@@ -1200,7 +1200,13 @@ test("properties: every one is written, read back, removed and undone, the pictu
             check(ExifTags.read(url)?.values[p] == nil, "\(p) removed")
             try ExifTags.restore(url, to: before, touched: [p], turned: false)
             check(first[p]!.matches(ExifTags.read(url)?.values[p]), "\(p) put back")
-        } catch { check(false, "\(p) not removed: \(error.localizedDescription)") }
+        } catch {
+            check(false, "\(p) not removed: \(error.localizedDescription)")
+            if let src = CGImageSourceCreateWithURL(url as CFURL, nil), let md = CGImageSourceCopyMetadataAtIndex(src, 0, nil),
+               let tags = CGImageMetadataCopyTags(md) as? [CGImageMetadataTag] {
+                print("     the file has " + tags.map { "\(CGImageMetadataTagCopyPrefix($0) ?? "" as CFString):\(CGImageMetadataTagCopyName($0) ?? "" as CFString)" }.joined(separator: " "))
+            }
+        }
     }
     check(pixels(url) == picture, "the picture is byte-for-byte what it was")
 }

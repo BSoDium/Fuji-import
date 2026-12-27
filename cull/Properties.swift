@@ -293,8 +293,8 @@ enum PhotoProperty: String, CaseIterable, Identifiable, Sendable {
         case .iso: return ["exif:ISOSpeedRatings", "exifEX:PhotographicSensitivity"]
         case .bias: return ["exif:ExposureBiasValue"]
         case .focal: return ["exif:FocalLength"]
-        case .focal35: return ["exif:FocalLengthIn35mmFilm"]
-        case .taken: return ["exif:DateTimeOriginal"]
+        case .focal35: return ["exif:FocalLengthIn35mmFilm", "exif:FocalLenIn35mmFilm"]
+        case .taken: return ["exif:DateTimeOriginal", "photoshop:DateCreated"]
         case .coordinates: return ["exif:GPSLatitude", "exif:GPSLongitude"]
         case .altitude: return ["exif:GPSAltitude", "exif:GPSAltitudeRef"]
         case .artist: return ["dc:creator"]
@@ -303,16 +303,38 @@ enum PhotoProperty: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// Adds the property to the changes for a file: a value to write, or nil to take it away. `current` is what the
-    /// file has, for the second tag some properties are also kept in.
-    func put(_ v: PropertyValue?, into md: CGMutableImageMetadata, current p: [CFString: Any]) {
+    /// The names ImageIO itself gives the property in this file (it keeps some under others than EXIF's).
+    private func found(in source: CGImageMetadata?) -> [String] {
+        let key: CFString
+        switch self {
+        case .iso: key = kCGImagePropertyExifISOSpeedRatings
+        case .focal35: key = kCGImagePropertyExifFocalLenIn35mmFilm
+        case .taken: key = kCGImagePropertyExifDateTimeOriginal
+        default: return []
+        }
+        guard let source, let tag = CGImageMetadataCopyTagMatchingImageProperty(source, kCGImagePropertyExifDictionary, key),
+              let prefix = CGImageMetadataTagCopyPrefix(tag), let name = CGImageMetadataTagCopyName(tag) else { return [] }
+        return ["\(prefix):\(name)"]
+    }
+
+    /// EXIF keeps numbers as fractions, and ImageIO cuts a plain 2.8 down to 2: given as "2800/1000" it keeps it.
+    private static func fraction(_ n: Double) -> CFString {
+        if n > 0, n < 1, abs((1 / n).rounded() - 1 / n) < 0.001 / n { return "1/\(Int((1 / n).rounded()))" as CFString }
+        let scale = abs(n) < 1 ? 1_000_000 : 1000
+        return "\(Int((n * Double(scale)).rounded()))/\(scale)" as CFString
+    }
+
+    /// Adds the property to the changes for a file: a value to write, or nil to take it away. `current` and `source`
+    /// are what the file has, for the second tag some properties are also kept in.
+    func put(_ v: PropertyValue?, into md: CGMutableImageMetadata, current p: [CFString: Any], source: CGImageMetadata?) {
         guard let v else {
-            for path in paths { CGImageMetadataSetValueWithPath(md, nil, path as CFString, kCFNull as CFTypeRef) }
+            for path in Set(paths + found(in: source)) { CGImageMetadataSetValueWithPath(md, nil, path as CFString, kCFNull as CFTypeRef) }
             return
         }
         func set(_ dict: CFString, _ key: CFString, _ value: Any) {
             CGImageMetadataSetValueMatchingImageProperty(md, dict, key, value as AnyObject)
         }
+        func set(_ path: String, _ n: Double) { CGImageMetadataSetValueWithPath(md, nil, path as CFString, PhotoProperty.fraction(n)) }
         let (tiff, exif, gps) = (kCGImagePropertyTIFFDictionary, kCGImagePropertyExifDictionary, kCGImagePropertyGPSDictionary)
         let has = p[exif] as? [CFString: Any] ?? [:]
         switch (self, v) {
@@ -323,15 +345,18 @@ enum PhotoProperty: String, CaseIterable, Identifiable, Sendable {
         case (.copyright, .text(let s)): set(tiff, kCGImagePropertyTIFFCopyright, s)
         case (.caption, .text(let s)): set(tiff, kCGImagePropertyTIFFImageDescription, s)
         case (.aperture, .number(let n)):
-            set(exif, kCGImagePropertyExifFNumber, n)
+            set("exif:FNumber", n)
             // The same setting on EXIF's logarithmic scale: kept in step when the file has it.
-            if has[kCGImagePropertyExifApertureValue] != nil { set(exif, kCGImagePropertyExifApertureValue, 2 * log2(n)) }
+            if has[kCGImagePropertyExifApertureValue] != nil { set("exif:ApertureValue", 2 * log2(n)) }
         case (.shutter, .number(let n)):
-            set(exif, kCGImagePropertyExifExposureTime, n)
-            if has[kCGImagePropertyExifShutterSpeedValue] != nil { set(exif, kCGImagePropertyExifShutterSpeedValue, -log2(n)) }
-        case (.iso, .number(let n)): set(exif, kCGImagePropertyExifISOSpeedRatings, [Int(n)])
-        case (.bias, .number(let n)): set(exif, kCGImagePropertyExifExposureBiasValue, n)
-        case (.focal, .number(let n)): set(exif, kCGImagePropertyExifFocalLength, n)
+            set("exif:ExposureTime", n)
+            if has[kCGImagePropertyExifShutterSpeedValue] != nil { set("exif:ShutterSpeedValue", -log2(n)) }
+        case (.iso, .number(let n)):
+            // Newer EXIF renamed the tag; ImageIO reads that name first when a file has both.
+            set(exif, kCGImagePropertyExifISOSpeedRatings, [Int(n)])
+            CGImageMetadataSetValueWithPath(md, nil, "exifEX:PhotographicSensitivity" as CFString, "\(Int(n))" as CFString)
+        case (.bias, .number(let n)): set("exif:ExposureBiasValue", n)
+        case (.focal, .number(let n)): set("exif:FocalLength", n)
         case (.focal35, .number(let n)): set(exif, kCGImagePropertyExifFocalLenIn35mmFilm, Int(n))
         case (.taken, .date(let d)): set(exif, kCGImagePropertyExifDateTimeOriginal, d)
         case let (.coordinates, .coordinates(lat, lon)):
@@ -341,7 +366,7 @@ enum PhotoProperty: String, CaseIterable, Identifiable, Sendable {
             set(gps, kCGImagePropertyGPSLongitude, abs(lon))
         case (.altitude, .number(let n)):
             set(gps, kCGImagePropertyGPSAltitudeRef, n < 0 ? 1 : 0)
-            set(gps, kCGImagePropertyGPSAltitude, abs(n))
+            set("exif:GPSAltitude", abs(n))
         default: break      // a value of another kind: never made by parse or read, and the check after writing refuses it
         }
     }
