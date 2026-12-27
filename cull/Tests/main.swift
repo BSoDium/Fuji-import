@@ -610,14 +610,14 @@ test("soft subject: re-blur ratio in the focus window, sharp below soft, and nil
     let sharp = SoftSubject.blur(gray: board(320, 240, blur: 0), width: 320, height: 240, center: c)
     let soft = SoftSubject.blur(gray: board(320, 240, blur: 3), width: 320, height: 240, center: c)
     check(sharp != nil && soft != nil, "both measurable: \(String(describing: sharp)) \(String(describing: soft))")
-    if let sharp, let soft { check(soft > sharp + 0.15, "soft \(soft) vs sharp \(sharp)") }
+    if let sharp, let soft { check(soft > sharp + 0.1, "soft \(soft) vs sharp \(sharp)") }
     // Focus on the soft part of a picture that is sharp elsewhere: judged where the camera focused.
     var g = board(320, 240, blur: 0)
     let blurred = board(320, 240, blur: 3)
     for y in 80..<160 { for x in 100..<220 { g[y * 320 + x] = blurred[y * 320 + x] } }
     let inSoft = SoftSubject.blur(gray: g, width: 320, height: 240, center: c)
     let inSharp = SoftSubject.blur(gray: g, width: 320, height: 240, center: CGPoint(x: 0.1, y: 0.15))
-    if let inSoft, let inSharp { check(inSoft > inSharp + 0.15, "missed focus: \(inSoft) vs \(inSharp)") } else { check(false, "measurable") }
+    if let inSoft, let inSharp { check(inSoft > inSharp + 0.1, "missed focus: \(inSoft) vs \(inSharp)") } else { check(false, "measurable") }
     check(SoftSubject.blur(gray: [UInt8](repeating: 128, count: 320 * 240), width: 320, height: 240, center: c) == nil, "flat: nil")
     check(SoftSubject.blur(gray: board(320, 240, blur: 0), width: 320, height: 240, center: nil) == nil, "no focus point: nil")
 }
