@@ -18,7 +18,7 @@ wait_for $! 150
 
 for i in $(seq 1 "$RUNS"); do
     rm -rf "$WORK/home"; cp -Rp "$WORK/base" "$WORK/home"
-    FUJI_CULL_HOME="$WORK/home" FUJI_CULL_SNAPSHOT="$WORK/run$i" FUJI_CULL_SNAPSHOT_QUIT=1 FUJI_CULL_SNAPSHOT_WIDTH=1700 \
+    FUJI_CULL_HOME="$WORK/home" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT="$WORK/run$i" FUJI_CULL_SNAPSHOT_QUIT=1 FUJI_CULL_SNAPSHOT_WIDTH=1700 \
         FUJI_CULL_SNAPSHOT_HEIGHT=1000 FUJI_CULL_RESIZE_BENCH=1 "$BIN" >"$WORK/run$i.log" 2>&1 &
     wait_for $! 170
     grep -h "resize bench" "$WORK/run$i.txt" 2>/dev/null || { echo "(run $i: no report)"; tail -5 "$WORK/run$i.log"; }
