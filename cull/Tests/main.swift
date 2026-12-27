@@ -602,6 +602,15 @@ test("sharpness: judged where the subject is") {
     check(Sharpness.region(faces: [], focus: FocusArea(center: CGPoint(x: 0.99, y: 0.5), size: nil))!.maxX <= 1, "the window stays inside the frame")
 }
 
+test("sharpness: one method per burst") {
+    let whole = ["a": 10.0, "b": 50.0, "c": 20.0]
+    let both = Sharpness.effective(whole: whole, subject: ["a": 90, "b": 30, "c": 60], bursts: [["a", "b", "c"]])
+    check(both == ["a": 90, "b": 30, "c": 60], "every frame has a subject score: all judged on it")
+    let some = Sharpness.effective(whole: whole, subject: ["a": 90, "b": 30], bursts: [["a", "b", "c"]])
+    check(some == whole, "one frame without a subject: the whole burst by whole-frame scores")
+    check(Sharpness.effective(whole: whole, subject: ["a": 90, "b": 30], bursts: [["a", "b"], ["c"]])["c"] == 20, "other bursts are separate")
+}
+
 test("sharpness: a small sharp subject on a soft background still scores high") {
     var g = pattern(128, 128, blur: 3)
     let detail = pattern(128, 128, blur: 0)
@@ -1020,8 +1029,12 @@ test("keep keys: a full stop keeps whatever Shift says (AZERTY), only Shift-K an
     check(KeepKey.action(characters: "k", shift: false) == .keep && KeepKey.action(characters: "p", shift: false) == .keep, "K, P keep")
     check(KeepKey.action(characters: "K", shift: true) == .keepOnlyThisFrame && KeepKey.action(characters: "P", shift: true) == .keepOnlyThisFrame, "⇧K, ⇧P")
     check(KeepKey.action(characters: ".", shift: false) == .keep && KeepKey.action(characters: ".", shift: true) == .keep, "a full stop is always a plain keep")
-    check(KeepKey.action(characters: "J", shift: true) == .keepOnlyJPEG && KeepKey.action(characters: "R", shift: true) == .keepOnlyRAW, "⇧J, ⇧R")
-    check(KeepKey.action(characters: "j", shift: false) == nil && KeepKey.action(characters: "r", shift: false) == nil, "J, R alone are marks, not this group's")
+    let mixed = [pair, lone]
+    let kp = Bulk.plan(.jpegOnly, photos: mixed, marks: [:], loneAs: .pick)
+    check(kp.changes == [.init(id: "p", mark: .jpegOnly), .init(id: "l", mark: .pick)] && kp.skipped.isEmpty, "K on a selection: pairs per the setting, a lone file kept")
+    check(Bulk.plan(.jpegOnly, photos: mixed, marks: ["p": .jpegOnly, "l": .pick], loneAs: .pick).clears, "K again clears them all")
+    check(Bulk.plan(.jpegOnly, photos: mixed, marks: [:]).skipped == ["l"], "J on a selection still skips a lone file")
+    check(KeepKey.action(characters: "j", shift: true) == nil && KeepKey.action(characters: "r", shift: false) == nil, "J and R are marks, not this group's (⇧J, ⇧R are handled beside them)")
     let pair = Photo(id: "p", stem: "p", jpeg: URL(fileURLWithPath: "/x/p.JPG"), raw: URL(fileURLWithPath: "/x/p.RAF"), date: Date())
     let lone = Photo(id: "l", stem: "l", jpeg: URL(fileURLWithPath: "/x/l.JPG"), raw: nil, date: Date())
     check(KeepKind.both.mark(for: pair) == .pick && KeepKind.jpeg.mark(for: pair) == .jpegOnly && KeepKind.raw.mark(for: pair) == .rawOnly, "K keeps what the setting says for a pair")

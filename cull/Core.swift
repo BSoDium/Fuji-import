@@ -574,11 +574,9 @@ enum KeepKind: String, CaseIterable, Identifiable {
 }
 
 enum KeepKey {
-    enum Action: Equatable { case keep, keepOnlyThisFrame, keepOnlyJPEG, keepOnlyRAW }
+    enum Action: Equatable { case keep, keepOnlyThisFrame }
     static func action(characters: String, shift: Bool) -> Action? {
         switch characters.lowercased() {
-        case "j" where shift: return .keepOnlyJPEG
-        case "r" where shift: return .keepOnlyRAW
         case "k", "p": return shift ? .keepOnlyThisFrame : .keep
         case ".": return .keep
         default: return nil
@@ -678,19 +676,26 @@ enum Bulk {
     /// What a mark key does to the selection's photos. As for one photo, the same key again clears it: when every
     /// photo that can take the mark already has it, the mark comes off them all. Otherwise every photo that can take
     /// it gets it, and those that can't (keeping one half of a lone file) are left as they are and listed.
-    static func plan(_ mark: Mark?, photos: [Photo], marks: [String: Mark]) -> Plan {
+    /// `loneAs`: what a photo that can't take the mark gets instead of being left out (K with "JPEG only" chosen
+    /// gives a lone file a plain keep).
+    static func plan(_ mark: Mark?, photos: [Photo], marks: [String: Mark], loneAs: Mark? = nil) -> Plan {
         var plan = Plan()
         guard let m = mark else {
             plan.changes = photos.filter { marks[$0.id] != nil }.map { Plan.Change(id: $0.id, mark: nil) }
             return plan
         }
-        let able = photos.filter { Session.valid(m, for: $0) }
-        plan.skipped = photos.filter { !Session.valid(m, for: $0) }.map(\.id)
-        if !able.isEmpty, able.allSatisfy({ marks[$0.id] == m }) {
+        let targets: [(photo: Photo, mark: Mark)] = photos.compactMap { p in
+            if Session.valid(m, for: p) { return (p, m) }
+            if let l = loneAs, Session.valid(l, for: p) { return (p, l) }
+            return nil
+        }
+        let covered = Set(targets.map { $0.photo.id })
+        plan.skipped = photos.filter { !covered.contains($0.id) }.map(\.id)
+        if !targets.isEmpty, targets.allSatisfy({ marks[$0.photo.id] == $0.mark }) {
             plan.clears = true
-            plan.changes = able.map { Plan.Change(id: $0.id, mark: nil) }
+            plan.changes = targets.map { Plan.Change(id: $0.photo.id, mark: nil) }
         } else {
-            plan.changes = able.filter { marks[$0.id] != m }.map { Plan.Change(id: $0.id, mark: m) }
+            plan.changes = targets.filter { marks[$0.photo.id] != $0.mark }.map { Plan.Change(id: $0.photo.id, mark: $0.mark) }
         }
         return plan
     }
@@ -1005,6 +1010,18 @@ enum Sharpness {
     enum Hint: Equatable { case sharpest, soft }
 
     /// Within each burst of two or more whose scores are all known: the sharpest frame, and frames well below it.
+    /// The scores one burst is judged by. `whole` is every frame's whole-frame score; `subject` the score of the face
+    /// or focus area where one was found. A burst is judged on the subject only when every frame has a subject score:
+    /// frames of one burst are never compared across the two methods (a face frame's score and another frame's whole
+    /// frame score mean different things). Frames of a burst not yet all measured keep their whole-frame score.
+    static func effective(whole: [String: Double], subject: [String: Double], bursts: [[String]]) -> [String: Double] {
+        var out = whole
+        for burst in bursts where burst.count >= 2 && burst.allSatisfy({ subject[$0] != nil && whole[$0] != nil }) {
+            for id in burst { out[id] = subject[id] }
+        }
+        return out
+    }
+
     static func hints(photos: [Photo], scores: [String: Double], softBelow: Double = 0.55,
                       gap: TimeInterval = Stacks.defaultGap) -> [String: Hint] {
         hints(bursts: bursts(photos, gap: gap), scores: scores, softBelow: softBelow)

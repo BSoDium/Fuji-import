@@ -445,7 +445,9 @@ final class CullModel: ObservableObject {
     private var measuring = Set<String>()
     /// Scores measured but not yet published: they are handed to the grid together, a few times a second, so a
     /// fast scroll through bursts doesn't relayout the grid for every frame measured.
-    private var measured: [String: Double] = [:]
+    private var measured: [String: (whole: Double, subject: Double?)] = [:]
+    /// Every frame's two scores; `sharpness` (what the grid reads) is derived per burst from them.
+    private var wholeScores: [String: Double] = [:], subjectScores: [String: Double] = [:]
     private var flushScheduled = false
     private let measureQueue: OperationQueue = {
         let q = OperationQueue()
@@ -470,7 +472,7 @@ final class CullModel: ObservableObject {
     /// a lone file is kept as it is.
     func keep() {
         guard !trashBusy else { return }
-        if bulk { mark(keepKind.mark); return }
+        if bulk { markSelection(keepKind.mark, loneAs: .pick); return }
         guard let p = selected else { mark(.pick); return }
         mark(keepKind.mark(for: p))
     }
@@ -1183,6 +1185,7 @@ final class CullModel: ObservableObject {
         bursts = Sharpness.bursts(photos, gap: burstGap)
         burstOf = [:]
         for b in bursts { for id in b { burstOf[id] = b } }
+        sharpness = Sharpness.effective(whole: wholeScores, subject: subjectScores, bursts: bursts)
         hints = Sharpness.hints(bursts: bursts, scores: sharpness)
     }
 
@@ -1318,7 +1321,7 @@ final class CullModel: ObservableObject {
     /// the loupe's relative figure), and each one decodes the JPEG at 1600 px.
     func requestSharpness(_ p: Photo) {
         guard let burst = burstOf[p.id], burst.count >= 2 else { return }
-        for id in burst where sharpness[id] == nil && measured[id] == nil && !measuring.contains(id) {
+        for id in burst where wholeScores[id] == nil && measured[id] == nil && !measuring.contains(id) {
             guard let url = photo(id)?.jpeg else { continue }
             measuring.insert(id)
             measureQueue.addOperation { [weak self] in
@@ -1342,7 +1345,11 @@ final class CullModel: ObservableObject {
             self.measured = [:]
             guard !batch.isEmpty else { return }
             self.keepingCover {
-                self.sharpness.merge(batch) { _, new in new }
+                for (id, v) in batch {
+                    self.wholeScores[id] = v.whole
+                    self.subjectScores[id] = v.subject
+                }
+                self.sharpness = Sharpness.effective(whole: self.wholeScores, subject: self.subjectScores, bursts: self.bursts)
                 self.updateHints()
             }
         }
@@ -1511,11 +1518,11 @@ final class CullModel: ObservableObject {
     /// it clears it, as for one photo. Photos the mark can't apply to are left as they were and named in the status
     /// line. The selection stays where it is (no moving on, unlike one photo). Only marks change: nothing is moved
     /// to the Trash here; ⌘⌫ still lists every photo marked for removal before anything moves.
-    func markSelection(_ m: Mark?) {
+    func markSelection(_ m: Mark?, loneAs: Mark? = nil) {
         guard let s = session, !trashBusy else { return }
         let ids = selectedPhotoIDs
         guard !ids.isEmpty else { return }
-        let plan = Bulk.plan(m, photos: ids.compactMap(photo), marks: marks)
+        let plan = Bulk.plan(m, photos: ids.compactMap(photo), marks: marks, loneAs: loneAs)
         let before = marks
         let changed = s.setMarks(plan.changes.map { (id: $0.id, mark: $0.mark) })
         // To Edit follows each photo's new mark, as for one photo; worked out on copies and published once.
@@ -2959,9 +2966,10 @@ struct GridPane: View {
             }
     }
 
-    /// The drag finished or was cancelled: the rectangle goes, and clicks count again.
+    /// Whether a drag began on a tile (its place is known, macOS 15 and later).
     private func fileDragStartsOnTile(_ p: CGPoint) -> Bool { !tileFrames.frames.isEmpty && tileFrames.contains(p) }
 
+    /// The drag finished or was cancelled: the rectangle goes, and clicks count again.
     private func endMarquee() {
         marquee = nil
         // The tap that ends the drag comes in the same event: it must still see the drag.
@@ -3531,14 +3539,15 @@ final class FullImages: @unchecked Sendable {
     /// The sharpness score of a JPEG, measured on a 1600-pixel version (fine enough to tell a missed focus).
     /// Where the subject is decides what is measured: the face nearest the camera's focus area, else a window
     /// around that area, else the whole frame (see Sharpness.region).
-    static func sharpness(_ url: URL, raw: URL? = nil) -> Double? {
+    /// Both scores: the whole frame's, and the subject's where a face or focus area was found. A burst is compared
+    /// on one of them for every frame (Sharpness.effective), never a mix.
+    static func sharpness(_ url: URL, raw: URL? = nil) -> (whole: Double, subject: Double?)? {
         guard let g = gray1600(url) else { return nil }
+        let whole = Sharpness.score(gray: g.0, width: g.1, height: g.2, tile: 48)
         let focus = focusArea(jpeg: url, raw: raw)
         let faces = faceRects(gray: g.0, width: g.1, height: g.2)
-        if let region = Sharpness.region(faces: faces, focus: focus) {
-            return Sharpness.score(gray: g.0, width: g.1, height: g.2, region: region)
-        }
-        return Sharpness.score(gray: g.0, width: g.1, height: g.2, tile: 48)
+        let subject = Sharpness.region(faces: faces, focus: focus).map { Sharpness.score(gray: g.0, width: g.1, height: g.2, region: $0) }
+        return (whole, subject)
     }
 
     /// Faces Vision finds in the 8-bit luminance picture, normalised with a top-left origin.
