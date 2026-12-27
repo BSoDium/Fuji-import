@@ -138,6 +138,7 @@ struct PreviewImage: View {
     @State private var waited = false
 
     var body: some View {
+        let _ = BodyCount.hit("PreviewImage")
         // Already decoded (scrolling back): drawn at once rather than a frame later from the task.
         let shown = image ?? url.flatMap { Previews.shared.cached($0, maxPixels: maxPixels) }
         ZStack {
@@ -2066,6 +2067,7 @@ struct HalvesBadges: View {
     let photo: Photo
     let mark: Mark?
     var body: some View {
+        let _ = BodyCount.hit("HalvesBadges")
         HStack(spacing: 3) {
             if photo.jpeg != nil { Badge(text: "JPEG", on: !(mark == .reject || mark == .rawOnly)) }
             if photo.raw != nil { Badge(text: "RAW", on: !(mark == .reject || mark == .jpegOnly)) }
@@ -2283,6 +2285,7 @@ struct GlassChip: View {
     @State private var hovering = false
 
     var body: some View {
+        let _ = BodyCount.hit("GlassChip")
         HStack(spacing: 4) {
             Image(systemName: symbol)
             Text(text).lineLimit(1)
@@ -2307,6 +2310,7 @@ struct GlassChip: View {
 struct SharpnessBadge: View {
     let hint: Sharpness.Hint
     var body: some View {
+        let _ = BodyCount.hit("SharpnessBadge")
         GlassChip(text: hint == .sharpest ? "Sharpest" : "Soft?", symbol: hint == .sharpest ? "scope" : "questionmark.circle.fill",
                   tint: hint == .sharpest ? .green : .orange, stain: hint == .sharpest ? .standard : .warm)
             .help(hint == .sharpest ? "The sharpest frame of this burst (a guess from fine detail in the JPEG)"
@@ -2318,6 +2322,7 @@ struct MarkLabel: View {
     let mark: Mark
     let photo: Photo
     var body: some View {
+        let _ = BodyCount.hit("MarkLabel")
         let (icon, color): (String, Color) = {
             switch mark {
             case .pick: return ("star.fill", .yellow)
@@ -2346,6 +2351,7 @@ struct StackChip: View {
     let summary: Stacks.Summary
     let action: () -> Void
     var body: some View {
+        let _ = BodyCount.hit("StackChip")
         HStack(spacing: 4) {
             // A stack never hides that frames in it are marked: their marks are counted on the cover.
             if summary.removing > 0 {
@@ -2408,6 +2414,7 @@ struct Tile: View, Equatable {
     }
 
     var body: some View {
+        let _ = BodyCount.hit("Tile")
         card
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(spoken)
@@ -2699,6 +2706,7 @@ struct GridPane: View {
     @State private var scrub = ScrubState()
 
     var body: some View {
+        let _ = BodyCount.hit("GridPane")
         GeometryReader { geo in
             let width = (model.showInfo || model.panelClosing) ? max(geo.size.width, settledWidth) : geo.size.width
             let cols = max(1, Int((width - 2 * gap + gap) / (tile + gap)))
@@ -3055,6 +3063,7 @@ struct DayHeader: View {
     let count: Int
 
     var body: some View {
+        let _ = BodyCount.hit("DayHeader")
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(title).font(.title3.weight(.semibold)).foregroundStyle(.primary)
             Text("\(count.formatted()) photo\(count == 1 ? "" : "s")").font(.callout).foregroundStyle(.secondary)
@@ -3322,6 +3331,7 @@ struct StackGroup<Content: View>: View {
     @ViewBuilder let content: Content
 
     var body: some View {
+        let _ = BodyCount.hit("StackGroup")
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Image(systemName: "square.stack.3d.down.right.fill")
@@ -4264,6 +4274,7 @@ struct InfoPanel: View {
     }
 
     var body: some View {
+        let _ = BodyCount.hit("InfoPanel")
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 if let p = model.selected {
@@ -4398,6 +4409,7 @@ struct TrashToolbarButton: View {
     @EnvironmentObject var model: CullModel
 
     var body: some View {
+        let _ = BodyCount.hit("TrashToolbarButton")
         let n = model.count(.removing)
         let title = n == 0 ? "Move to Trash" : "Move \(n.formatted()) to Trash"
         let tip = n == 0 ? "Mark photos with X, J or R, then move them to the Trash here (⌘⌫)"
@@ -4440,6 +4452,7 @@ struct DetailsToolbarToggle: View {
     @EnvironmentObject var model: CullModel
 
     var body: some View {
+        let _ = BodyCount.hit("DetailsToolbarToggle")
         let open = Binding<Bool>(get: { model.infoOpen }, set: { v in if v != model.infoOpen { model.toggleDetails() } })
         Toggle(isOn: open) { Label("Details", systemImage: "info.circle") }
             .toggleStyle(.button)
@@ -4487,6 +4500,7 @@ struct StatusBar: View {
     var showsCounts = false
 
     var body: some View {
+        let _ = BodyCount.hit("StatusBar")
         HStack(spacing: 16) {
             if showsCounts { FilterCounts().fixedSize() }
             if let sel = model.selectionLine {
@@ -5218,6 +5232,7 @@ enum CountStyle: String { case bar, footer, segments, sidebar }
 /// the toolbar's Sort and View menus, where the Finder keeps its own view options.
 struct FilterBar: View {
     var body: some View {
+        let _ = BodyCount.hit("FilterBar")
         HStack(spacing: 0) {
             FilterTabs()
             Spacer(minLength: 0)
@@ -5362,6 +5377,7 @@ struct ContentView: View {
     private var countStyle: CountStyle { CountStyle(rawValue: countStyleRaw) ?? .bar }
 
     var body: some View {
+        let _ = BodyCount.hit("ContentView")
         Group {
             if countStyle == .sidebar {
                 NavigationSplitView {
@@ -5991,6 +6007,12 @@ enum ScrollBench {
     }
 }
 
+/// Probe: how many times each view's body ran (the resize benchmark prints them).
+enum BodyCount {
+    nonisolated(unsafe) static var counts: [String: Int] = [:]
+    static func hit(_ n: String) { counts[n, default: 0] += 1 }
+}
+
 /// For development: FUJI_CULL_RESIZE_BENCH=1 (with FUJI_CULL_SNAPSHOT, on the demo) first scrolls the grid through every
 /// row (so they are all laid out, as after a while of looking through a big folder), then drags the window's width
 /// back and forth between 900 and 1700 pt in 6 pt steps, and reports how long each step took until the window was
@@ -6039,6 +6061,7 @@ enum ResizeBench {
             while w < hi { w += stepW; widths.append(w) }
             widths += widths.prefix(66)   // down again a little
             let before = window.frame
+            BodyCount.counts = [:]
             // As a drag of the window's edge does: the grid is told, and steps its tiles.
             NotificationCenter.default.post(name: NSWindow.willStartLiveResizeNotification, object: window)
             func go(_ i: Int) {
@@ -6051,6 +6074,8 @@ enum ResizeBench {
                     let mean = s.isEmpty ? 0 : s.reduce(0, +) / Double(s.count) * 1000
                     report += String(format: "resize bench %@: %d steps, document %.0f pt, step p50 %.1f ms p95 %.1f ms worst %.0f ms mean %.1f ms (%.0f fps), %d over 18 ms, %d over 33 ms\n",
                                      label, s.count, height, pct(0.5), pct(0.95), (s.last ?? 0) * 1000, mean, mean > 0 ? 1000 / mean : 0, over60, over)
+                    report += "body runs per step (\(label)): " + BodyCount.counts.sorted { $0.value > $1.value }
+                        .map { "\($0.key) \(String(format: "%.1f", Double($0.value) / Double(max(1, s.count))))" }.joined(separator: ", ") + "\n"
                     next()
                     return
                 }
