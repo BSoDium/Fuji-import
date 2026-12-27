@@ -51,6 +51,12 @@ for look in light dark; do
     shot loupe-loading "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_LOUPE=loading
     shot details "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_INFO=1
     shot adjusted "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_INFO=1 FUJI_CULL_SNAPSHOT_ADJUST=1
+    # The property editor: the list of properties to add, a new row being typed, a wrong value, saved, and unsaved
+    # changes on several photos.
+    for state in add focus invalid save; do
+        shot "edit-$state" "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_INFO=1 FUJI_CULL_SNAPSHOT_EDIT="$state"
+    done
+    shot edit-several "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_INFO=1 FUJI_CULL_SNAPSHOT_BULK=select FUJI_CULL_SNAPSHOT_EDIT=pending
     # Narrow windows: the toolbar, filter bar and status bar when the width runs out (with and without Details).
     shot narrow "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_BENCH_MARKS=0.5 FUJI_CULL_SNAPSHOT_WIDTH=820
     shot details-narrow "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_BENCH_MARKS=0.5 FUJI_CULL_SNAPSHOT_INFO=1 FUJI_CULL_SNAPSHOT_WIDTH=980

@@ -46,11 +46,19 @@ Photos that came in since you last sorted are **new**. By default they come firs
 | ⌘⌫ | Move everything marked to the Trash, after a summary that lists the files |
 | ⌘Z | Undo the last mark, or put back the files of the last ⌘⌫ (until you quit: undo isn't kept between launches) |
 | ⌘] / ⌘[ | Turn the photo (or every selected photo) a quarter turn right / left, for cameras that write no orientation (the Kodak Charmera). Written into the JPEG's EXIF Orientation tag: the picture isn't re-encoded, the RAW isn't touched, ⌘Z puts the tag back. Only for files fully uploaded and on this Mac (Fuji Keep makes the new file next to the old, checks it, swaps it in, and keeps the date) |
-| ⌥⌘C | Camera and Lens…: writes the camera (Make and Model, "Kodak Charmera") and the lens into the selected JPEGs, replacing what is there (an empty field is left alone), same rules. Also the pencil beside Model and Lens in Details |
+| ⌘S | Save the details edited in the panel (see *Editing details*) |
 | I or ⌘I | Details panel: exposure, lens, focal length, ISO, date, focus point, and each file's size and Nextcloud state |
 | Home / End | First / last photo |
 | ⌘= ⌘− ⌘0 | Large view: zoom in (100%) / out / to fit |
 | ⌘R / ⇧⌘R | Reload the folder / Show in Finder |
+
+## Editing details
+
+In the details panel (I), a value in a field can be edited: click it, type, Return (Esc takes back what you typed). Make, Model and Lens are always listed, for cameras that record none (the Kodak Charmera), with a menu of the names used before. **Add Property** (+) opens a searchable list of the others: aperture, shutter, ISO, exposure compensation, focal length (and its 35 mm equivalent), date taken, coordinates, altitude, artist, copyright, description. An emptied field removes the property. With several photos selected, an edit goes on all of them; "Multiple values" stay as they are unless replaced.
+
+Nothing is written until **Save** (⌘S), because every write makes the cloud drive upload the photo again: all changes go in one write, and one ⌘Z takes them back. Unsaved changes are kept while you look at other photos, and quitting asks before dropping them. Only the JPEG is written, under the same rules as a turn: the picture isn't re-encoded, the maker's note and every property you didn't change are checked to be as they were before the new file replaces the old, and the file's date is kept (so a changed *Taken* doesn't move the photo in the grid). RAW files are read-only.
+
+## Marks and the panel
 
 The details panel (I) also lists the marks, A, ⇧⌘R and E as buttons with their keys, so each key is explained next to the photo it acts on. Holding an arrow key keeps moving.
 

@@ -1109,7 +1109,7 @@ test("exif tags: written without touching the picture, undone, modification time
     let pixelsBefore = pixels(url)
     let start = ExifTags.read(url)
     check(start?.hasCamera == false && start?.orientation == nil || start?.orientation == 1, "starts with no camera: \(String(describing: start))")
-    let before = try ExifTags.write(url, orientation: 6, make: "Kodak", model: "Charmera", lens: "Fixed 6mm f/2.8")
+    let before = try ExifTags.write(url, orientation: 6, set: [.make: .text("Kodak"), .model: .text("Charmera"), .lens: .text("Fixed 6mm f/2.8")])
     check(before.make == nil, "returns the old tags")
     let after = ExifTags.read(url)
     check(after?.orientation == 6 && after?.make == "Kodak" && after?.model == "Charmera" && after?.lens == "Fixed 6mm f/2.8", "tags written: \(String(describing: after))")
@@ -1118,20 +1118,115 @@ test("exif tags: written without touching the picture, undone, modification time
     check(mt != nil && abs(mt!.timeIntervalSince(when)) < 1, "modification time kept")
     let left = try fm.contentsOfDirectory(atPath: dir.path)
     check(left.count == 1, "no temp file left: \(left)")
-    try ExifTags.restore(url, to: before)
+    try ExifTags.restore(url, to: before, touched: [.make, .model, .lens], turned: true)
     let back = ExifTags.read(url)
     check(back?.make == nil && back?.model == nil && back?.lens == nil && (back?.orientation ?? 1) == 1, "undo: \(String(describing: back))")
     check(pixels(url) == pixelsBefore, "still the same picture")
-    try ExifTags.write(url, make: "Kodak", model: "Charmera")
+    try ExifTags.write(url, set: [.make: .text("Kodak"), .model: .text("Charmera")])
     let first = ExifTags.read(url)
-    try ExifTags.write(url, make: "Ricoh", model: "GR II")
+    try ExifTags.write(url, set: [.make: .text("Ricoh"), .model: .text("GR II")])
     check(ExifTags.read(url)?.model == "GR II" && ExifTags.read(url)?.make == "Ricoh", "a name already there is replaced")
-    try ExifTags.restore(url, to: first!)
+    try ExifTags.restore(url, to: first!, touched: [.make, .model], turned: false)
     check(ExifTags.read(url)?.model == "Charmera", "and restored")
     let notJPEG = dir.appendingPathComponent("a.JPG"); try "not a picture".write(to: notJPEG, atomically: true, encoding: .utf8)
     do { try ExifTags.write(notJPEG, orientation: 6); check(false, "a non-JPEG must be refused") } catch { check(true, "refused") }
     let kept = try String(contentsOf: notJPEG, encoding: .utf8)
     check(kept == "not a picture", "and left as it was")
+}
+
+test("properties: what is typed becomes a value, and what can't be one is refused") {
+    func num(_ p: PhotoProperty, _ s: String) -> Double? { if case .number(let n)? = p.parse(s) { return n }; return nil }
+    check(num(.aperture, "2.8") == 2.8 && num(.aperture, "f/2,8") == 2.8 && num(.aperture, "ƒ/2.8") == 2.8, "aperture, with or without f/, comma or point")
+    check(num(.aperture, "wide") == nil && num(.aperture, "0") == nil && num(.aperture, "nan") == nil, "not an aperture")
+    check(num(.shutter, "1/250") == 0.004 && num(.shutter, "1/250 s") == 0.004 && num(.shutter, "2 s") == 2 && num(.shutter, "0,5") == 0.5, "shutter")
+    check(num(.shutter, "1/0") == nil && num(.shutter, "1/") == nil && num(.shutter, "1/2/3") == nil && num(.shutter, "-1") == nil, "not a shutter speed")
+    check(num(.iso, "ISO 400") == 400 && num(.iso, "12.5") == nil && num(.iso, "70000") == nil, "ISO")
+    check(num(.bias, "−0.7 EV") == -0.7 && num(.bias, "+1") == 1, "exposure compensation")
+    check(num(.focal, "35mm") == 35 && num(.focal, "6 mm") == 6 && num(.focal35, "52.5") == nil, "focal length")
+    check(num(.altitude, "-12 m") == -12, "altitude")
+    check(PhotoProperty.coordinates.parse("48.8584, 2.2945") == .coordinates(latitude: 48.8584, longitude: 2.2945), "coordinates")
+    check(PhotoProperty.coordinates.parse("33.8568° S, 151.2153° E") == .coordinates(latitude: -33.8568, longitude: 151.2153), "as Maps copies them")
+    check(PhotoProperty.coordinates.parse("91, 0") == nil && PhotoProperty.coordinates.parse("48.8") == nil && PhotoProperty.coordinates.parse("a, b") == nil, "not coordinates")
+    check(PhotoProperty.taken.parse("2026-12-24 16:02:11") == .date("2026:12:24 16:02:11"), "a date")
+    check(PhotoProperty.taken.parse("yesterday") == nil && PhotoProperty.taken.parse("2026-13-40 10:00") == nil, "not a date")
+    check(PhotoProperty.make.parse("  Kodak ") == .text("Kodak") && PhotoProperty.make.parse("  ") == nil, "text is trimmed")
+}
+
+test("properties: the text shown reads back as the same value") {
+    let samples: [(PhotoProperty, PropertyValue)] = [
+        (.aperture, .number(2.8)), (.aperture, .number(8)), (.shutter, .number(1.0 / 250)), (.shutter, .number(2)), (.shutter, .number(0.5)),
+        (.iso, .number(12800)), (.bias, .number(-0.7)), (.bias, .number(0)), (.focal, .number(5.6)), (.focal35, .number(53)),
+        (.taken, .date("2026:12:24 16:02:11")), (.taken, .date("2026:03:29 02:30:00")), (.coordinates, .coordinates(latitude: -33.8568, longitude: 151.2153)),
+        (.altitude, .number(-12)), (.artist, .text("Élodie"))]
+    for (p, v) in samples { check(p.parse(p.display(v))?.matches(v) == true, "\(p): \(p.display(v))") }
+}
+
+test("properties: search finds by name, group and other words") {
+    func ids(_ q: String) -> [PhotoProperty] { PhotoProperty.allCases.filter { $0.found(by: q) } }
+    check(ids("loc") == [.coordinates, .altitude] && ids("GPS lat") == [.coordinates], "location: \(ids("loc"))")
+    check(ids("focal") == [.focal, .focal35] && ids("photographer") == [.artist], "focal, photographer")
+    check(ids("").count == PhotoProperty.allCases.count && ids("zzz").isEmpty, "all, none")
+}
+
+test("properties: every one is written, read back, removed and undone, the picture untouched") {
+    let url = tempDir("props").appendingPathComponent("IMG_0003.JPG")
+    makeJPEG(url)
+    let picture = pixels(url)
+    let first: [PhotoProperty: PropertyValue] = [
+        .make: .text("Kodak"), .model: .text("Charmera"), .lens: .text("Fixed 6 mm"), .aperture: .number(2.8), .shutter: .number(1.0 / 250),
+        .iso: .number(400), .bias: .number(-0.7), .focal: .number(5.6), .focal35: .number(35), .taken: .date("2026:12:24 16:02:11"),
+        .coordinates: .coordinates(latitude: -33.8568, longitude: 151.2153), .altitude: .number(-12), .artist: .text("Élodie"),
+        .copyright: .text("© Élodie"), .caption: .text("By the sea")]
+    check(first.count == PhotoProperty.allCases.count, "the test covers every property")
+    for (p, v) in first {       // one by one, so a failure says which
+        do { try ExifTags.write(url, set: [p: v]); check(true, "\(p)") } catch { check(false, "\(p) not written: \(error.localizedDescription)") }
+    }
+    let second: [PhotoProperty: PropertyValue] = [
+        .make: .text("Ricoh"), .model: .text("GR II"), .lens: .text("GR 18.3 mm"), .aperture: .number(8), .shutter: .number(2),
+        .iso: .number(100), .bias: .number(1), .focal: .number(18.3), .focal35: .number(28), .taken: .date("2025:01:02 03:04:05"),
+        .coordinates: .coordinates(latitude: 48.8584, longitude: -2.2945), .altitude: .number(35), .artist: .text("Sam"),
+        .copyright: .text("CC BY"), .caption: .text("On the hill")]
+    for (p, v) in second {
+        do {
+            let before = try ExifTags.write(url, set: [p: v])
+            check(ExifTags.read(url)?.values[p].map(v.matches) == true, "\(p) replaced")
+            try ExifTags.restore(url, to: before, touched: [p], turned: false)
+            check(first[p]!.matches(ExifTags.read(url)?.values[p]), "\(p) undone")
+        } catch { check(false, "\(p) not replaced: \(error.localizedDescription)") }
+    }
+    for p in PhotoProperty.allCases {
+        do {
+            let before = try ExifTags.write(url, remove: [p])
+            check(ExifTags.read(url)?.values[p] == nil, "\(p) removed")
+            try ExifTags.restore(url, to: before, touched: [p], turned: false)
+            check(first[p]!.matches(ExifTags.read(url)?.values[p]), "\(p) put back")
+        } catch { check(false, "\(p) not removed: \(error.localizedDescription)") }
+    }
+    check(pixels(url) == picture, "the picture is byte-for-byte what it was")
+}
+
+test("draft: only real changes count, and a selection's differing values stay until replaced") {
+    let one = SharedProperties.of([[.make: .text("Kodak"), .aperture: .number(2.8)]])
+    var d = PropertyDraft(folder: "/f", ids: ["a"])
+    d.type("Kodak", for: .make, recorded: one)
+    check(d.isEmpty, "the recorded text is no change")
+    d.type("4", for: .aperture, recorded: one); d.tidy(.aperture, recorded: one)
+    check(d.texts[.aperture] == "ƒ/4" && d.changes(from: one) == [.aperture], "tidied when the field is left")
+    d.type("2.8", for: .aperture, recorded: one); d.tidy(.aperture, recorded: one)
+    check(d.isEmpty, "the same value typed another way is no change")
+    d.type("", for: .make, recorded: one)
+    check(d.edit(from: one)?.remove == [.make], "an emptied field removes the property")
+    d.type("x", for: .shutter, recorded: one)
+    check(d.isInvalid(.shutter) && d.edit(from: one) == nil, "nothing is written while a field is wrong")
+    d.revert(.shutter); d.revert(.make); d.add(.iso)
+    check(!d.isEmpty && d.changes(from: one).isEmpty, "an added row left empty is not a change")
+    let both = SharedProperties.of([[.make: .text("Kodak"), .iso: .number(100)], [.make: .text("Kodak")]])
+    check(both.values[.make] == .one(.text("Kodak")) && both.values[.iso] == .several && both.values[.lens] == nil, "shared, several, none")
+    var m = PropertyDraft(folder: "/f", ids: ["a", "b"])
+    m.type("", for: .iso, recorded: both); m.tidy(.iso, recorded: both)
+    check(m.edit(from: both)?.remove.isEmpty == true, "leaving a several-values field empty keeps them")
+    m.type("200", for: .iso, recorded: both)
+    check(m.edit(from: both)?.set == [.iso: .number(200)], "one value for all")
 }
 
 test("adoptEdited: a mark survives Fuji Keep's own tag edit, and a foreign edit still clears it") {

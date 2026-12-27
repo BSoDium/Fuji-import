@@ -744,7 +744,7 @@ struct MarkStore {
     }
 }
 
-// MARK: - Turning and naming the camera: the JPEG's own tags
+// MARK: - Turning photos and editing their properties: the JPEG's own tags
 
 /// EXIF Orientation arithmetic. A camera that writes none (the Kodak Charmera) leaves its portraits on their side.
 enum Orientation {
@@ -768,27 +768,26 @@ enum Orientation {
     }
 }
 
-/// The tags Fuji Keep reads and writes in a JPEG: Orientation, Make and Model. nil = not recorded.
+/// The tags Fuji Keep reads and writes in a JPEG: Orientation and the properties of `PhotoProperty`. Missing = not recorded.
 struct ExifTags: Equatable {
     var orientation: Int?
-    var make: String?
-    var model: String?
-    var lens: String?
+    var values: [PhotoProperty: PropertyValue] = [:]
 
-    var hasCamera: Bool { !(make ?? "").isEmpty || !(model ?? "").isEmpty }
+    private func text(_ p: PhotoProperty) -> String? { if case .text(let s)? = values[p] { return s }; return nil }
+    var make: String? { text(.make) }
+    var model: String? { text(.model) }
+    var lens: String? { text(.lens) }
+    var hasCamera: Bool { make != nil || model != nil }
 
     static func read(_ url: URL) -> ExifTags? {
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
               let p = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] else { return nil }
-        let tiff = p[kCGImagePropertyTIFFDictionary] as? [CFString: Any] ?? [:]
-        let exif = p[kCGImagePropertyExifDictionary] as? [CFString: Any] ?? [:]
-        func text(_ v: Any?) -> String? {
-            let t = (v as? String)?.trimmingCharacters(in: .whitespaces)
-            return t?.isEmpty == false ? t : nil
-        }
-        return ExifTags(orientation: (p[kCGImagePropertyOrientation] as? NSNumber)?.intValue,
-                        make: text(tiff[kCGImagePropertyTIFFMake]), model: text(tiff[kCGImagePropertyTIFFModel]),
-                        lens: text(exif[kCGImagePropertyExifLensModel]))
+        return ExifTags(p)
+    }
+
+    init(_ p: [CFString: Any]) {
+        orientation = (p[kCGImagePropertyOrientation] as? NSNumber)?.intValue
+        for q in PhotoProperty.allCases { values[q] = q.read(p) }
     }
 
     enum WriteError: Error, LocalizedError {
@@ -802,27 +801,23 @@ struct ExifTags: Equatable {
         }
     }
 
-    /// Writes the tags that are given (an empty string or orientation nil leaves it; `remove` takes tags away) into a
-    /// JPEG without decoding or re-encoding its picture (ImageIO copies the image data and merges the tags). The new
-    /// file is made next to the original, read back and checked (same size in pixels, the tags as asked, a file of
-    /// about the same size), and only then swapped in atomically. The modification time is kept, so the photo stays
-    /// where it was in the day it was taken. Returns the tags the file had before, for undo.
+    /// Writes the tags that are given (`remove` takes properties away, the rest stay) into a JPEG without decoding or
+    /// re-encoding its picture (ImageIO copies the image data and merges the tags). The new file is made next to the
+    /// original, read back and checked (same size in pixels, the tags as asked, every other property and the maker's
+    /// note as they were, a file of about the same size), and only then swapped in atomically. The modification time
+    /// is kept, so the photo stays where it was in the day it was taken. Returns the tags the file had before, for undo.
     @discardableResult
-    static func write(_ url: URL, orientation: Int? = nil, make: String? = nil, model: String? = nil,
-                      lens: String? = nil, remove: Set<String> = []) throws -> ExifTags {
+    static func write(_ url: URL, orientation: Int? = nil, set: [PhotoProperty: PropertyValue] = [:],
+                      remove: Set<PhotoProperty> = []) throws -> ExifTags {
         let fm = FileManager.default
-        guard let before = read(url), let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
               let type = CGImageSourceGetType(src), (type as String) == "public.jpeg",
               let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] else { throw WriteError.unreadable }
+        let before = ExifTags(props)
         let md = CGImageMetadataCreateMutable()
-        func set(_ path: String, _ value: CFTypeRef?) {
-            CGImageMetadataSetValueWithPath(md, nil, path as CFString, value ?? (kCFNull as CFTypeRef))
-        }
-        if let o = orientation { set("tiff:Orientation", NSNumber(value: o)) }
-        if let make { set("tiff:Make", make as CFString) }
-        if let model { set("tiff:Model", model as CFString) }
-        if let lens { set("exifEX:LensModel", lens as CFString) }
-        for tag in remove { set(tag, nil) }
+        if let o = orientation { CGImageMetadataSetValueWithPath(md, nil, "tiff:Orientation" as CFString, NSNumber(value: o)) }
+        for (p, v) in set { p.put(v, into: md, current: props) }
+        for p in remove where set[p] == nil { p.put(nil, into: md, current: props) }
         let tmp = url.deletingLastPathComponent().appendingPathComponent(".fuji-keep-\(UUID().uuidString).tmp")
         defer { try? fm.removeItem(at: tmp) }
         guard let dest = CGImageDestinationCreateWithURL(tmp as CFURL, type, 1, nil) else { throw WriteError.notWritten("no destination") }
@@ -831,16 +826,23 @@ struct ExifTags: Equatable {
         guard CGImageDestinationCopyImageSource(dest, src, opts as CFDictionary, &err) else {
             throw WriteError.notWritten(err?.takeRetainedValue().localizedDescription ?? "ImageIO refused")
         }
-        // The check: the copy is a JPEG of the same size in pixels with the tags as asked.
-        guard let after = read(tmp), let csrc = CGImageSourceCreateWithURL(tmp as CFURL, nil),
+        guard let csrc = CGImageSourceCreateWithURL(tmp as CFURL, nil),
               let cprops = CGImageSourceCopyPropertiesAtIndex(csrc, 0, nil) as? [CFString: Any] else { throw WriteError.checkFailed("unreadable") }
+        let after = ExifTags(cprops)
         guard cprops[kCGImagePropertyPixelWidth] as? Int == props[kCGImagePropertyPixelWidth] as? Int,
               cprops[kCGImagePropertyPixelHeight] as? Int == props[kCGImagePropertyPixelHeight] as? Int
         else { throw WriteError.checkFailed("size in pixels changed") }
-        if let o = orientation, after.orientation != o { throw WriteError.checkFailed("orientation is \(after.orientation ?? 0), not \(o)") }
-        if let make, after.make != make { throw WriteError.checkFailed("make is not \(make)") }
-        if let model, after.model != model { throw WriteError.checkFailed("model is not \(model)") }
-        if let lens, after.lens != lens { throw WriteError.checkFailed("lens is not \(lens)") }
+        let turned = orientation ?? before.orientation ?? 1
+        guard (after.orientation ?? 1) == turned else { throw WriteError.checkFailed("orientation is \(after.orientation ?? 1), not \(turned)") }
+        for p in PhotoProperty.allCases {
+            let want = set[p] ?? (remove.contains(p) ? nil : before.values[p]), got = after.values[p]
+            guard want.map({ $0.matches(got) }) ?? (got == nil) else {
+                throw WriteError.checkFailed("\(p.title.lowercased()) is \(got.map(p.display) ?? "missing"), not \(want.map(p.display) ?? "removed")")
+            }
+        }
+        for (key, note) in props where (key as String).hasPrefix("{Maker") {
+            guard let copy = cprops[key], (note as AnyObject).isEqual(copy) else { throw WriteError.checkFailed("the maker's note changed") }
+        }
         let old = (try? fm.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
         let new = (try? fm.attributesOfItem(atPath: tmp.path)[.size] as? Int) ?? 0
         guard old > 0, new >= old - 4096, new <= old + 65_536 else { throw WriteError.checkFailed("file size \(old) became \(new)") }
@@ -849,16 +851,12 @@ struct ExifTags: Equatable {
         _ = try fm.replaceItemAt(url, withItemAt: tmp, backupItemName: nil, options: [])
         return before
     }
-}
 
-extension ExifTags {
-    /// Puts back what `write` returned: the tags as the file had them (a tag it had none of is taken away again).
-    static func restore(_ url: URL, to before: ExifTags) throws {
-        var remove: Set<String> = []
-        if before.make == nil { remove.insert("tiff:Make") }
-        if before.model == nil { remove.insert("tiff:Model") }
-        if before.lens == nil { remove.insert("exifEX:LensModel") }
-        try write(url, orientation: before.orientation ?? 1, make: before.make, model: before.model, lens: before.lens, remove: remove)
+    /// Puts back what `write` returned, for the properties that write touched (one the file had none of is taken away
+    /// again); anything else in the file stays as it is now.
+    static func restore(_ url: URL, to before: ExifTags, touched: Set<PhotoProperty>, turned: Bool) throws {
+        try write(url, orientation: turned ? before.orientation ?? 1 : nil, set: before.values.filter { touched.contains($0.key) },
+                  remove: touched.filter { before.values[$0] == nil })
     }
 }
 
@@ -872,7 +870,7 @@ final class EditGenerations: @unchecked Sendable {
     func bump(_ url: URL) { lock.lock(); byPath[url.path, default: 0] += 1; lock.unlock() }
 }
 
-/// The camera names you have typed, to pick again next time.
+/// The camera and lens names you have typed, to pick again next time.
 struct CameraList {
     let url: URL
     static var standard: CameraList { CameraList(url: AppSupport.dir.appendingPathComponent("cameras.json")) }
