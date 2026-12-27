@@ -1,0 +1,18 @@
+{
+ "cards": {
+  "32 GB card": {
+   "name": "32 GB card",
+   "phase": "uploading",
+   "title": "Don't format your 32 GB card yet",
+   "detail": "Every file is copied to this Mac and checked, so you can eject the card and take it out. 190 files still uploading to Nextcloud.",
+   "session": "32 GB card@1",
+   "updated": 1800000000.0,
+   "copied": 311,
+   "copy_total": 311,
+   "uploaded": 121,
+   "upload_total": 311,
+   "drive": "Nextcloud",
+   "note": "You can eject the card and take it out."
+  }
+ }
+}

@@ -154,7 +154,19 @@ test("loupe develops the RAW of a RAW-only photo, and labels a lone file's delet
     check(Mark.reject.label(for: s.photo("a")!) == "Delete both", "pair")
     check(Mark.reject.label(for: s.photo("b")!) == "Delete JPEG", "lone JPEG")
     check(Mark.reject.label(for: s.photo("c")!) == "Delete RAW", "lone RAW")
-    check(Mark.pick.label(for: s.photo("b")!) == "Pick", "pick unchanged")
+    check(Mark.pick.label(for: s.photo("b")!) == "Keep", "a lone file is just kept")
+}
+
+test("undo says which photo's mark it took back, and nothing for a Trash move") {
+    let d = tempDir()
+    touch(d, "A.JPG"); touch(d, "A.RAF"); touch(d, "B.JPG"); touch(d, "B.RAF")
+    let s = try session(d)
+    check(s.lastUndoneMarkID == nil, "nothing undone yet")
+    s.setMark(.pick, for: "a"); s.setMark(.reject, for: "b")
+    _ = s.undo(trasher: FakeTrash())
+    check(s.lastUndoneMarkID == "b" && s.marks["b"] == nil && s.marks["a"] == .pick, "last mark first")
+    _ = s.undo(trasher: FakeTrash())
+    check(s.lastUndoneMarkID == "a" && s.marks["a"] == nil, "then the one before")
 }
 
 test("undo a mark") {
@@ -510,7 +522,7 @@ test("a photo is left whole while Nextcloud doesn't have every file, or an uploa
     let plan = s.plan(cloud: { states[$0.lastPathComponent] })
     check(plan.items.map(\.photoID) == ["d"], "only D: \(plan.items.map(\.photoID))")
     let why = Dictionary(plan.blocked.map { ($0.photoID, $0.reason) }, uniquingKeysWith: { a, _ in a })
-    check(why["a"] == "not uploaded to Nextcloud yet" && why["c"] == "not uploaded to Nextcloud yet", "pending: \(why)")
+    check(why["a"] == "not uploaded to the cloud drive yet" && why["c"] == "not uploaded to the cloud drive yet", "pending: \(why)")
     check(why["b"]?.contains("quota") == true, "error: \(why)")
     check(s.plan(cloud: { _ in .local }).items.count == 4, "outside any cloud folder: allowed")
     check(Session.cloudBlock(nil) == nil && Session.cloudBlock(.missing) == nil, "unknown or gone: left to the other checks")
@@ -619,6 +631,16 @@ test("stacks: one entry per burst, cover is the sharpest, every shown photo in e
                 .frame("d", index: 2, count: 3, key: "b"), .stack(cover: "e", frames: ["e", "f"], key: "e"), .photo("g")],
           "open: \(o)")
     check(o.flatMap(\.photos) == shown, "open: nothing lost")
+}
+
+test("newest first: entries turned round, an open stack's frames keep their order") {
+    let bursts = [["a"], ["b", "c", "d"], ["e", "f"], ["g"]]
+    let shown = ["a", "b", "c", "d", "e", "f", "g"]
+    let c = Stacks.newestFirst(Stacks.entries(shown: shown, bursts: bursts, open: [], scores: [:]))
+    check(c.map(\.id) == ["g", "e", "b", "a"], "closed: \(c.map(\.id))")
+    check(Set(c.flatMap(\.photos)) == Set(shown), "nothing lost")
+    let o = Stacks.newestFirst(Stacks.entries(shown: shown, bursts: bursts, open: ["b"], scores: [:]))
+    check(o.map(\.id) == ["g", "e", "b", "c", "d", "a"], "open: \(o.map(\.id))")
 }
 
 test("stacks under a filter: only shown frames, a lone survivor is a plain photo, the key stays the burst's") {
@@ -847,7 +869,7 @@ test("focus area by maker: Fujifilm through ImageIO, Sony from its maker note, a
 
 test("sync summary: text and worst state") {
     check(SyncSummary([]).text == "No photos", "empty")
-    check(SyncSummary([.local, .local]).text == "Not in Nextcloud", "local")
+    check(SyncSummary([.local, .local]).text == "Not in a cloud drive", "local")
     check(SyncSummary([.uploaded, .uploaded]).text == "Nextcloud: all uploaded", "all up")
     check(SyncSummary([.uploaded, .uploading, .waiting]).text == "Nextcloud: uploading 2 of 3", "pending")
     let e = SyncSummary([.uploaded, .uploading, .error("quota")])
@@ -897,21 +919,21 @@ test("new and sorted photos: first-time baseline, progress, end of a pass, saved
     // Up to the newest marked photo, or the last move, whichever is later.
     check(Review.baseline(photos: photos, marks: ["b": .reject], lastMove: nil) == ["a", "b"], "up to the last mark")
     check(Review.baseline(photos: photos, marks: ["b": .reject], lastMove: t0.addingTimeInterval(25)) == ["a", "b", "c"], "up to the last move")
-    // Progress counts new photos looked at or marked.
-    var st = ReviewState(sorted: ["a", "b"], seen: ["c"])
+    // Progress counts new photos decided on: marked, or on To Edit. Looking at one is not a decision.
+    var st = ReviewState(sorted: ["a", "b"], toEdit: ["d"])
     let pr = Review.progress(photos: photos.map(\.id), state: st, marks: ["e": .pick, "a": .reject])
-    check(pr.done == 2 && pr.total == 3, "c seen, e marked, d not: \(pr)")
-    // End of a pass: seen and marked join the sorted; gone photos are forgotten; unseen stay new.
+    check(pr.done == 2 && pr.total == 3, "e marked, d on To Edit, c only looked at: \(pr)")
+    // End of a pass: marked and To Edit photos join the sorted; gone photos are forgotten; undecided stay new.
     st = Review.finish(st, photos: ["a", "c", "d", "e"], marked: ["e", "b"])
-    check(st.sorted == ["a", "c", "e"] && st.seen.isEmpty, "finished: \(st.sorted.sorted())")
+    check(st.sorted == ["a", "d", "e"], "finished: \(st.sorted.sorted())")
     // Saved per folder, nil when never saved.
     let dir = tempDir("review")
     let store = ReviewStore(url: dir.appendingPathComponent("sorted.json"))
     let f1 = URL(fileURLWithPath: "/photos/one"), f2 = URL(fileURLWithPath: "/photos/two")
     check(store.load(for: f1) == nil, "never saved")
     try store.save(st, for: f1)
-    try store.save(ReviewState(sorted: ["z"], seen: ["y"]), for: f2)
-    check(store.load(for: f1) == st && store.load(for: f2)?.seen == ["y"], "both folders kept")
+    try store.save(ReviewState(sorted: ["z"], toEdit: ["y"]), for: f2)
+    check(store.load(for: f1) == st && store.load(for: f2)?.toEdit == ["y"], "both folders kept")
 }
 
 test("the last move to the Trash from a folder, from the trash log") {
@@ -935,8 +957,8 @@ test("photos to edit: kept with the sorted state, edited once an edit file sits 
     check(Review.isEdited(p), "Affinity document")
     // A file saved before the edit list existed still reads.
     let old = try JSONDecoder().decode(ReviewState.self, from: Data(#"{"sorted":["a"],"seen":["b"]}"#.utf8))
-    check(old.sorted == ["a"] && old.seen == ["b"] && old.toEdit.isEmpty, "older file")
-    let st = Review.finish(ReviewState(sorted: [], seen: ["a"], toEdit: ["a", "b"]), photos: ["a", "b"], marked: [])
+    check(old.sorted == ["a"] && old.toEdit.isEmpty, "older file, its list of looked-at photos ignored")
+    let st = Review.finish(ReviewState(sorted: [], toEdit: ["a", "b"]), photos: ["a", "b"], marked: [])
     check(st.toEdit == ["a", "b"], "the end of a pass keeps the photos to edit")
 }
 
@@ -952,8 +974,224 @@ test("a damaged sorted.json keeps what still reads, is copied aside, and the end
     check(aside.count == 1, "copied aside before anything is written: \(aside)")
     try Data("not json".utf8).write(to: url)
     check(store.load(for: URL(fileURLWithPath: "/photos/one")) == nil, "unreadable: nothing, not a crash")
-    let st = Review.finish(ReviewState(sorted: [], seen: [], toEdit: ["a", "gone"]), photos: ["a"], marked: [])
+    let st = Review.finish(ReviewState(sorted: [], toEdit: ["a", "gone"]), photos: ["a"], marked: [])
     check(st.toEdit == ["a"], "a To Edit photo no longer in the folder is dropped: \(st.toEdit)")
+}
+
+// MARK: - Several photos at once
+
+test("marks on a selection are one step: one undo takes the whole batch back, To Edit ids listed") {
+    let d = tempDir()
+    for n in ["A", "B", "C"] { touch(d, "\(n).JPG"); touch(d, "\(n).RAF") }
+    touch(d, "D.JPG")
+    let s = try session(d)
+    s.setMark(.pick, for: "a")
+    let changed = s.setMarks([("a", .reject), ("b", .reject), ("c", .reject), ("d", .reject), ("a", .pick)])
+    check(changed == ["a", "b", "c", "d"], "each photo once, in order, the first change wins: \(changed)")
+    check(["a", "b", "c", "d"].allSatisfy { s.marks[$0] == .reject }, "all marked")
+    _ = s.undo(trasher: FakeTrash())
+    check(s.marks["a"] == .pick && s.marks["b"] == nil && s.marks["c"] == nil && s.marks["d"] == nil, "one undo, all back: \(s.marks)")
+    check(s.lastUndoneMarkIDs == ["a", "b", "c", "d"] && s.lastUndoneMarkID == nil, "batch ids: \(s.lastUndoneMarkIDs)")
+    _ = s.undo(trasher: FakeTrash())
+    check(s.marks.isEmpty && s.lastUndoneMarkIDs == ["a"], "then the single mark before it")
+    check(!s.canUndo, "nothing left")
+}
+
+test("a batch skips what doesn't apply, records no empty step, and moves nothing") {
+    let d = tempDir()
+    let aj = touch(d, "A.JPG"), ar = touch(d, "A.RAF"), bj = touch(d, "B.JPG"), cr = touch(d, "C.RAF")
+    let s = try session(d)
+    let changed = s.setMarks([("a", .rawOnly), ("b", .rawOnly), ("c", .jpegOnly), ("gone", .pick)])
+    check(changed == ["a"], "keep-one-half only on the pair: \(changed)")
+    check(s.marks == ["a": .rawOnly], "\(s.marks)")
+    check(s.setMarks([("b", .rawOnly)]).isEmpty, "nothing applies")
+    _ = s.undo(trasher: FakeTrash())
+    check(s.marks.isEmpty && !s.canUndo, "the empty batch left no step of its own")
+    _ = s.setMarks([("a", .reject), ("b", .reject), ("c", .reject)])
+    check([aj, ar, bj, cr].allSatisfy(exists), "marking never moves a file")
+    check(Set(s.plan().items.map(\.photoID)) == ["a", "b", "c"], "the Trash plan lists every one of them")
+}
+
+test("batch marks are saved like single ones and survive a reload") {
+    let d = tempDir()
+    touch(d, "A.JPG"); touch(d, "A.RAF"); touch(d, "B.JPG"); touch(d, "B.RAF")
+    let s = try session(d)
+    _ = s.setMarks([("a", .jpegOnly), ("b", .pick)])
+    let again = Session(folder: d, saved: s.saved)
+    try again.reload(importerHome: importerHome(pending: []))
+    check(again.marks == ["a": .jpegOnly, "b": .pick], "\(again.marks)")
+}
+
+func ph(_ id: String, jpeg: Bool = true, raw: Bool = true) -> Photo {
+    Photo(id: id, stem: id.uppercased(), jpeg: jpeg ? URL(fileURLWithPath: "/x/\(id).JPG") : nil,
+          raw: raw ? URL(fileURLWithPath: "/x/\(id).RAF") : nil, date: Date())
+}
+
+test("bulk plan: sets the mark on all, clears it when all have it, skips lone files for J and R") {
+    let ps = [ph("a"), ph("b"), ph("c", raw: false), ph("d", jpeg: false)]
+    var p = Bulk.plan(.rawOnly, photos: ps, marks: ["a": .pick])
+    check(p.changes == [.init(id: "a", mark: .rawOnly), .init(id: "b", mark: .rawOnly)] && !p.clears, "\(p.changes)")
+    check(p.skipped == ["c", "d"], "lone JPEG and lone RAW are skipped: \(p.skipped)")
+    p = Bulk.plan(.rawOnly, photos: ps, marks: ["a": .rawOnly, "b": .rawOnly])
+    check(p.clears && p.changes == [.init(id: "a", mark: nil), .init(id: "b", mark: nil)], "same key again clears: \(p.changes)")
+    p = Bulk.plan(.reject, photos: ps, marks: ["a": .reject])
+    check(p.changes.map(\.id) == ["b", "c", "d"] && p.skipped.isEmpty && !p.clears, "only what changes: \(p.changes)")
+    p = Bulk.plan(nil, photos: ps, marks: ["b": .pick, "d": .reject, "z": .pick])
+    check(p.changes == [.init(id: "b", mark: nil), .init(id: "d", mark: nil)], "U clears only the selection's marks: \(p.changes)")
+    p = Bulk.plan(.jpegOnly, photos: [ph("c", raw: false)], marks: [:])
+    check(p.changes.isEmpty && p.skipped == ["c"] && !p.clears, "nothing to do: \(p)")
+}
+
+test("bulk selection: a closed stack stands for all its frames; open frames and covers that changed") {
+    let entries: [Stacks.Entry] = [.photo("a"), .stack(cover: "c2", frames: ["c1", "c2", "c3"], key: "c1"), .photo("d"),
+                                   .frame("e1", index: 0, count: 2, key: "e1"), .frame("e2", index: 1, count: 2, key: "e1")]
+    check(Bulk.photos(selected: ["a", "c2"], entries: entries) == ["a", "c1", "c2", "c3"], "stack expands, grid order")
+    check(Bulk.photos(selected: ["c1", "e2"], entries: entries) == ["c1", "c2", "c3", "e2"], "an old cover id still finds its stack; an open frame is itself")
+    check(Bulk.photos(selected: [], entries: entries).isEmpty, "nothing selected")
+    check(Bulk.normalized(["c1", "a", "gone"], entries: entries) == ["c2", "a"], "by entry id as it is now, gone ones dropped")
+    let h = Bulk.hidden(selected: ["a", "c2"], entries: entries)
+    check(h.frames == 2 && h.stacks == 1, "two frames hidden under one cover: \(h)")
+}
+
+test("bulk range: from the anchor to the clicked entry, either way") {
+    let ids = ["a", "b", "c", "d", "e"]
+    check(Bulk.range(from: "b", to: "d", in: ids) == ["b", "c", "d"], "forward")
+    check(Bulk.range(from: "d", to: "a", in: ids) == ["a", "b", "c", "d"], "backward")
+    check(Bulk.range(from: "c", to: "c", in: ids) == ["c"], "itself")
+    check(Bulk.range(from: "gone", to: "c", in: ids) == ["c"], "anchor no longer shown")
+    check(Bulk.range(from: "a", to: "gone", in: ids).isEmpty, "target not shown")
+}
+
+test("bulk E: adds what can be edited, removes when all are on it, leaves Delete both out") {
+    var r = Bulk.edit(photos: ["a", "b", "c"], marks: ["c": .reject], toEdit: ["a"])
+    check(r.add == ["b"] && r.remove.isEmpty && r.skipped == ["c"], "\(r)")
+    r = Bulk.edit(photos: ["a", "b", "c"], marks: ["c": .reject], toEdit: ["a", "b"])
+    check(r.add.isEmpty && r.remove == ["a", "b"] && r.skipped == ["c"], "\(r)")
+    r = Bulk.edit(photos: ["c"], marks: ["c": .reject], toEdit: [])
+    check(r.add.isEmpty && r.remove.isEmpty && r.skipped == ["c"], "only a deleted one: nothing")
+}
+
+test("To Edit follows a mark the same way for one photo and a batch") {
+    check(EditFollow.after(target: .reject, previous: nil, editing: true, auto: false) == (false, false), "delete takes it off")
+    check(EditFollow.after(target: .rawOnly, previous: nil, editing: false, auto: false) == (true, true), "RAW only adds it, as R's")
+    check(EditFollow.after(target: .rawOnly, previous: nil, editing: true, auto: false) == (true, false), "already yours: stays yours")
+    check(EditFollow.after(target: nil, previous: .rawOnly, editing: true, auto: true) == (false, false), "R going takes off what R added")
+    check(EditFollow.after(target: nil, previous: .rawOnly, editing: true, auto: false) == (false, false), "clearing the mark takes To Edit off too: it is a flag on a kept photo")
+    check(EditFollow.after(target: nil, previous: .pick, editing: true, auto: false) == (false, false), "so does clearing Keep Both")
+    check(EditFollow.after(target: .jpegOnly, previous: .pick, editing: true, auto: false) == (true, false), "another keep leaves your To Edit")
+    check(EditFollow.after(target: .pick, previous: nil, editing: false, auto: false) == (false, false), "pick: no change")
+}
+
+test("keep one of a burst: the frame becomes a pick, the others Delete both, earlier choices stay") {
+    let burst = ["a", "b", "c", "d", "e"]
+    var r = Bulk.keepOne("c", in: burst, marks: [:])
+    check(r.changes == [.init(id: "c", mark: .pick), .init(id: "a", mark: .reject), .init(id: "b", mark: .reject),
+                        .init(id: "d", mark: .reject), .init(id: "e", mark: .reject)], "\(r)")
+    check(r.removing == ["a", "b", "d", "e"] && r.left.isEmpty, "\(r)")
+    r = Bulk.keepOne("c", in: burst, marks: ["a": .pick, "b": .reject, "d": .jpegOnly, "e": .rawOnly, "c": .rawOnly])
+    check(r.left == ["a", "d", "e"], "picks and Keep JPEG / RAW stay: \(r)")
+    check(r.changes == [.init(id: "c", mark: .pick)] && r.removing == ["b"], "\(r)")
+    r = Bulk.keepOne("c", in: burst, marks: [:], toEdit: ["b", "d"])
+    check(r.left == ["b", "d"] && r.removing == ["a", "e"], "photos on To Edit stay: \(r)")
+    check(r.changes == [.init(id: "c", mark: .pick), .init(id: "a", mark: .reject), .init(id: "e", mark: .reject)], "\(r)")
+    r = Bulk.keepOne("c", in: burst, marks: ["c": .pick, "a": .reject, "b": .reject, "d": .reject, "e": .reject])
+    check(r.changes.isEmpty && r.removing.count == 4, "nothing left to do: \(r)")
+    check(Bulk.keepOne("c", in: ["c"], marks: [:]).changes == [.init(id: "c", mark: .pick)], "a lone frame")
+}
+
+test("keep one of a burst is one undo step in a session") {
+    let d = tempDir()
+    for n in ["A", "B", "C"] { touch(d, "\(n).JPG"); touch(d, "\(n).RAF") }
+    let s = try session(d)
+    let plan = Bulk.keepOne("b", in: ["a", "b", "c"], marks: s.marks)
+    let changed = s.setMarks(plan.changes.map { (id: $0.id, mark: $0.mark) })
+    check(changed.count == 3 && s.marks["b"] == .pick && s.marks["a"] == .reject && s.marks["c"] == .reject, "\(s.marks)")
+    _ = s.undo(trasher: FakeTrash())
+    check(s.marks.isEmpty, "one undo takes all three back: \(s.marks)")
+}
+
+test("only Delete both keeps nothing; adopting To Edit photos gives Keep Both, never a Trash mark, no undo step") {
+    check(Mark.pick.keeps && Mark.jpegOnly.keeps && Mark.rawOnly.keeps && !Mark.reject.keeps, "keeps")
+    let d = tempDir()
+    for n in ["A", "B", "C"] { touch(d, "\(n).JPG"); touch(d, "\(n).RAF") }
+    let s = try session(d)
+    s.setMark(.reject, for: "c")
+    let done = s.adoptKeeps(["a", "c", "gone"])
+    check(done == ["a"] && s.marks["a"] == .pick && s.marks["c"] == .reject && s.marks["b"] == nil, "only the unmarked one: \(s.marks)")
+    _ = s.undo(trasher: FakeTrash())
+    check(s.marks["c"] == nil && s.marks["a"] == .pick, "the one undo step is the Delete both, not the adoption: \(s.marks)")
+    check(s.saved.values.contains { $0.mark == .pick }, "saved with the others")
+    check(!s.plan().items.contains { $0.photoID == "a" }, "Keep Both moves nothing")
+}
+
+test("keep keys: a full stop keeps whatever Shift says (AZERTY), only Shift-K and Shift-P keep one frame") {
+    check(KeepKey.action(characters: "k", shift: false) == .keep && KeepKey.action(characters: "p", shift: false) == .keep, "K, P keep")
+    check(KeepKey.action(characters: "K", shift: true) == .keepOnlyThisFrame && KeepKey.action(characters: "P", shift: true) == .keepOnlyThisFrame, "⇧K, ⇧P")
+    check(KeepKey.action(characters: ".", shift: false) == .keep && KeepKey.action(characters: ".", shift: true) == .keep, "a full stop is always a plain keep")
+    check(KeepKey.action(characters: "x", shift: false) == nil, "other keys are not this group's")
+}
+
+test("status names: a few, then how many more") {
+    check(Bulk.names(["A"]) == "A" && Bulk.names(["A", "B"]) == "A and B", "\(Bulk.names(["A", "B"]))")
+    check(Bulk.names(["A", "B", "C"]) == "A, B and C", Bulk.names(["A", "B", "C"]))
+    check(Bulk.names(["A", "B", "C", "D", "E"]) == "A, B, C and 2 more", Bulk.names(["A", "B", "C", "D", "E"]))
+}
+
+test("cloud drives: CloudStorage providers and iCloud Drive count, other folders don't") {
+    let h = "/Users/someone"
+    check(CloudDrive.root("\(h)/Library/CloudStorage/Nextcloud-cloud.example.org/Photos/2026")
+          == "\(h)/Library/CloudStorage/Nextcloud-cloud.example.org", "nextcloud root")
+    check(CloudDrive.root("\(h)/Library/Mobile Documents/com~apple~CloudDocs/Photos")
+          == "\(h)/Library/Mobile Documents/com~apple~CloudDocs", "icloud root")
+    check(CloudDrive.contains("\(h)/Library/Mobile Documents/com~apple~CloudDocs/Photos/"), "trailing slash")
+    check(!CloudDrive.contains("\(h)/Pictures/Fuji"), "plain folder")
+    check(!CloudDrive.contains("\(h)/Library/CloudStorage"), "the CloudStorage folder itself is no drive")
+    check(!CloudDrive.contains("/Volumes/CloudStorage/Photos"), "a folder merely named CloudStorage")
+    check(CloudDrive.name("\(h)/Library/CloudStorage/Nextcloud-cloud.example.org/Photos") == "Nextcloud", "nextcloud name")
+    check(CloudDrive.name("\(h)/Library/CloudStorage/GoogleDrive-a@b.c/My Drive/P") == "Google Drive", "google name")
+    check(CloudDrive.name("\(h)/Library/CloudStorage/Dropbox/P") == "Dropbox", "dropbox name")
+    check(CloudDrive.name("\(h)/Library/CloudStorage/OneDrive-Personal/P") == "OneDrive", "onedrive name")
+    check(CloudDrive.name("\(h)/Library/Mobile Documents/com~apple~CloudDocs/P") == "iCloud Drive", "icloud name")
+    check(CloudDrive.name("\(h)/Pictures") == nil, "no name outside")
+}
+
+test("scroll label: day, month or year by how long the library is") {
+    let cal = Calendar(identifier: .gregorian)
+    let now = cal.date(from: DateComponents(year: 2026, month: 12, day: 14))!
+    func d(_ y: Int, _ m: Int, _ day: Int) -> Date { cal.date(from: DateComponents(year: y, month: m, day: day))! }
+    let en = Locale(identifier: "en_US")
+    check(ScrubLabel.grain(from: d(2026, 12, 1), to: d(2026, 12, 14)) == .day, "two weeks: days")
+    check(ScrubLabel.grain(from: d(2026, 6, 1), to: d(2026, 12, 14)) == .month, "half a year: months")
+    check(ScrubLabel.grain(from: d(2020, 1, 1), to: d(2026, 12, 14)) == .year, "six years: years")
+    check(ScrubLabel.text(d(2026, 12, 3), grain: .day, now: now, calendar: cal, locale: en) == "Dec 3", ScrubLabel.text(d(2026, 12, 3), grain: .day, now: now, calendar: cal, locale: en))
+    check(ScrubLabel.text(d(2025, 12, 3), grain: .day, now: now, calendar: cal, locale: en) == "Dec 3, 2025", "an older day names its year")
+    check(ScrubLabel.text(d(2026, 3, 9), grain: .month, now: now, calendar: cal, locale: en) == "Mar 2026", ScrubLabel.text(d(2026, 3, 9), grain: .month, now: now, calendar: cal, locale: en))
+    check(ScrubLabel.text(d(2021, 3, 9), grain: .year, now: now, calendar: cal, locale: en) == "2021", "year")
+}
+
+test("scroll index: the date at a share of the way down; headings take a neighbour's date") {
+    let cal = Calendar(identifier: .gregorian)
+    let now = cal.date(from: DateComponents(year: 2026, month: 12, day: 14))!
+    func d(_ day: Int) -> Date { cal.date(from: DateComponents(year: 2026, month: 12, day: day))! }
+    let en = Locale(identifier: "en_US")
+    let idx = ScrubIndex([(40, nil), (100, d(1)), (100, d(1)), (40, nil), (100, d(5)), (100, d(9))])
+    check(idx.date(at: 0) == d(1), "top: the heading takes the next row's date")
+    check(idx.date(at: 0.5) == d(5), "middle")
+    check(idx.date(at: 1) == d(9), "bottom")
+    check(idx.date(at: 7) == d(9) && idx.date(at: -3) == d(1), "outside 0...1 stays on the grid")
+    check(idx.label(at: 0.5, now: now, calendar: cal, locale: en) == "Dec 5", idx.label(at: 0.5, now: now, calendar: cal, locale: en) ?? "nil")
+    check(ScrubIndex([(100, d(2)), (100, d(2))]).label(at: 0.5, now: now, calendar: cal, locale: en) == nil, "one day: nothing to tell apart")
+    check(ScrubIndex([]).label(at: 0.5) == nil && ScrubIndex([(10, nil)]).label(at: 0.5) == nil, "no rows or dates")
+}
+
+test("scroll thumb: position follows the offset and stays inside the view") {
+    check(ScrollThumb.fraction(offset: 0, content: 4000, view: 800) == 0, "top")
+    check(ScrollThumb.fraction(offset: 3200, content: 4000, view: 800) == 1, "bottom")
+    check(ScrollThumb.fraction(offset: 9999, content: 4000, view: 800) == 1 && ScrollThumb.fraction(offset: -50, content: 4000, view: 800) == 0, "rubber band")
+    check(ScrollThumb.fraction(offset: 10, content: 500, view: 800) == 0, "nothing to scroll")
+    let top = ScrollThumb.center(offset: 0, content: 4000, view: 800), bottom = ScrollThumb.center(offset: 3200, content: 4000, view: 800)
+    check(abs(top - 80) < 0.01 && abs(bottom - 720) < 0.01, "ends: \(top) \(bottom)")
+    check(ScrollThumb.center(offset: 0, content: 400_000, view: 800) == 14, "minimum thumb length")
 }
 
 try? fm.removeItem(at: runRoot)

@@ -1,0 +1,179 @@
+# Before/after screenshots of Fuji Keep (and the Fuji Import alert) for a pull request that changes them, on macOS 27
+# with the Xcode 27 SDK. Demo library only: generated photos, nothing real. The pictures are an artifact of the run.
+name: Screenshots
+
+on:
+  pull_request:
+    paths: ['cull/**', 'app/**', 'tests/status-demo.py', 'tests/status-fixtures/**', '.github/workflows/screenshots.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: screenshots-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  screenshots:
+    name: Fuji Keep screenshots (macOS 27)
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Tool versions
+        run: sw_vers; swiftc --version; system_profiler SPDisplaysDataType | grep -i resolution || true
+      - name: Build this branch (left in cull/build, not installed)
+        run: cull/build.sh
+      - name: Core tests on macOS 27
+        run: cull/build.sh test
+      - name: Build the base branch, for "before"
+        if: github.event_name == 'pull_request'
+        run: |
+          git worktree add "$RUNNER_TEMP/before" "${{ github.event.pull_request.base.sha }}"
+          "$RUNNER_TEMP/before/cull/build.sh"
+      - name: Screenshots, after
+        run: cull/snapshots.sh "cull/build/Fuji Keep.app" "$RUNNER_TEMP/shots/after" new
+      - name: Screenshots, before
+        if: github.event_name == 'pull_request'
+        # the base branch may still call its app Fuji Cull
+        run: cull/snapshots.sh "$(ls -d "$RUNNER_TEMP"/before/cull/build/*.app | head -n 1)" "$RUNNER_TEMP/shots/before"
+      - name: Fuji Import alert, drawn by itself
+        run: |
+          # A throwaway bundle in the runner's temp folder, laid out as install.sh makes it, so the alert has its icon.
+          app="$RUNNER_TEMP/Fuji Import.app"; mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+          app/compile.sh "$app/Contents/MacOS/Fuji Import"
+          swift app/make_icon.swift "$RUNNER_TEMP/AppIcon.iconset" && iconutil -c icns "$RUNNER_TEMP/AppIcon.iconset" -o "$app/Contents/Resources/AppIcon.icns" || true
+          printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' '<plist version="1.0"><dict>' \
+            '<key>CFBundleIdentifier</key><string>local.fuji-import.ci</string>' '<key>CFBundleName</key><string>Fuji Import</string>' \
+            '<key>CFBundleExecutable</key><string>Fuji Import</string>' '<key>CFBundleIconFile</key><string>AppIcon</string>' \
+            '<key>CFBundlePackageType</key><string>APPL</string>' '<key>LSUIElement</key><true/>' '</dict></plist>' > "$app/Contents/Info.plist"
+          # The settings window reads its two choices from the importer: a stand-in that answers --settings.
+          echo 'import json, sys; "--settings" in sys.argv and print(json.dumps({"eject": "copied", "after_import": "button"}))' > "$RUNNER_TEMP/stub.py"
+          snap() {   # snap OUT.png ARGS…: one window, drawn by itself; macOS has no timeout(1), so stop it after 30 s
+            out=$1; shift
+            FUJI_IMPORT_SCRIPT="$RUNNER_TEMP/stub.py" FUJI_IMPORT_SNAPSHOT="$out" "$@" &
+            pid=$!
+            for _ in $(seq 1 30); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+            kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
+          }
+          bin="$app/Contents/MacOS/Fuji Import"   # inside its bundle, so windows find the bundle's icon
+          snap "$RUNNER_TEMP/shots/after/import-alert-light.png" "$bin" alert \
+            "Don't format your 32 GB card" "It was taken out with 12 of 240 files not copied yet. Insert it again to finish."
+          snap "$RUNNER_TEMP/shots/after/import-settings-light.png" "$bin" settings
+          FUJI_IMPORT_SNAPSHOT_APPEARANCE=dark snap "$RUNNER_TEMP/shots/after/import-settings-dark.png" "$bin" settings
+          if [ -d "$RUNNER_TEMP/before/app" ]; then   # the base branch's window, for comparison
+            swiftc -O "$RUNNER_TEMP/before/app/main.swift" -o "$bin" && \
+              snap "$RUNNER_TEMP/shots/before/import-settings-light.png" "$bin" settings
+          fi
+          ls "$RUNNER_TEMP/shots/after" "$RUNNER_TEMP/shots/before" 2>/dev/null | grep import || echo "no Fuji Import picture"
+      - name: Widget states, drawn by themselves (made-up photos and numbers)
+        run: |
+          swiftc -O -parse-as-library cull/widget/CountsView.swift cull/widget/Preview.swift -o "$RUNNER_TEMP/widget-preview"
+          "$RUNNER_TEMP/widget-preview" render "$RUNNER_TEMP/shots/after/widgets"
+      - name: Pictures in the log too (JPEG, base64 in chunks), for reviewers who can't download artifacts
+        run: |
+          cd "$RUNNER_TEMP/shots"
+          find . -name '*.png' | sort | while read -r f; do
+            j="${f%.png}.jpg"
+            sips -s format jpeg -s formatOptions 82 -Z 1800 "$f" --out "$j" >/dev/null 2>&1 || continue
+            base64 -i "$j" | tr -d '\n' | fold -w 60000 | awk -v n="$f" '{ print "IMG " n " " NR " " $0 }'
+          done
+          echo "IMG-END"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: ${{ runner.temp }}/shots
+          retention-days: 30
+
+  import-status:
+    name: Fuji Import progress window and live activity (macOS 27)
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - name: Progress window in each state, drawn by itself (made-up cards)
+        run: |
+          # A throwaway bundle in the runner's temp folder, as install.sh lays it out; tests/status-fixtures hold the cards.
+          app="$RUNNER_TEMP/Fuji Import.app"; mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+          app/compile.sh "$app/Contents/MacOS/Fuji Import"
+          printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' '<plist version="1.0"><dict>' \
+            '<key>CFBundleIdentifier</key><string>local.fuji-import.ci</string>' '<key>CFBundleName</key><string>Fuji Import</string>' \
+            '<key>CFBundleExecutable</key><string>Fuji Import</string>' \
+            '<key>CFBundlePackageType</key><string>APPL</string>' '<key>LSUIElement</key><true/>' '</dict></plist>' > "$app/Contents/Info.plist"
+          tests/status-shots.sh "$app" "$RUNNER_TEMP/shots/status"
+      - name: One live activity for several cards says what it should (made-up cards)
+        run: |
+          bin="$RUNNER_TEMP/Fuji Import.app/Contents/MacOS/Fuji Import"
+          say() { FUJI_IMPORT_STATUS="tests/status-fixtures/$1.json" "$bin" together; }
+          say two-cards | tee /dev/stderr | grep -qx 'phase=copying title=Copying and uploading done=437 total=718 cards=2 lanes=copy:5/48,up:121/311,queued:0'
+          say three-cards-one-waiting | tee /dev/stderr | grep -qx 'phase=copying title=Copying and uploading done=437 total=1142 cards=3 lanes=copy:5/48,up:121/311,queued:1'
+          say copying | tee /dev/stderr | grep -q 'done=- total=- cards=-'      # one card on its own: passed through
+          say safe | tee /dev/stderr | grep -q '^phase=safe '
+          say problem | tee /dev/stderr | grep -q '^phase=problem '
+          # a problem on one card is shown while another card is still copying
+          say problem-while-copying | tee /dev/stderr | grep -q '^phase=problem title=Check before formatting your 32 GB card '
+          # every card safe: safe; one only uploaded: "fully uploaded", never safe
+          say cards-both-safe | tee /dev/stderr | grep -qx 'phase=safe title=Your 2 cards are safe to format done=- total=- cards=-'
+          say cards-safe-and-uploaded | tee /dev/stderr | grep -qx 'phase=uploaded title=Your 2 cards are fully uploaded done=- total=- cards=-'
+          # one copying, one in line, one finished: the ring counts all three, the finished one in full
+          say copying-waiting-and-finished | tee /dev/stderr | grep -qx 'phase=copying title=Copying your 64 GB card done=627 total=1142 cards=2 lanes=copy:5/48,up:-,queued:1'
+          # a card in line that nobody has touched for a while is not counted
+          say copying-stale-waiting | tee /dev/stderr | grep -q 'done=- total=- cards=-'
+      - name: Live activity in each state, drawn by itself (made-up cards)
+        run: |
+          swiftc -O -parse-as-library app/StageViews.swift app/widget/ActivityViews.swift app/widget/Preview.swift -o "$RUNNER_TEMP/activity-preview"
+          "$RUNNER_TEMP/activity-preview" "$RUNNER_TEMP/shots/activity"
+      - name: The live activity's extension builds (when this SDK has ActivityKit for macOS)
+        run: |
+          cd app/widget
+          swiftc -O -target "$(uname -m)-apple-macos27.3" -parse-as-library -application-extension -module-name FujiImportActivity \
+            -Xlinker -e -Xlinker _NSExtensionMain ../ImportActivityAttributes.swift ../StageViews.swift ActivityViews.swift \
+            ImportActivityWidget.swift -o "$RUNNER_TEMP/FujiImportActivity" || echo "::warning::extension did not build (SDK without ActivityKit?)"
+      - name: Pictures in the log too (PNG, base64 in chunks), for reviewers who can't download artifacts
+        run: |
+          cd "$RUNNER_TEMP/shots"
+          find . -name '*.png' | sort | while read -r f; do
+            base64 -i "$f" | tr -d '\n' | fold -w 60000 | awk -v n="$f" '{ print "IMG " n " " NR " " $0 }'
+          done
+          echo "IMG-END"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: import-status
+          path: ${{ runner.temp }}/shots
+          retention-days: 30
+
+  film-several-cards:
+    name: Fuji Import with several cards, filmed (macOS 27, made-up cards)
+    runs-on: xcode-27
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build
+        run: |
+          # Motion on (the runner has Reduce Motion on, which would turn the window's animation off).
+          defaults write com.apple.universalaccess reduceMotion -bool false || sudo defaults write "$HOME/Library/Preferences/com.apple.universalaccess" reduceMotion -bool false || true
+          defaults write com.apple.Accessibility ReduceMotionEnabled -bool false || true
+          killall cfprefsd universalaccessd || true; sleep 2
+          app/dev-bundle.sh "$RUNNER_TEMP/Fuji Import.app"
+      - name: A sharp (2x) screen
+        run: |
+          clang -fobjc-arc -framework AppKit -framework CoreGraphics tools/hidpi.m -o "$RUNNER_TEMP/hidpi"
+          (nohup "$RUNNER_TEMP/hidpi" > "$RUNNER_TEMP/hidpi.log" 2>&1 &)
+          sleep 5; cat "$RUNNER_TEMP/hidpi.log"
+      - name: Film three cards in a row, light then dark
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          export DEMO_SEVERAL=1 DEMO_DELAY=0.22
+          FUJI_IMPORT_APPEARANCE=light tests/status-film.sh "$RUNNER_TEMP/Fuji Import.app" "$RUNNER_TEMP/out/several-light.mov" 40
+          FUJI_IMPORT_APPEARANCE=dark tests/status-film.sh "$RUNNER_TEMP/Fuji Import.app" "$RUNNER_TEMP/out/several-dark.mov" 40
+      - name: Films in the log (base64 in chunks)
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP/out"
+          for f in $(find . -type f -size -30M | sort); do
+            base64 -i "$f" | tr -d '\n' | fold -w 60000 | awk -v n="$f" '{ print "IMG " n " " NR " " $0 }'
+          done
+          echo "IMG-END"

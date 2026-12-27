@@ -49,9 +49,9 @@ rm -f "$T/home/imported.txt"; rm -f "$T"/dest/*
 # Slow enough that the import outlasts the forced detach, which takes about 10 s on GitHub's macOS VMs.
 FUJI_IMPORT_TEST_DELAY=0.4 /usr/bin/python3 fuji_import.py >> "$T/out.log" 2>&1 & P=$!; wait_files 5
 hdiutil detach -force -quiet "$CARD"; wait $P; rc=$?
-grep -q "removed during import" "$T/home/import.log" && ok "removal reported (exit $rc)" || bad "removal not reported"
+grep -q "taken out with" "$T/home/import.log" && ok "removal reported (exit $rc)" || bad "removal not reported"
 [ "$(state)" = incomplete ] && ok "card state: not fully imported" || bad "incomplete card state is $(state)"
-tail -n +$((L+1)) "$T/home/import.log" | grep -q "is safe to format" && bad "incomplete card called safe" || ok "never called safe to format"
+tail -n +$((L+1)) "$T/home/import.log" | grep -q "safe to format" && bad "incomplete card called safe" || ok "never called safe to format"
 hdiutil attach -quiet -nobrowse -mountpoint "$CARD" "$T/card.dmg" 2>/dev/null; run
 verify && ok "reinsert finished the import, all copies identical" || bad "data mismatch after removal"
 
@@ -68,7 +68,7 @@ echo "5. Destination missing (cloud drive gone)"
 mv "$T/dest" "$T/dest-away"; echo "x" > "$CARD/DCIM/100_FUJI/LATE.JPG"
 FUJI_IMPORT_HOME="$T/home" /usr/bin/python3 - <<'PY' >/dev/null 2>&1
 import json,os; p=os.environ["FUJI_IMPORT_HOME"]+"/config.json"; c=json.load(open(p))
-c["destination"]="/x/Library/CloudStorage/Gone/Elliot"; json.dump(c,open(p,"w"))
+c["destination"]="/x/Library/CloudStorage/Nextcloud-gone/Elliot"; json.dump(c,open(p,"w"))
 PY
 run; grep -q "Nextcloud is unavailable" "$T/home/import.log" && ok "reported, nothing written" || bad "not reported"
 [ "$(state)" = incomplete ] && ok "card with a new photo is no longer safe" || bad "card state is $(state)"
@@ -77,7 +77,7 @@ grep -q "LATE.JPG" "$T/home/imported.txt" && bad "marked imported without copy" 
 echo "6. Upload confirmation (local folder counts as final)"
 mv "$T/dest-away" "$T/dest"; echo '{"destination":"'"$T/dest"'","extensions":["jpg","raf"]}' > "$T/home/config.json"
 run; run --check; grep -q "is safe to format" "$T/home/import.log" && ok "safe-to-format reported" || bad "no confirmation"
-grep "is safe to format" "$T/home/import.log" | grep -q "All your files have been backed up to Nextcloud. Last photo: .*, " \
+grep "is safe to format" "$T/home/import.log" | grep -q "Every file is on .*\. Last photo: .*, " \
   && ok "safe message names the last photo to check in playback" || bad "safe message lacks last photo"
 [ "$(state)" = safe ] && ok "card state: safe" || bad "card state is $(state)"
 
@@ -88,7 +88,7 @@ run; [ "$(state)" = "safe safe" ] && ok "tracked as two separate cards" || bad "
 [ "$(cardstate 101-0500)" = safe ] && [ "$(cardstate 100-0001)" = safe ] && ok "both identified by their photos" || bad "cards mixed up"
 grep -q "Last photo: 101-0501" "$T/home/import.log" && ok "card B's message names its own last photo" || bad "card B message wrong"
 echo b3 > "$CARD2/DCIM/101_FUJI/DSCF0502.JPG"; cp "$T/home/config.json" "$T/config.ok"
-/usr/bin/python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); c["destination"]="/x/Library/CloudStorage/Gone/Elliot"; json.dump(c,open(sys.argv[1],"w"))' "$T/home/config.json"; run
+/usr/bin/python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); c["destination"]="/x/Library/CloudStorage/Nextcloud-gone/Elliot"; json.dump(c,open(sys.argv[1],"w"))' "$T/home/config.json"; run
 [ "$(cardstate 101-0500)" = incomplete ] && ok "new photo on card B makes only B unsafe" || bad "card B state wrong"
 [ "$(state)" = "incomplete safe" ] && ok "card A still safe" || bad "card states: $(state)"
 cp "$T/config.ok" "$T/home/config.json"; run
@@ -104,7 +104,7 @@ a = next(r for r in f.read_cards().values() if r["first"] == "100-0001"); print(
 [ "$(cat "$T/ej")" = "None" ] && [ -d "$CARD/DCIM" ] && ok "another card at the same place is not ejected" || bad "wrong card ejected"
 hdiutil detach -force -quiet "$CARD"; hdiutil attach -quiet -nobrowse -mountpoint "$CARD" "$T/card.dmg" 2>/dev/null
 echo "one more" > "$CARD/DCIM/100_FUJI/DSCF0013.JPG"; run
-[ ! -d "$CARD/DCIM" ] && grep -q "safe to format. It has been ejected: you can take it out. All your files have been backed up to Nextcloud." "$T/home/import.log" \
+[ ! -d "$CARD/DCIM" ] && grep -q "safe to format. Ejected, you can take it out. Every file is on " "$T/home/import.log" \
   && ok "card ejected after its upload was confirmed" || bad "card not ejected"
 
 
@@ -118,14 +118,14 @@ hdiutil attach -quiet -nobrowse -mountpoint "$CARD" "$T/card.dmg" 2>/dev/null
 mv "$T/home/upload-status" "$T/upload-status.real"
 printf '#!/bin/sh\nwhile IFS= read -r p; do printf "error:offline\\t%%s\\n" "$p"; done\n' > "$T/home/upload-status"; chmod +x "$T/home/upload-status"
 echo "offline photo" > "$CARD/DCIM/100_FUJI/DSCF0014.JPG"; L=$(wc -l < "$T/home/import.log"); run; run --check
-tail -n +$((L+1)) "$T/home/import.log" | grep -q "PROBLEM.*could not upload" && bad "alarm for a short outage" || ok "no alarm during the grace period"
+tail -n +$((L+1)) "$T/home/import.log" | grep -q "PROBLEM.*couldn't upload" && bad "alarm for a short outage" || ok "no alarm during the grace period"
 since() { tail -n +$((L+1)) "$T/home/import.log"; }
-[ ! -d "$CARD/DCIM" ] && since | grep -q "You can take out your" && ! since | grep -q "is safe to format" \
+[ ! -d "$CARD/DCIM" ] && since | grep -q "Ejected, you can take it out" && ! since | grep -q "safe to format" \
   && ok "card ejected once copied, not called safe while the upload fails" || bad "copied card not ejected, or called safe"
 FUJI_IMPORT_ERROR_GRACE=0 run --check
-grep -q "PROBLEM.*could not upload 1 file (offline)" "$T/home/import.log" && ok "lasting error alerted" || bad "lasting error not alerted"
+grep -q "PROBLEM.*couldn't upload 1 file (offline)" "$T/home/import.log" && ok "lasting error alerted" || bad "lasting error not alerted"
 mv "$T/upload-status.real" "$T/home/upload-status"; run --check
-since | grep -q "Everything from your .* is on Nextcloud. .*if you haven't taken photos on it since" \
+since | grep -q "Your .* is fully uploaded. .*only if you haven't shot on it since" \
   && ok "once uploaded, the removed card is described by what was imported from it" || bad "no upload confirmation after recovery"
 
 echo "11. Settings backup: dated files, never rewritten"
@@ -157,13 +157,13 @@ grep -q "CloudStorage/Cloud/New\"" "$H/data/config.json" && ok "restored" || bad
 echo "13. Settings backup that can't be written or uploaded is reported"
 warned() { grep -c "$1" "$T/home/import.log"; }
 chflags uchg "$B"; echo "x.jpg|1|1" >> "$T/home/imported.txt"; run --backup; run --backup
-[ "$(warned 'could not be backed up')" = 1 ] && ok "one warning for repeated write failures" || bad "wrong number of warnings"
+[ "$(warned 'Settings not backed up')" = 1 ] && ok "one warning for repeated write failures" || bad "wrong number of warnings"
 chflags nouchg "$B"; run --backup
 mv "$T/home/upload-status" "$T/upload-status.real"
 printf '#!/bin/sh\nwhile IFS= read -r p; do printf "uploading\\t%%s\\n" "$p"; done\n' > "$T/home/upload-status"; chmod +x "$T/home/upload-status"
-run --check; [ "$(warned 'has not reached Nextcloud')" = 0 ] && ok "no warning during the first day" || bad "warned too early"
+run --check; [ "$(warned "hasn't reached")" = 0 ] && ok "no warning during the first day" || bad "warned too early"
 FUJI_IMPORT_BACKUP_GRACE=0 run --check; FUJI_IMPORT_BACKUP_GRACE=0 run --check
-[ "$(warned 'has not reached Nextcloud')" = 1 ] && ok "stuck backup reported once" || bad "stuck backup warnings: $(warned 'has not reached Nextcloud')"
+[ "$(warned "hasn't reached")" = 1 ] && ok "stuck backup reported once" || bad "stuck backup warnings: $(warned "hasn't reached")"
 mv "$T/upload-status.real" "$T/home/upload-status"; run --check
 [ ! -e "$T/home/backup-pending.json" ] && ok "followed until uploaded" || bad "still pending"
 
@@ -177,7 +177,7 @@ rm -f "$T"/dest/DSCF0002*; shift_time "$P"; run
 [ ! -e "$T/dest/DSCF0002.JPG" ] && ok "not imported again after an hour's shift" || bad "deleted photo came back"
 [ "$(cardstate 100-0001)" = safe ] && ok "card still safe" || bad "card state $(cardstate 100-0001)"
 L=$(wc -l < "$T/home/import.log"); run --manual
-tail -n +$((L+1)) "$T/home/import.log" | grep -q "were backed up to Nextcloud earlier" && ok "old card: says backed up earlier" || bad "wrong wording"
+tail -n +$((L+1)) "$T/home/import.log" | grep -q "Every file was already on " && ok "old card: says backed up earlier" || bad "wrong wording"
 hdiutil attach -quiet -nobrowse -mountpoint "$CARD" "$T/card.dmg" 2>/dev/null
 printf 'jpg 9999\n' > "$P"; shift_time "$P"; run     # same name and size, other content
 grep -qx "jpg 9999" "$T/dest/DSCF0002.JPG" 2>/dev/null && ok "different photo with the same name and size is imported" || bad "new photo skipped"
@@ -200,8 +200,85 @@ run; grep -qx sony "$T/dest/C0001.MP4" 2>/dev/null && ok "FAT card with only Son
 [ ! -e "$T/dest/C0001T01.JPG" ] && ok "Sony clip thumbnail left out" || bad "clip thumbnail imported"
 hdiutil detach -force -quiet "$SONY"
 
-echo "16. After import: Nextcloud edits, deletions, clock shifts, checksums, other makes (tests/test_importer.py)"
-if /usr/bin/python3 tests/test_importer.py > "$T/unit.log" 2>&1; then
+echo "16. A file Nextcloud swaps for its own copy before the upload is confirmed"
+S="$T/swap"; mkdir -p "$S/home" "$S/dest"; SW="$T/vols/SWAP"; mkcard "$T/swap.dmg" 50m "$SW"
+mkdir -p "$SW/DCIM/100_FUJI"; for i in 1 2 3; do head -c 200000 /dev/urandom > "$SW/DCIM/100_FUJI/DSCF000$i.JPG"; done
+echo '{"destination":"'"$S/dest"'","extensions":["jpg","raf"]}' > "$S/home/config.json"
+printf '#!/bin/sh\nwhile IFS= read -r p; do printf "uploading\\t%%s\\n" "$p"; done\n' > "$S/uploading"; chmod +x "$S/uploading"
+srun() { FUJI_IMPORT_HOME="$S/home" /usr/bin/python3 fuji_import.py "$@" >> "$T/out.log" 2>&1; }
+sstate() { /usr/bin/python3 -c 'import json,sys; print(" ".join(sorted(r["state"] for r in json.load(open(sys.argv[1]))["cards"].values())))' "$S/home/cards.json"; }
+real() { cp "$T/home/upload-status" "$S/home/upload-status"; }
+cp "$S/uploading" "$S/home/upload-status"; srun; real
+mv "$S/dest/DSCF0002.JPG" "$S/swapped"; srun --check
+[ "$(sstate)" = uploading ] && ! grep -q PROBLEM "$S/home/import.log" && ok "gone for a moment: still waiting, no warning" || bad "state $(sstate) or warned"
+cp "$S/swapped" "$S/dest/DSCF0002.JPG"; srun --check
+[ "$(sstate)" = safe ] && ! grep -q "Check before formatting" "$S/home/import.log" && ok "identical copy back: safe, no warning" || bad "state $(sstate)"
+head -c 200000 /dev/urandom > "$SW/DCIM/100_FUJI/DSCF0004.JPG"; head -c 200000 /dev/urandom > "$SW/DCIM/100_FUJI/DSCF0005.JPG"
+cp "$S/uploading" "$S/home/upload-status"; srun; real; L=$(wc -l < "$S/home/import.log")
+head -c 200000 /dev/urandom > "$S/dest/DSCF0004.JPG"; rm "$S/dest/DSCF0005.JPG"; srun --check
+[ "$(sstate)" = uploading ] && ok "changed and deleted: still waiting during the grace period, not safe" || bad "state $(sstate)"
+FUJI_IMPORT_CHECK_GRACE=0 srun --check; FUJI_IMPORT_CHECK_GRACE=0 srun --check
+[ "$(sstate)" = check ] && [ "$(tail -n +$((L+1)) "$S/home/import.log" | grep -c "PROBLEM.*Check before formatting")" = 1 ] \
+  && ok "after the grace period: one \"please check\"" || bad "state $(sstate)"
+tail -n +$((L+1)) "$S/home/import.log" | grep -q "safe to format" && bad "called safe with a changed file" || ok "never called safe"
+hdiutil detach -force -quiet "$SW"
+
+echo "17. A flagged card that is out: the LaunchAgent has Fuji Import look again, and it clears once the photos are back"
+sagent() { FUJI_IMPORT_HOME="$S/home" FUJI_IMPORT_OPEN=echo FUJI_IMPORT_AGENT_DELAY=0 /bin/sh agent.sh; }
+touch -t 200001010000 "$S/home/checks-looked-at"; L=$(wc -l < "$S/home/import.log")
+[ -n "$(sagent)" ] && ok "LaunchAgent starts Fuji Import for the flagged files" || bad "LaunchAgent ignores files to check"
+srun; [ -z "$(sagent)" ] && ok "then waits 15 minutes before looking again" || bad "LaunchAgent would start it again at once"
+[ "$(sstate)" = check ] && ok "still \"please check\" while the photos are missing" || bad "state $(sstate)"
+hdiutil attach -quiet -nobrowse -readonly -mountpoint "$SW" "$T/swap.dmg" 2>/dev/null
+cp "$SW/DCIM/100_FUJI/DSCF0004.JPG" "$S/dest/DSCF0004.JPG.tmp"; cp "$SW/DCIM/100_FUJI/DSCF0005.JPG" "$S/dest/"
+hdiutil detach -force -quiet "$SW"; head -c 200000 /dev/urandom > "$S/dest/DSCF0004.JPG"   # one is back, one still wrong
+touch -t 200001010000 "$S/home/checks-looked-at"; srun
+[ "$(sstate)" = check ] && ok "one photo still different: still \"please check\"" || bad "state $(sstate) with a changed photo"
+mv "$S/dest/DSCF0004.JPG.tmp" "$S/dest/DSCF0004.JPG"; touch -t 200001010000 "$S/home/checks-looked-at"
+[ -n "$(sagent)" ] && srun && [ "$(sstate)" = safe ] && ok "both back and uploaded: safe" || bad "state $(sstate)"
+srun; touch -t 200001010000 "$S/home/checks-looked-at"; srun
+[ "$(tail -n +$((L+1)) "$S/home/import.log" | grep -c "is fully uploaded")" = 1 ] && ok "its normal message, once" \
+  || bad "told $(tail -n +$((L+1)) "$S/home/import.log" | grep -c "is fully uploaded") times"
+[ -z "$(sagent)" ] && ok "nothing flagged: LaunchAgent leaves it alone" || bad "LaunchAgent still starts it"
+
+echo "18. A card with no photos is told about once per insertion, and the LaunchAgent starts Fuji Import for it"
+export FUJI_IMPORT_CARD_BUSES="Disk Image"     # virtual cards count as cards in a reader
+BLANK="$T/vols/NO NAME"; mkcard "$T/blank.dmg" 50m "$BLANK"; mkdir -p "$BLANK/ACTIVITY"; echo POW-ON > "$BLANK/ACTIVITY/0001.LOG"
+agent() { FUJI_IMPORT_OPEN=echo FUJI_IMPORT_AGENT_DELAY=0 /bin/sh agent.sh; }
+told() { grep -c "No photos on your" "$T/home/import.log"; }
+L=$(wc -l < "$T/home/import.log")
+[ -n "$(agent)" ] && ok "LaunchAgent starts Fuji Import for the new card" || bad "LaunchAgent ignores a card without DCIM"
+run; [ "$(told)" = 1 ] && grep -q "Nothing to import from NO NAME" "$T/home/import.log" && ok "told: no photos" || bad "not told ($(told))"
+[ -z "$(agent)" ] && ok "LaunchAgent leaves it alone once told" || bad "LaunchAgent would start Fuji Import again"
+run; run; [ "$(told)" = 1 ] && ok "not told again while it stays in" || bad "told $(told) times"
+mkdir "$BLANK/DCIM"; hdiutil detach -force -quiet "$BLANK"; hdiutil attach -quiet -nobrowse -mountpoint "$BLANK" "$T/blank.dmg" 2>/dev/null
+[ -n "$(agent)" ] && ok "put back: LaunchAgent starts Fuji Import again" || bad "reinsertion not noticed by the LaunchAgent"
+run; [ "$(told)" = 2 ] && ok "put back with an empty DCIM: told again" || bad "told $(told) times"
+[ -d "$BLANK/ACTIVITY" ] && ! tail -n +$((L+1)) "$T/home/import.log" | grep -q "safe to format" \
+  && ok "left in, not called safe to format" || bad "blank card ejected or called safe"
+tail -n +$((L+1)) "$T/home/import.log" | grep "No photos on your" | tail -1 | grep -q "\[eject\]" \
+  && ok "the notice has an Eject Card button" || bad "no Eject Card button on the notice"
+tok=$(/usr/bin/python3 -c 'import sys; sys.path.insert(0, "."); import fuji_import as f, pathlib; print(f.volume_token(pathlib.Path(sys.argv[1]))[0])' "$BLANK")
+run --eject "no-photos-$tok"; [ ! -d "$BLANK/ACTIVITY" ] && grep -q "card is ejected" "$T/home/import.log" \
+  && ok "Eject Card ejected the card with no photos" || bad "card with no photos not ejected"
+hdiutil detach -force -quiet "$BLANK" 2>/dev/null; unset FUJI_IMPORT_CARD_BUSES
+
+echo "19. Eject left to the person: an Eject Card button on the notification ejects the card"
+run --set eject=never; run --set after_import=button
+hdiutil attach -quiet -nobrowse -mountpoint "$CARD" "$T/card.dmg" 2>/dev/null
+echo "button photo" > "$CARD/DCIM/100_FUJI/DSCF0015.JPG"; L=$(wc -l < "$T/home/import.log"); run
+since() { tail -n +$((L+1)) "$T/home/import.log"; }
+[ -d "$CARD/DCIM" ] && since | grep -q "\[review, eject\]" && ok "card kept in, notification has Review Photos and Eject Card" \
+  || bad "card ejected, or buttons missing"
+id=$(/usr/bin/python3 -c 'import json,sys; c=json.load(open(sys.argv[1]))["cards"]; print(next(k for k, r in c.items() if r["first"] == "100-0001"))' "$T/home/cards.json")
+run --eject "$id"; [ ! -d "$CARD/DCIM" ] && since | grep -qE "card ejected|Ejected\." && ok "Eject Card ejected it" || bad "not ejected by the button"
+run --set eject=copied
+
+echo "20. After import: Nextcloud edits, deletions, clock shifts, checksums, other makes (tests/test_importer.py)"
+# Without the FUJI_IMPORT_* settings above: sh keeps (and exports) a variable set for one call of a function, such
+# as FUJI_IMPORT_BACKUP_GRACE=0 run --check, and the unit tests expect the defaults.
+if env $(env | sed -n 's/^\(FUJI_IMPORT_[A-Z_]*\)=.*/-u \1/p') /usr/bin/python3 tests/test_importer.py \
+     > "$T/unit.log" 2>&1; then
   ok "$(grep -o 'Ran [0-9]* tests' "$T/unit.log" | sed 's/Ran //') passed"
 else
   bad "see below"; grep -E "^(FAIL|ERROR):" "$T/unit.log"

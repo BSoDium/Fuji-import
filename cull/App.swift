@@ -1,4 +1,4 @@
-// Fuji Cull: look through the photo folder, mark, and move what you don't keep to the Trash.
+// Fuji Keep: look through the photo folder, mark, and move what you don't keep to the Trash.
 // The logic and its safety rules are in Core.swift; this file is the window, the keys and the previews.
 import AppKit
 import CoreImage
@@ -24,6 +24,45 @@ final class Previews: @unchecked Sendable {
     /// The image if it is already decoded: a tile that scrolls back into view shows it in its first frame, with no
     /// spinner and no task.
     func cached(_ url: URL, maxPixels: Int) -> CGImage? { cache.object(forKey: Self.key(url, maxPixels)) }
+
+    // MARK: Chip backdrops
+
+    /// What a grid chip shows through it: the tile's photo, small and blurred. Tiny (about 11 KB each), so many more
+    /// are kept than thumbnails and one is still there when its thumbnail comes back from the cache.
+    private let backdrops: NSCache<NSString, CGImage> = { let c = NSCache<NSString, CGImage>(); c.countLimit = 3000; return c }()
+    private let blurContext = CIContext(options: [.cacheIntermediates: false])
+
+    func cachedBackdrop(_ url: URL) -> CGImage? { backdrops.object(forKey: url.path as NSString) }
+
+    /// The blurred photo for the chips of `url`'s tile, made from its thumbnail off the main thread (once per photo).
+    func backdrop(_ url: URL, from thumbnail: CGImage) async -> CGImage? {
+        let key = url.path as NSString
+        if let hit = backdrops.object(forKey: key) { return hit }
+        let ctx = blurContext
+        let made: CGImage? = await Task.detached(priority: .utility) { Self.blurred(thumbnail, ctx) }.value
+        if let made { backdrops.setObject(made, forKey: key) }
+        return made
+    }
+
+    /// The photo, blurred about as much as Liquid Glass blurs what is under it at the grid's size, a little more
+    /// saturated, as glass makes colour under it. Made at the tile's own 3:2 shape (96 x 64) with the photo fitted in
+    /// the middle and its blurred edge colours carried on past it, so a chip that reaches beyond a portrait or a
+    /// panorama still has frosting under all of it and no sharp edge of the photo shows through.
+    static func blurred(_ image: CGImage, _ ctx: CIContext) -> CGImage? {
+        let canvas = CGRect(x: 0, y: 0, width: 96, height: 64)
+        let source = CIImage(cgImage: image)
+        guard source.extent.width > 0, source.extent.height > 0 else { return nil }
+        let scale = min(canvas.width / source.extent.width, canvas.height / source.extent.height)
+        let small = source.applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: scale, kCIInputAspectRatioKey: 1])
+        let placed = small.transformed(by: CGAffineTransform(
+            translationX: (canvas.width - small.extent.width) / 2 - small.extent.minX,
+            y: (canvas.height - small.extent.height) / 2 - small.extent.minY))
+        let blurred = placed.clampedToExtent()
+            .applyingGaussianBlur(sigma: 6)
+            .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 1.25])
+            .cropped(to: canvas)
+        return ctx.createCGImage(blurred, from: canvas)
+    }
 
     /// A downsampled image of the JPEG. Reading it downloads it if Nextcloud keeps it online only. With `rawOnly`
     /// (the photo has no JPEG) the file is a RAW: its small embedded preview is used, and only when the RAW is
@@ -91,8 +130,12 @@ struct PreviewImage: View {
     let url: URL?
     let maxPixels: Int
     var rawOnly = false
+    /// Given the blurred photo for the tile's chips once there is one (see ChipBackdrop), nil while there is none.
+    var onBackdrop: ((CGImage?) -> Void)? = nil
     @State private var image: CGImage?
     @State private var failed = false
+    /// Slow enough that a spinner is worth showing: a tile that fills in within 200 ms never shows one.
+    @State private var waited = false
 
     var body: some View {
         // Already decoded (scrolling back): drawn at once rather than a frame later from the task.
@@ -108,18 +151,27 @@ struct PreviewImage: View {
                 }.foregroundStyle(.secondary)
             } else if failed {
                 Image(systemName: "exclamationmark.triangle").foregroundStyle(.secondary)
-            } else {
-                ProgressView().controlSize(.small)
+            } else if waited {
+                ProgressView().controlSize(.small).transition(.opacity)
             }
         }
+        .animation(.easeOut(duration: 0.15), value: waited)
         .task(id: "\(url?.path ?? "")#\(maxPixels)") {
+            waited = false
+            let grace = Task { try? await Task.sleep(nanoseconds: 200_000_000); if !Task.isCancelled { waited = true } }
+            defer { grace.cancel() }
             image = nil; failed = false
+            onBackdrop?(nil)        // until this photo's: the tile falls back on one already made for it
             guard let url else { return }
-            if let hit = Previews.shared.cached(url, maxPixels: maxPixels) { image = hit; return }
-            let img = await Previews.shared.image(url, maxPixels: maxPixels, rawOnly: rawOnly)
-            if Task.isCancelled { return }      // scrolled away: not a failure, it loads when it comes back
+            var img = Previews.shared.cached(url, maxPixels: maxPixels)
+            if img == nil {
+                img = await Previews.shared.image(url, maxPixels: maxPixels, rawOnly: rawOnly)
+                if Task.isCancelled { return }      // scrolled away: not a failure, it loads when it comes back
+                failed = img == nil
+            }
             image = img
-            failed = img == nil
+            guard let onBackdrop else { return }
+            if let img, let b = await Previews.shared.backdrop(url, from: img) { onBackdrop(b) } else { onBackdrop(nil) }
         }
     }
 }
@@ -127,16 +179,16 @@ struct PreviewImage: View {
 // MARK: - Model
 
 enum Filter: String, CaseIterable, Identifiable {
-    case all = "All Photos", unmarked = "Unmarked", picks = "Picks", removing = "To Remove", toEdit = "To Edit"
+    case all = "All Photos", unmarked = "Unmarked", picks = "Kept", removing = "To Remove", toEdit = "To Edit"
     var id: String { rawValue }
     /// The name on the toolbar's segmented control: short, so the four segments stay narrow and equal.
     var short: String { self == .all ? "All" : rawValue }
-    /// How a count of this filter reads in a sentence ("1 pick", "4 unmarked").
+    /// How a count of this filter reads in a sentence ("1 kept", "4 unmarked").
     func phrase(_ n: Int) -> String {
         switch self {
         case .all: return "\(n) photo\(n == 1 ? "" : "s")"
         case .unmarked: return "\(n) unmarked"
-        case .picks: return "\(n) pick\(n == 1 ? "" : "s")"
+        case .picks: return "\(n) kept"
         case .removing: return "\(n) to remove"
         case .toEdit: return "\(n) to edit"
         }
@@ -147,7 +199,7 @@ enum Filter: String, CaseIterable, Identifiable {
         case .unmarked: return "circle.dashed"
         case .picks: return "star"
         case .removing: return "xmark.bin"
-        case .toEdit: return "pencil"
+        case .toEdit: return "slider.horizontal.3"
         }
     }
 }
@@ -250,6 +302,13 @@ enum NewStyle: String, CaseIterable, Identifiable {
     }
 }
 
+/// Which way the grid runs in time: the newest photos on top (the default, as Photos and Mail), or the oldest.
+enum SortOrder: String, CaseIterable, Identifiable {
+    case newestFirst, oldestFirst
+    var id: String { rawValue }
+    var title: String { self == .newestFirst ? "Newest First" : "Oldest First" }
+}
+
 /// One part of the grid: the new photos, the sorted ones, or everything when the grid isn't split.
 struct GridPart {
     let part: GridLayout.Part?
@@ -273,12 +332,13 @@ final class CullModel: ObservableObject {
     /// Bumped whenever anything the grid's layout depends on changes, so the layout is worked out once per change
     /// and not on every redraw (the grid redraws while scrolling, as tiles load and hints arrive).
     private var layoutRevision = 0
+    /// Changes whenever the grid's layout can: for what is worked out from it and kept (the scroll label's rows).
+    var layoutStamp: Int { layoutRevision }
     private var entriesCache: (rev: Int, value: [Stacks.Entry])?
     private var sectionsCache: (rev: Int, cols: Int, value: [GridLayout.Section])?
     @Published var selection: String? {
         didSet {
             guard selection != oldValue else { return }
-            if !autoSelecting { markSeen(oldValue) }     // looked at once left: landing on a photo isn't a look
             showRAW = false
             if !focusStatus.isEmpty, status == focusStatus { status = "" }   // what F said was about the previous photo
             if !stackStatus.isEmpty, status == stackStatus { status = "" }
@@ -287,8 +347,21 @@ final class CullModel: ObservableObject {
     }
     private var focusStatus = ""
     private var stackStatus = ""
+    /// More than one grid entry selected (⌘-click, Shift-click, Shift-arrows, ⌘A, a drag over the grid): marks and E
+    /// then go on all of them at once, as one step for ⌘Z. Entry ids (a closed stack by its cover); empty while
+    /// only `selection` is selected. `selection` stays the photo in focus, where the arrows and Space start.
+    @Published private(set) var multi: Set<String> = [] { didSet { multiRevision &+= 1 } }
+    private var multiRevision = 0
+    /// Where a Shift-click or Shift-arrow range starts; nil means the selection.
+    private var anchor: String?
+    /// A drag is drawing a selection rectangle over the grid: the tap that ends it isn't a click, and the grid
+    /// doesn't scroll to the photo in focus while it changes under the pointer.
+    var marqueeActive = false
     @Published var loupe = false {
-        didSet { if !loupe { actualSize = false; showRAW = false; revealSelection() } }
+        didSet {
+            if loupe { multi = []; anchor = nil }     // full screen shows one photo: marks go on that one
+            if !loupe { actualSize = false; showRAW = false; loupeShownID = nil; revealSelection() }
+        }
     }
     @Published var actualSize = false       // loupe at 100%
     @Published var showRAW = false          // loupe shows the developed RAW (downloads it); reset on every move
@@ -296,9 +369,36 @@ final class CullModel: ObservableObject {
     @Published var recenter = 0             // bumped to move the 100% view to zoomCenter
     @Published var focusPoint: FocusArea?   // of the photo in the loupe, if the camera recorded it
     @Published var showFocus = true
-    @Published var showInfo = false {
+    /// Open or closed as you left it: the panel comes back at the next launch. Snapshot runs neither read nor write it.
+    private static let remembersInfo = ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT"] == nil
+    /// The details panel in the full-screen view: open by default (the loupe has the room, and it holds what the chips
+    /// over the photo used to say), and kept as you leave it, separately from the grid's.
+    /// Full screen changes the panel without the slide, as every other change there is instant; the grid keeps it.
+    func toggleDetails() {
+        var t = Transaction(animation: nil)
+        t.disablesAnimations = loupe
+        withTransaction(t) { infoOpen.toggle() }
+    }
+    @Published var showLoupeInfo = !remembersInfo || (UserDefaults.standard.object(forKey: "showLoupeInfo") as? Bool ?? true) {
+        didSet { if Self.remembersInfo { UserDefaults.standard.set(showLoupeInfo, forKey: "showLoupeInfo") } }
+    }
+    /// Whether the details panel is showing now, in whichever view is up. I and the Details button toggle this one.
+    /// In the grid it is the window's inspector. In full screen the inspector is left exactly as the grid had it (so
+    /// nothing around the grid resizes on the way in or out), and when it is closed the loupe draws its own panel
+    /// beside the photo, which comes and goes with the loupe itself.
+    var infoOpen: Bool {
+        get { loupe ? (showInfo || showLoupeInfo) : showInfo }
+        set {
+            if !loupe { showInfo = newValue; return }
+            if newValue { if !showInfo { showLoupeInfo = true } } else { showInfo = false; showLoupeInfo = false }
+        }
+    }
+    /// The loupe's own panel is the one showing (the inspector is closed).
+    var loupePanelEmbedded: Bool { loupe && showLoupeInfo && !showInfo }
+    @Published var showInfo = remembersInfo && UserDefaults.standard.bool(forKey: "showInfo") {
         didSet {
             guard showInfo != oldValue else { return }
+            if Self.remembersInfo { UserDefaults.standard.set(showInfo, forKey: "showInfo") }
             // Set in the same change as showInfo, so the grid never sees "closed and not sliding" for a frame.
             panelClosingRun &+= 1
             panelClosing = !showInfo
@@ -314,16 +414,31 @@ final class CullModel: ObservableObject {
     /// on every frame of the animation (and the grid is laid out once, not thirty times).
     @Published private(set) var panelClosing = false
     private var panelClosingRun = 0
-    /// The keyboard shortcuts popover (footer button, Help ▸ Keyboard Shortcuts).
+    /// The keyboard shortcuts sheet (Help ▸ Keyboard Shortcuts, ⌘/).
     @Published var showKeys = false
-    /// The welcome sheet: shown once at first launch, and from Help ▸ Welcome to Fuji Cull.
+    /// The welcome sheet: shown once at first launch, and from Help ▸ Welcome to Fuji Keep.
     @Published var showWelcome = false
+    /// The photo the full-screen view is actually showing. It lags the selection while a photo loads (a RAW from
+    /// Nextcloud takes a while), and a mark is only set on a photo that has been seen.
+    @Published var loupeShownID: String?
+    /// To Edit as it was before each mark, per photo (and whether R had put it there), so ⌘Z puts it back with the mark.
+    private var editBeforeMark: [String: [(edit: Bool, auto: Bool)]] = [:]
+    /// Photos that R added to To Edit by itself: only those leave again when R is undone or cleared.
+    private var autoEdit: Set<String> = []
     @Published var refit = 0                // bumped to lay the grid out again for the window as it is now
     @Published private(set) var cloud: [String: CloudState] = [:]    // per photo: its files' worst state
     @Published private(set) var syncSummary = SyncSummary()
     @Published private(set) var cloudRevision = 0
     private(set) var fileCloud: [URL: CloudState] = [:]
     private var cloudBusy = false
+    /// Files just moved to the Trash, as the Trash copy's URL. In a cloud folder the removal reaches the server after
+    /// the move; while the Trash copy still reads as uploading, it counts as one more pending upload in the title, so
+    /// the title doesn't say "Uploaded" while Nextcloud is still working on the deletion.
+    private var trashWatch: [URL: Date] = [:]
+    /// A file can still read as uploaded for a moment right after the move: it counts as pending at least this long.
+    nonisolated static let trashGrace: TimeInterval = 1.5
+    /// A removal Nextcloud hasn't settled in this long is no longer shown (the title never hangs on it).
+    nonisolated static let trashGiveUp: TimeInterval = 120
     @Published private(set) var sharpness: [String: Double] = [:] { didSet { layoutRevision &+= 1 } }
     @Published private(set) var hints: [String: Sharpness.Hint] = [:]
     private var measuring = Set<String>()
@@ -338,7 +453,7 @@ final class CullModel: ObservableObject {
         return q
     }()
     @Published var filter: Filter = .all { didSet { layoutRevision &+= 1; keepSelectionVisible() } }
-    /// Bursts drawn as stacks in the grid (All and Unmarked; Picks and To Remove list every frame).
+    /// Bursts drawn as stacks in the grid (All and Unmarked; Kept and To Remove list every frame).
     @Published var stackBursts = UserDefaults.standard.object(forKey: Stacks.enabledKey) as? Bool ?? true {
         didSet {
             layoutRevision &+= 1
@@ -365,10 +480,13 @@ final class CullModel: ObservableObject {
     @Published var openStacks: Set<String> = [] { didSet { layoutRevision &+= 1 } }
     private(set) var bursts: [[String]] = [] { didSet { layoutRevision &+= 1 } }
     private var burstOf: [String: [String]] = [:]
+    /// Which way the grid runs in time; day sections, stacks and the loupe's order follow it.
+    @Published var sortOrder = SortOrder(rawValue: UserDefaults.standard.string(forKey: "sortOrder") ?? "") ?? .newestFirst {
+        didSet { layoutRevision &+= 1; UserDefaults.standard.set(sortOrder.rawValue, forKey: "sortOrder") }
+    }
+
     /// Photos sorted in an earlier pass (see ReviewState); the rest are new.
     @Published private(set) var sortedIDs: Set<String> = [] { didSet { layoutRevision &+= 1 } }
-    /// New photos looked at in this pass. Not part of the layout: looking at a photo never moves it.
-    @Published private(set) var seen: Set<String> = []
     /// Photos to edit later (E): the To Edit view.
     @Published private(set) var toEdit: Set<String> = [] { didSet { layoutRevision &+= 1 } }
     private var reviewStore = ReviewStore.standard
@@ -391,7 +509,12 @@ final class CullModel: ObservableObject {
     }
     /// Snapshot runs share the installed app's settings: what they switch for a picture isn't kept.
     nonisolated static let keepsSettings = ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT"] == nil
+    /// The grid's width while the details panel is closed (see GridPane), kept across full screen.
+    @Published var gridSettledWidth: CGFloat = 0
     @Published var status = ""
+    /// The last arrow key was an auto-repeat (a key held down): the grid then follows the selection without animating
+    /// each step, which would lag behind a fast run of them. Not published: only read when the selection changes.
+    var arrowRepeating = false
     /// Where moving to the Trash is: one sheet that goes from checking, to the confirmation, to the progress of the
     /// move (or the explanation of a refusal). Checking and moving run off the main thread, so the window never freezes.
     @Published var trashStep: TrashStep?
@@ -418,19 +541,27 @@ final class CullModel: ObservableObject {
     /// The demo library is open: generated photos, their own marks, a pretend Trash and pretend upload states.
     @Published private(set) var isDemo = false
     private static let lastFolderKey = "lastFolder"
-    /// The one model of the window, for the development benches.
+    /// The one model of the window, for the development benches and folders opened from outside.
     nonisolated(unsafe) static weak var current: CullModel?
+    /// A folder opened from outside before the model was made (AppDelegate.application(_:open:)).
+    nonisolated(unsafe) static var pendingFolder: URL?
 
     init() {
         Self.current = self
-        // `open -a "Fuji Cull" --args --demo` opens the demo library (generated photos, nothing real is touched).
+        WidgetCounts.shared.follow(self)     // the desktop widget: see widget/README.md
+        // `open -a "Fuji Keep" --args --demo` opens the demo library (generated photos, nothing real is touched).
         if CommandLine.arguments.contains("--demo") || ProcessInfo.processInfo.environment["FUJI_CULL_DEMO"] == "1" {
             DispatchQueue.main.async { self.openDemo() }
             return
         }
-        // `Fuji Cull.app/Contents/MacOS/Fuji Cull FOLDER` opens FOLDER without remembering it (for trying it out).
+        // `Fuji Keep.app/Contents/MacOS/Fuji Keep FOLDER` opens FOLDER without remembering it (for trying it out).
         if CommandLine.arguments.count > 1, !CommandLine.arguments[1].hasPrefix("-") {
             open(URL(fileURLWithPath: CommandLine.arguments[1]), remember: false)
+            return
+        }
+        if let f = Self.pendingFolder {
+            Self.pendingFolder = nil
+            open(f)
             return
         }
         // A snapshot run only ever looks at a folder it was given, never the last one or the real photo folder.
@@ -448,7 +579,7 @@ final class CullModel: ObservableObject {
         switch filter {
         case .all: value = photos
         case .unmarked: value = photos.filter { marks[$0.id] == nil }
-        case .picks: value = photos.filter { marks[$0.id] == .pick }
+        case .picks: value = photos.filter { marks[$0.id]?.keeps == true }
         case .removing: value = photos.filter { marks[$0.id]?.removes == true }
         case .toEdit: value = photos.filter { toEdit.contains($0.id) }
         }
@@ -487,7 +618,7 @@ final class CullModel: ObservableObject {
         return value
     }
 
-    /// Whether the grid is split into new and sorted photos: only in All and Unmarked (Picks and To Remove are lists
+    /// Whether the grid is split into new and sorted photos: only in All and Unmarked (Kept and To Remove are lists
     /// of what was decided), and only when there are both.
     private var splits: Bool { newStyle != .off && (filter == .all || filter == .unmarked) }
 
@@ -496,16 +627,23 @@ final class CullModel: ObservableObject {
         if let c = partsCache, c.rev == layoutRevision { return c.value }
         let shown = visible.map(\.id)
         func entries(_ ids: [String]) -> [Stacks.Entry] {
-            guard stackBursts, filter == .all || filter == .unmarked else { return ids.map { .photo($0) } }
-            return Stacks.entries(shown: ids, bursts: bursts, open: openStacks, scores: sharpness)
+            let e: [Stacks.Entry]
+            if stackBursts, filter == .all || filter == .unmarked {
+                e = Stacks.entries(shown: ids, bursts: bursts, open: openStacks, scores: sharpness)
+            } else {
+                e = ids.map { .photo($0) }
+            }
+            return sortOrder == .newestFirst ? Stacks.newestFirst(e) : e
         }
         let value: [GridPart]
         let new = shown.filter { !sortedIDs.contains($0) }, old = shown.filter { sortedIDs.contains($0) }
         if !splits || new.isEmpty || old.isEmpty {
             value = [GridPart(part: nil, entries: entries(shown), count: shown.count, folded: false)]
         } else if newStyle == .divider {
-            value = [GridPart(part: .sorted, entries: entries(old), count: old.count, folded: false),
-                     GridPart(part: .new, entries: entries(new), count: new.count, folded: false)]
+            // The line sits between the two, so the new photos are on the side time runs to: last when oldest first.
+            let o = GridPart(part: .sorted, entries: entries(old), count: old.count, folded: false)
+            let n = GridPart(part: .new, entries: entries(new), count: new.count, folded: false)
+            value = sortOrder == .newestFirst ? [n, o] : [o, n]
         } else {
             value = [GridPart(part: .new, entries: entries(new), count: new.count, folded: false),
                      GridPart(part: .sorted, entries: showSorted ? entries(old) : [], count: old.count, folded: !showSorted)]
@@ -516,7 +654,7 @@ final class CullModel: ObservableObject {
     private var partsCache: (rev: Int, value: [GridPart])?
 
     /// What the parts are, for the grid to see when they change (the first listing's baseline, a style, a fold).
-    var partsKey: String { parts.map { "\($0.part.map { "\($0)" } ?? "-"):\($0.count):\($0.folded)" }.joined(separator: ",") }
+    var partsKey: String { parts.map { "\($0.part.map { "\($0)" } ?? "-"):\($0.count):\($0.folded)" }.joined(separator: ",") + ":" + sortOrder.rawValue }
 
     /// Every photo shown, in grid order, frame by frame: what the loupe steps through.
     var shownIDs: [String] {
@@ -527,14 +665,14 @@ final class CullModel: ObservableObject {
     }
     private var shownCache: (rev: Int, value: [String])?
 
-    /// How far the new photos are gone through: looked at or marked, of all new ones (whatever the filter).
+    /// How far the new photos are gone through: decided on (marked, or on To Edit), of all new ones (whatever the filter).
     var sortProgress: (done: Int, total: Int) {
-        if let c = progressCache, c.rev == layoutRevision, c.seen == seen.count { return c.value }
-        let value = Review.progress(photos: photos.map(\.id), state: ReviewState(sorted: sortedIDs, seen: seen), marks: marks)
-        progressCache = (layoutRevision, seen.count, value)
+        if let c = progressCache, c.rev == layoutRevision { return c.value }
+        let value = Review.progress(photos: photos.map(\.id), state: ReviewState(sorted: sortedIDs, toEdit: toEdit), marks: marks)
+        progressCache = (layoutRevision, value)
         return value
     }
-    private var progressCache: (rev: Int, seen: Int, value: (done: Int, total: Int))?
+    private var progressCache: (rev: Int, value: (done: Int, total: Int))?
 
     /// The grid as laid out on screen for `columns` columns: days, rows, open stacks on rows of their own.
     var sections: [GridLayout.Section] { sections(cols: columns) }
@@ -588,7 +726,7 @@ final class CullModel: ObservableObject {
     func count(_ f: Filter) -> Int {
         if let c = countsCache, c.rev == layoutRevision { return c.value[f] ?? 0 }
         var picks = 0, removing = 0
-        for m in marks.values { if m == .pick { picks += 1 } else if m.removes { removing += 1 } }
+        for m in marks.values { if m.keeps { picks += 1 }; if m.removes { removing += 1 } }    // Keep JPEG only is in both
         let editing = photos.reduce(0) { $0 + (toEdit.contains($1.id) ? 1 : 0) }
         let value: [Filter: Int] = [.all: photos.count, .unmarked: photos.count - marks.count, .picks: picks, .removing: removing,
                                     .toEdit: editing]
@@ -617,21 +755,29 @@ final class CullModel: ObservableObject {
         FolderAccess.begin(url)
         folder = url
         openStacks = []
+        multi = []; anchor = nil
         session = Session(folder: url, saved: store.load(for: url))
         if remember { UserDefaults.standard.set(url.path, forKey: Self.lastFolderKey) }
-        sortedIDs = []; seen = []; toEdit = []
+        sortedIDs = []; toEdit = []
         reload()
         loadReview()
         selectStart()
     }
 
-    /// Where a folder opens: on the first new photo nobody looked at yet, else the first photo.
+    /// Where a folder opens: on the first new photo nobody decided on yet, else the first photo.
     private func selectStart() {
         let ids = shownIDs
-        let start = ids.first { !sortedIDs.contains($0) && !seen.contains($0) && marks[$0] == nil } ?? ids.first
+        let start = ids.first { !sortedIDs.contains($0) && marks[$0] == nil && !toEdit.contains($0) } ?? ids.first
         autoSelecting = true
         selection = start.flatMap { id in entries.first { $0.photos.contains(id) }?.id ?? id }
         autoSelecting = false
+    }
+
+    /// A click on a photo in the Next Up widget: show it, whatever the filter, inside its stack if it is in one.
+    func openFromWidget(_ id: String) {
+        guard photos.contains(where: { $0.id == id }), !trashBusy else { return }
+        if filter != .all { filter = .all }
+        selection = entries.first { $0.photos.contains(id) }?.id ?? id
     }
 
     // MARK: New and sorted
@@ -639,62 +785,73 @@ final class CullModel: ObservableObject {
     private func loadReview() {
         guard let f = folder else { return }
         if let st = reviewStore.load(for: f) {
-            sortedIDs = st.sorted; seen = st.seen; toEdit = st.toEdit
+            sortedIDs = st.sorted; toEdit = st.toEdit
         } else {
             sortedIDs = Review.baseline(photos: photos, marks: marks, lastMove: Review.lastMove(in: trashLog, folder: f))
-            seen = []
             saveReview()
         }
+        if let s = session, adoptOrphanEdits(s) > 0 { syncMarks() }
+    }
+
+    /// To Edit is a flag on a kept photo. A photo on it with no mark (from before that rule, or a mark cleared because
+    /// its files changed) gets Keep Both, which moves nothing; one marked Delete both comes off it. Returns how many
+    /// photos were kept. Never sets a mark that removes a file, never clears a mark.
+    @discardableResult
+    private func adoptOrphanEdits(_ s: Session) -> Int {
+        guard !toEdit.isEmpty else { return 0 }
+        let kept = s.adoptKeeps(toEdit.filter { s.marks[$0] == nil }.sorted())
+        let deleted = toEdit.filter { s.marks[$0] == .reject }
+        if !deleted.isEmpty { toEdit.subtract(deleted); autoEdit.subtract(deleted); saveReview() }
+        return kept.count
     }
 
     private func saveReview() {
         guard let f = folder else { return }
-        ReviewSaver.shared.save(ReviewState(sorted: sortedIDs, seen: seen, toEdit: toEdit), for: f, in: reviewStore)
+        ReviewSaver.shared.save(ReviewState(sorted: sortedIDs, toEdit: toEdit), for: f, in: reviewStore)
     }
 
-    /// A photo was looked at: the one the selection leaves (or the selected one, by default); a closed stack counts
-    /// for all its frames (passing over a stack is a decision about the whole burst).
-    private func markSeen(_ id: String?? = .none) {
-        let target: String? = id ?? selection
-        guard let sel = target, !sortedIDs.contains(sel) else { return }
-        var ids = [sel]
-        if !loupe, case .stack(_, let frames, _)? = entries.first(where: { $0.photos.contains(sel) }) { ids = frames }
-        let add = ids.filter { !sortedIDs.contains($0) && !seen.contains($0) }
-        guard !add.isEmpty else { return }
-        seen.formUnion(add)
-        saveReview()
-    }
-
-    /// E: adds the selected photo to the photos to edit later, or takes it off. Separate from the marks, so a pick can
-    /// also be one to edit.
+    /// E: sets the selected photo aside to edit, or takes it off. To Edit is a flag on a kept photo: on a photo with
+    /// no mark, E keeps it (Keep Both) as well, and ⌘Z takes both back; Delete both can't be edited.
     func toggleEdit() {
-        guard let sel = selection, let p = photo(sel), !trashBusy else { return }
+        if bulk { editSelection(); return }
+        guard let sel = selection, let p = photo(sel), !trashBusy, let s = session else { return }
         if marks[sel] == .reject {
             status = "\(p.stem) is marked \(Mark.reject.label(for: p)), so it can't be edited. Press U to clear the mark first."
             NSSound.beep()
             return
         }
+        autoEdit.remove(sel)      // yours now: a later R / U leaves it alone
         if toEdit.contains(sel) {
             toEdit.remove(sel)
-            status = "\(p.stem) taken off the photos to edit."
+            status = "\(p.stem) taken off To Edit."
         } else {
+            var kept = ""
+            if marks[sel] == nil, s.setMark(.pick, for: sel) {
+                editBeforeMark[sel, default: []].append((false, false))     // one per undo step
+                syncMarks()
+                kept = " and kept"
+            }
             toEdit.insert(sel)
-            status = "\(p.stem) added to the photos to edit (\(count(.toEdit)) in To Edit, ⌘5). A opens it in Affinity."
+            status = "\(p.stem) added to To Edit\(kept) (\(count(.toEdit)) in To Edit, ⌘5)."
         }
-        markSeen()
         saveReview()
-        if filter == .toEdit { keepSelectionVisible() }
+        if filter == .toEdit || filter == .unmarked { keepSelectionVisible() }
     }
 
     /// The photos to edit, and how many of them have an edit file next to them already.
+    /// Worked out once per change, as the toolbar asks on every redraw (it went through every photo each time).
     var editProgress: (done: Int, total: Int) {
+        if let c = editCache, c.rev == layoutRevision { return c.value }
         let queued = photos.filter { toEdit.contains($0.id) }
-        return (queued.filter(Review.isEdited).count, queued.count)
+        let value = (queued.filter(Review.isEdited).count, queued.count)
+        editCache = (layoutRevision, value)
+        return value
     }
+    private var editCache: (rev: Int, value: (done: Int, total: Int))?
 
     /// Mark All as Sorted: every photo here joins the sorted ones; the next new photos are the next card's.
     func markAllSorted() {
-        sortedIDs = Set(photos.map(\.id)); seen = []
+        sortedIDs = Set(photos.map(\.id))
         saveReview()
         keepSelectionVisible()
         status = "Everything here is sorted. Photos imported from now on show as new."
@@ -702,17 +859,16 @@ final class CullModel: ObservableObject {
 
     /// Mark All as New: start sorting this folder from the beginning.
     func markAllNew() {
-        sortedIDs = []; seen = []
+        sortedIDs = []
         saveReview()
         keepSelectionVisible()
         status = "Every photo here is new again."
     }
 
-    /// The end of a pass (a finished move to the Trash): what was looked at or marked is sorted now.
+    /// The end of a pass (a finished move to the Trash): what was decided on (marked, or put on To Edit) is sorted now.
     private func finishPass(marked: Set<String>) {
-        markSeen()          // the photo in view when the move started was looked at too
-        let st = Review.finish(ReviewState(sorted: sortedIDs, seen: seen, toEdit: toEdit), photos: photos.map(\.id), marked: marked)
-        sortedIDs = st.sorted; seen = st.seen; toEdit = st.toEdit
+        let st = Review.finish(ReviewState(sorted: sortedIDs, toEdit: toEdit), photos: photos.map(\.id), marked: marked)
+        sortedIDs = st.sorted; toEdit = st.toEdit
         saveReview()
     }
 
@@ -746,6 +902,8 @@ final class CullModel: ObservableObject {
         guard !cloudBusy, !photos.isEmpty else { return }
         cloudBusy = true
         let items = photos.map { ($0.id, $0.members) }
+        let watch = trashWatch
+        let drive = folder.flatMap { CloudDrive.name($0.path) } ?? "Nextcloud"
         Task.detached(priority: .utility) {
             var files: [URL: CloudState] = [:], perPhoto: [String: CloudState] = [:]
             for (id, urls) in items {
@@ -753,10 +911,27 @@ final class CullModel: ObservableObject {
                 for (u, st) in zip(urls, states) { files[u] = st }
                 perPhoto[id] = SyncSummary.worst(states)
             }
-            let summary = SelfSnapshot.syncOverride ?? SyncSummary(Array(files.values))
+            var removing: [URL: CloudState] = [:], settled: [URL] = []
+            let now = Date()
+            for (u, since) in watch {
+                let st = CullModel.cloudState(u), age = now.timeIntervalSince(since)
+                // Only a Trash copy in the cloud folder is followed; one that left, was emptied, or is local isn't.
+                if age > CullModel.trashGiveUp || !(st.isPending || st.isError || (st == .uploaded && age < CullModel.trashGrace)) {
+                    settled.append(u)
+                } else {
+                    removing[u] = st == .uploaded ? .uploading : st
+                }
+            }
+            var summary = SelfSnapshot.syncOverride ?? SyncSummary(Array(files.values) + Array(removing.values))
+            summary.drive = drive
             let byFile = files, byPhoto = perPhoto      // constants for the main actor (Swift 6 capture rule)
+            let done = settled, stillWatching = !removing.isEmpty
             await MainActor.run {
                 self.cloudBusy = false
+                for u in done { self.trashWatch[u] = nil }
+                if stillWatching {      // check again soon, the 15 s timer would show the end late
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.refreshCloud() }
+                }
                 self.fileCloud = byFile
                 if self.cloud != byPhoto { self.cloud = byPhoto }
                 if self.syncSummary != summary { self.syncSummary = summary }
@@ -780,6 +955,7 @@ final class CullModel: ObservableObject {
     /// Takes the session's photos and marks after a listing, a move or an undo, and saves the marks.
     private func sync() {
         guard let s = session else { return }
+        _ = adoptOrphanEdits(s)
         keepingCover {
             photos = s.photos
             marks = s.marks
@@ -811,6 +987,7 @@ final class CullModel: ObservableObject {
     // MARK: Navigation
 
     private func keepSelectionVisible() {
+        normalizeMulti()
         if let sel = selection, shownIDs.contains(sel) { revealSelection(); return }
         autoSelecting = true
         selection = navigationIDs.first
@@ -821,15 +998,151 @@ final class CullModel: ObservableObject {
     /// (rows end where a day or an open stack does). In the loupe, the previous or next photo.
     func moveRow(_ by: Int) {
         if loupe { move(by); return }
-        guard let id = selectedEntry?.id ?? selection else { move(by); return }
-        if let next = GridLayout.step(from: id, rows: GridLayout.rows(sections), by: by) { selection = next }
+        multi = []; anchor = nil      // a plain arrow selects one photo again, as in the Finder
+        if let next = step(by, rows: true) { selection = next }
+    }
+
+    /// Home and End: the first or the last photo shown.
+    func jump(toStart: Bool) {
+        multi = []; anchor = nil
+        if let id = toStart ? navigationIDs.first : navigationIDs.last { selection = id }
     }
 
     func move(_ delta: Int) {
+        multi = []; anchor = nil
+        if let next = step(delta, rows: false) { selection = next }
+    }
+
+    /// The entry an arrow leads to from the selection: along the grid's order, or a row up or down as laid out.
+    private func step(_ by: Int, rows: Bool) -> String? {
+        if rows, !loupe, let id = selectedEntry?.id ?? selection {
+            return GridLayout.step(from: id, rows: GridLayout.rows(sections), by: by)
+        }
         let v = navigationIDs
-        guard !v.isEmpty else { return }
+        guard !v.isEmpty else { return nil }
         let i = selection.flatMap { id in v.firstIndex(of: id) } ?? 0
-        selection = v[max(0, min(v.count - 1, i + delta))]
+        return v[max(0, min(v.count - 1, i + by))]
+    }
+
+    // MARK: Selecting several
+
+    /// Several entries are selected and the grid is showing: marks, E and the context menu act on all of them.
+    var bulk: Bool { multi.count > 1 && !loupe }
+
+    /// Whether the grid draws this entry as selected.
+    func isSelected(_ id: String) -> Bool { selection == id || multi.contains(id) }
+
+    /// The selected entries: the multiple selection, or the one in focus.
+    private var selectedEntryIDs: Set<String> {
+        if !multi.isEmpty { return multi }
+        return (selectedEntry?.id ?? selection).map { [$0] } ?? []
+    }
+
+    /// The photos the selection stands for, in grid order, a closed stack's frames included.
+    var selectedPhotoIDs: [String] {
+        if let c = selectedPhotosCache, c.rev == layoutRevision, c.multi == multiRevision { return c.value }
+        let value = Bulk.photos(selected: multi, entries: entries)
+        selectedPhotosCache = (layoutRevision, multiRevision, value)
+        return value
+    }
+    private var selectedPhotosCache: (rev: Int, multi: Int, value: [String])?
+
+    /// A click on a tile, as in the Finder: alone it selects that photo; ⌘ adds it to the selection or takes it out;
+    /// Shift selects everything from where the selection started to it.
+    func click(_ id: String) {
+        guard !marqueeActive else { return }      // the end of a drag over the grid, not a click
+        arrowRepeating = false
+        let mods = NSEvent.modifierFlags
+        if mods.contains(.command) {
+            var set = selectedEntryIDs
+            if set.contains(id) {
+                set.remove(id)
+                if set.isEmpty { return }           // the last selected photo stays selected
+                if selection == id { selection = navigationIDs.first(where: set.contains) }
+            } else {
+                set.insert(id)
+                selection = id
+            }
+            anchor = id
+            setMulti(set)
+        } else if mods.contains(.shift), let from = anchor ?? selectedEntry?.id ?? selection {
+            anchor = from
+            selection = id
+            setMulti(Set(Bulk.range(from: from, to: id, in: navigationIDs)))
+        } else {
+            multi = []; anchor = nil
+            selection = id
+        }
+    }
+
+    /// Shift-arrows: the selection grows (or shrinks) from where it started to the photo the arrow leads to.
+    func extend(_ by: Int, rows: Bool) {
+        guard !loupe else { if rows { moveRow(by) } else { move(by) }; return }
+        guard let from = anchor ?? selectedEntry?.id ?? selection, let next = step(by, rows: rows) else { return }
+        anchor = from
+        selection = next
+        setMulti(Set(Bulk.range(from: from, to: next, in: navigationIDs)))
+    }
+
+    /// ⌘A: every photo the grid shows (closed stacks with all their frames).
+    func selectAll() {
+        guard !loupe, !trashBusy else { return }
+        let ids = navigationIDs
+        guard !ids.isEmpty else { return }
+        if selection.map({ !ids.contains($0) }) ?? true { selection = ids.first }
+        anchor = selection
+        setMulti(Set(ids))
+    }
+
+    /// ⌥⌘A or Esc: back to the one photo in focus.
+    func deselectAll() {
+        multi = []; anchor = nil
+    }
+
+    /// A drag over the grid: `hit` are the tiles under the rectangle, `base` what was selected before (kept when the
+    /// drag started with ⌘ or Shift).
+    func selectByMarquee(base: Set<String>, hit: [String]) {
+        let set = base.union(hit)
+        guard !set.isEmpty else { if !multi.isEmpty { multi = [] }; return }
+        if selection.map({ !set.contains($0) }) ?? true {
+            selection = navigationIDs.first(where: set.contains)
+        }
+        anchor = selection
+        setMulti(set)
+    }
+
+    /// What is selected when a drag over the grid starts with ⌘ or Shift held.
+    var selectionForMarquee: Set<String> { selectedEntryIDs }
+
+    private func setMulti(_ set: Set<String>) {
+        let value = set.count > 1 ? set : []
+        if multi != value { multi = value }
+        if set.count == 1, let only = set.first, selection != only { selection = only }
+    }
+
+    /// The selection after the grid changed (a filter, a stack opened or closed, a cover that changed, a mark that
+    /// took photos out of the filter): only entries still shown, each by its id as it is now.
+    private func normalizeMulti() {
+        guard !multi.isEmpty else { return }
+        let set = Bulk.normalized(multi, entries: entries)
+        let value = set.count > 1 ? set : []
+        if value != multi { multi = value }
+        // The photo in focus stays one of the selected ones, so what looks selected is what gets marked.
+        if !multi.isEmpty, selection.map({ !multi.contains($0) }) ?? true {
+            selection = navigationIDs.first(where: multi.contains)
+        } else if set.count == 1, let only = set.first, selection != only {
+            selection = only
+        }
+    }
+
+    /// "14 of 1,500 selected · 9 in closed stacks", for the footer while several photos are selected.
+    var selectionLine: String? {
+        guard bulk else { return nil }
+        let n = selectedPhotoIDs.count
+        var line = "\(n.formatted()) of \(visible.count.formatted()) selected"
+        let hidden = Bulk.hidden(selected: multi, entries: entries)
+        if hidden.frames > 0 { line += " · \(hidden.frames.formatted()) in closed stacks" }
+        return line
     }
 
     // MARK: Stacks
@@ -846,6 +1159,7 @@ final class CullModel: ObservableObject {
     private func keepingCover(_ change: () -> Void) {
         let before = loupe ? nil : selectedEntry
         change()
+        normalizeMulti()
         guard case .stack(let old, _, let key)? = before, old == selection,
               case .stack(let new, _, let k)? = selectedEntry, k == key, new != old else { return }
         selection = new
@@ -922,7 +1236,7 @@ final class CullModel: ObservableObject {
     static func summaryText(_ s: Stacks.Summary) -> String {
         var parts: [String] = []
         if s.removing > 0 { parts.append("\(s.removing) other\(s.removing == 1 ? "" : "s") marked for removal") }
-        if s.picks > 0 { parts.append("\(s.picks) other\(s.picks == 1 ? "" : "s") picked") }
+        if s.picks > 0 { parts.append("\(s.picks) other\(s.picks == 1 ? "" : "s") kept") }
         return parts.isEmpty ? "" : "; " + parts.joined(separator: ", ")
     }
 
@@ -1024,27 +1338,36 @@ final class CullModel: ObservableObject {
 
     func mark(_ m: Mark?) {
         guard !trashBusy else { return }
+        if bulk { markSelection(m); return }
         revealSelection()       // never mark a frame that isn't on screen
         guard let s = session, let p = selected else { return }
+        // In full screen the picture lags the selection while a photo loads: no marking a photo that hasn't appeared.
+        if loupe, loupeShownID != p.id {
+            status = "\(p.stem) is still loading. Mark it once you can see it."
+            NSSound.beep()
+            return
+        }
         var others = 0
         if !loupe, case .stack(let cover, let frames, _)? = selectedEntry, cover == p.id { others = frames.count - 1 }
+        let previousMark = marks[p.id]
+        let wasEditing = toEdit.contains(p.id), wasAuto = autoEdit.contains(p.id)
         let target = (m != nil && marks[p.id] == m) ? nil : m      // same key again clears it
         guard s.setMark(target, for: p.id) else {
             // J or R on a photo that is already only one file: there is no other half to delete, so nothing to mark.
             let only = p.jpeg == nil ? "RAW" : "JPEG"
-            status = "\(p.stem) is only a \(only), so there is no other file to remove. P keeps it, X deletes it."
+            status = "\(p.stem) is only a \(only), so there is no other file to remove. K keeps it, X deletes it."
             return
         }
-        // A deleted photo can't be edited; a RAW kept alone is there to be developed, so it joins To Edit.
+        // A deleted photo can't be edited; a RAW kept alone is there to be developed, so it joins To Edit, and leaves
+        // again when that mark goes (R again, or U), unless you put it there yourself with E.
         var editNote = ""
-        if target == .reject, toEdit.contains(p.id) {
-            toEdit.remove(p.id); editNote = ", taken off To Edit"
-        } else if target == .rawOnly, !toEdit.contains(p.id) {
-            toEdit.insert(p.id); editNote = ", added to To Edit"
-        } else if target == nil, m == .rawOnly, toEdit.contains(p.id) {
-            toEdit.remove(p.id); editNote = ", taken off To Edit"     // R again undoes what R did
+        if target != previousMark { editBeforeMark[p.id, default: []].append((wasEditing, wasAuto)) }     // one per undo step
+        let after = EditFollow.after(target: target, previous: previousMark, editing: wasEditing, auto: wasAuto)
+        if after.auto { autoEdit.insert(p.id) } else { autoEdit.remove(p.id) }
+        if after.edit != wasEditing {
+            if after.edit { toEdit.insert(p.id); editNote = ", added to To Edit" } else { toEdit.remove(p.id); editNote = ", taken off To Edit" }
+            saveReview()
         }
-        if !editNote.isEmpty { saveReview() }
         status = target.map { "\(p.stem): \($0.label(for: p))\(editNote)" } ?? "\(p.stem): mark cleared\(editNote)"
         if others > 0 { status += " (this frame only, not the \(others) other\(others == 1 ? "" : "s") in its burst)" }
         let wasShown = navigationIDs
@@ -1064,11 +1387,212 @@ final class CullModel: ObservableObject {
         }
     }
 
+    /// ⇧P: keeps the selected frame of a burst and marks every other frame of it Delete both, as one step (one ⌘Z
+    /// takes it all back). Only marks change: nothing is moved to the Trash until ⌘⌫ lists it. A frame that was picked
+    /// stays picked, and the status line says so. In the grid the selected closed stack stands for its cover.
+    func keepOnlyThisFrame() {
+        guard !trashBusy, let s = session else { return }
+        if bulk {
+            status = "Select one photo of the burst to keep. Several are selected."
+            NSSound.beep()
+            return
+        }
+        revealSelection()
+        guard let p = selected else { return }
+        if loupe, loupeShownID != p.id {
+            status = "\(p.stem) is still loading. Mark it once you can see it."
+            NSSound.beep()
+            return
+        }
+        guard let frames = burstFrames(of: p.id) else {
+            status = "\(p.stem) isn't part of a burst."
+            NSSound.beep()
+            return
+        }
+        let plan = Bulk.keepOne(p.id, in: frames, marks: marks, toEdit: toEdit)
+        guard !plan.changes.isEmpty else {
+            status = "\(p.stem) is already the one kept from its burst."
+            return
+        }
+        let before = marks
+        let changed = s.setMarks(plan.changes.map { (id: $0.id, mark: $0.mark) })
+        // To Edit follows each frame's new mark, as for a batch: a frame that goes to the Trash leaves it.
+        var editing = toEdit
+        for id in changed {
+            let wasEditing = editing.contains(id), wasAuto = autoEdit.contains(id)
+            editBeforeMark[id, default: []].append((wasEditing, wasAuto))
+            let after = EditFollow.after(target: s.marks[id], previous: before[id], editing: wasEditing, auto: wasAuto)
+            if after.auto { autoEdit.insert(id) } else { autoEdit.remove(id) }
+            if after.edit { editing.insert(id) } else { editing.remove(id) }
+        }
+        if editing != toEdit { toEdit = editing; saveReview() }
+        let n = plan.removing.count
+        var line = "Kept \(p.stem). \(n) other frame\(n == 1 ? " is" : "s are") of the burst marked Delete both"
+        if !plan.left.isEmpty {
+            line += ". Left as they were (kept, kept as one file or on To Edit): " + Bulk.names(plan.left.compactMap { photo($0)?.stem })
+        }
+        status = line + ". ⌘Z undoes it."
+        let wasShown = navigationIDs
+        syncMarks()
+        // Move on past the burst, as after any mark.
+        let burstSet = Set(frames)
+        let v = Set(navigationIDs)
+        if let last = wasShown.lastIndex(where: burstSet.contains),
+           let next = wasShown.dropFirst(last + 1).first(where: { v.contains($0) }) {
+            let keep = status
+            selection = next
+            status = keep
+        } else {
+            keepSelectionVisible()
+        }
+    }
+
     func undo() {
         guard let s = session, !trashBusy else { return }
         status = s.undo(trasher: trasher) ?? "Nothing to undo"
+        // The mark came back; To Edit goes back to what it was before that mark too.
+        // A batch from a selection comes back as a whole, each photo's To Edit with it (one write, one relayout).
+        var editing = toEdit
+        for id in s.lastUndoneMarkIDs {
+            guard var history = editBeforeMark[id], let was = history.popLast() else { continue }
+            editBeforeMark[id] = history
+            if was.auto { autoEdit.insert(id) } else { autoEdit.remove(id) }    // R's To Edit is R's again
+            if was.edit { editing.insert(id) } else { editing.remove(id) }
+        }
+        if editing != toEdit { toEdit = editing; saveReview() }
         sync()
         keepSelectionVisible()
+    }
+
+    // MARK: Marks on a selection
+
+    /// A mark key with several photos selected: the mark goes on every photo of the selection (a closed stack's frames
+    /// included) as one step, so one ⌘Z takes the whole batch back. Pressing it again on a selection that already has
+    /// it clears it, as for one photo. Photos the mark can't apply to are left as they were and named in the status
+    /// line. The selection stays where it is (no moving on, unlike one photo). Only marks change: nothing is moved
+    /// to the Trash here; ⌘⌫ still lists every photo marked for removal before anything moves.
+    func markSelection(_ m: Mark?) {
+        guard let s = session, !trashBusy else { return }
+        let ids = selectedPhotoIDs
+        guard !ids.isEmpty else { return }
+        let plan = Bulk.plan(m, photos: ids.compactMap(photo), marks: marks)
+        let before = marks
+        let changed = s.setMarks(plan.changes.map { (id: $0.id, mark: $0.mark) })
+        // To Edit follows each photo's new mark, as for one photo; worked out on copies and published once.
+        var editing = toEdit, added = 0, removed = 0
+        for id in changed {
+            let wasEditing = editing.contains(id), wasAuto = autoEdit.contains(id)
+            editBeforeMark[id, default: []].append((wasEditing, wasAuto))
+            let after = EditFollow.after(target: s.marks[id], previous: before[id], editing: wasEditing, auto: wasAuto)
+            if after.auto { autoEdit.insert(id) } else { autoEdit.remove(id) }
+            if after.edit != wasEditing {
+                if after.edit { editing.insert(id); added += 1 } else { editing.remove(id); removed += 1 }
+            }
+        }
+        if editing != toEdit { toEdit = editing; saveReview() }
+        status = Self.bulkStatus(mark: m, plan: plan, changed: changed.count, of: ids.count,
+                                 inStacks: Bulk.hidden(selected: multi, entries: entries).frames,
+                                 skipped: plan.skipped.compactMap { photo($0)?.stem }, added: added, removed: removed)
+        if changed.isEmpty, plan.skipped.count == ids.count { NSSound.beep() }
+        let wasShown = navigationIDs
+        syncMarks()
+        keepBulkSelectionVisible(wasShown: wasShown)
+    }
+
+    /// The status line after a mark on a selection: what it did, to how many, and what it left alone and why.
+    static func bulkStatus(mark m: Mark?, plan: Bulk.Plan, changed: Int, of total: Int, inStacks: Int,
+                           skipped: [String], added: Int, removed: Int) -> String {
+        func photos(_ n: Int) -> String { "\(n.formatted()) photo\(n == 1 ? "" : "s")" }
+        var line: String
+        if changed == 0 {
+            line = m == nil ? "None of the \(photos(total)) selected had a mark" : "Nothing changed"
+        } else if m == nil || plan.clears {
+            line = "Mark cleared on \(photos(changed))"
+        } else {
+            line = "\(m!.label) on \(photos(changed))"
+        }
+        if changed > 0, inStacks > 0 { line += " (\(inStacks.formatted()) of them inside closed stacks)" }
+        if let m, !skipped.isEmpty {
+            let why = m == .jpegOnly || m == .rawOnly ? "only one file, nothing else to remove" : "can't take that mark"
+            line += ". \(skipped.count.formatted()) left as \(skipped.count == 1 ? "it was" : "they were") (\(why)): " + Bulk.names(skipped)
+        }
+        if added > 0 { line += ". \(photos(added)) added to To Edit" }
+        if removed > 0 { line += ". \(photos(removed)) taken off To Edit" }
+        return line + "."
+    }
+
+    /// After a change to a selection that took photos out of the filter (marked in Unmarked, cleared in Picks): the
+    /// selection keeps what is still shown; when nothing is, the photo after it is selected.
+    private func keepBulkSelectionVisible(wasShown: [String]) {
+        let shown = Set(navigationIDs)
+        let lastSelected = wasShown.lastIndex(where: { multi.contains($0) || $0 == selection })
+        normalizeMulti()
+        if let sel = selection, shown.contains(sel) { return }
+        if let first = navigationIDs.first(where: multi.contains) { selection = first; return }
+        if let i = lastSelected, let next = wasShown.dropFirst(i + 1).first(where: shown.contains) {
+            selection = next
+        } else {
+            keepSelectionVisible()
+        }
+    }
+
+    /// E with several photos selected: all of them go on To Edit, or, when all are on it already, come off it.
+    /// Photos marked Delete both can't be edited and are left out, as for one photo.
+    func editSelection() {
+        guard !trashBusy else { return }
+        let ids = bulk ? selectedPhotoIDs : (selectedEntry?.photos ?? [])
+        guard !ids.isEmpty else { return }
+        let r = Bulk.edit(photos: ids, marks: marks, toEdit: toEdit)
+        // To Edit is a flag on a kept photo: those with no mark are kept (Keep Both) as one undo step.
+        var keptNow = 0
+        if let s = session {
+            let changed = s.setMarks(r.add.filter { marks[$0] == nil }.map { (id: $0, mark: Mark.pick) })
+            for id in changed { editBeforeMark[id, default: []].append((false, false)) }
+            keptNow = changed.count
+            if !changed.isEmpty { syncMarks() }
+        }
+        var editing = toEdit
+        editing.formUnion(r.add); editing.subtract(r.remove)
+        autoEdit.subtract(r.add); autoEdit.subtract(r.remove)      // yours now: a later R / U leaves them alone
+        if editing != toEdit { toEdit = editing }
+        var line: String
+        if !r.add.isEmpty {
+            line = "\(r.add.count.formatted()) photo\(r.add.count == 1 ? "" : "s") added to To Edit"
+                + (keptNow > 0 ? ", \(keptNow.formatted()) of them kept too" : "") + " (\(count(.toEdit)) in To Edit, ⌘5)"
+        } else if !r.remove.isEmpty {
+            line = "\(r.remove.count.formatted()) photo\(r.remove.count == 1 ? "" : "s") taken off To Edit"
+        } else {
+            line = "Nothing changed"
+        }
+        if !r.skipped.isEmpty {
+            line += ". \(r.skipped.count.formatted()) marked Delete both left out (a photo to delete can't be edited): "
+                + Bulk.names(r.skipped.compactMap { photo($0)?.stem })
+        }
+        status = line + "."
+        if r.add.isEmpty, r.remove.isEmpty { NSSound.beep(); return }
+        saveReview()
+        if filter == .toEdit { keepBulkSelectionVisible(wasShown: navigationIDs) }
+    }
+
+    /// Mark as Sorted or Mark as New for the selection (the context menu): those photos join the sorted ones, or
+    /// count as new again. A closed stack counts with all its frames.
+    func markSelection(sorted: Bool) {
+        guard !trashBusy else { return }
+        let ids = bulk ? selectedPhotoIDs : (selectedEntry?.photos ?? [])
+        guard !ids.isEmpty else { return }
+        let wasShown = navigationIDs
+        if sorted { sortedIDs.formUnion(ids) } else { sortedIDs.subtract(ids) }
+        saveReview()
+        status = "\(ids.count.formatted()) photo\(ids.count == 1 ? "" : "s") marked as \(sorted ? "sorted" : "new")."
+        keepBulkSelectionVisible(wasShown: wasShown)
+    }
+
+    /// Before a context-menu command: a right-click on a tile outside the selection selects that tile alone, as in
+    /// the Finder; on a selected tile the command is for the whole selection.
+    func prepareContext(_ id: String) {
+        guard !isSelected(id) else { return }
+        multi = []; anchor = nil
+        selection = id
     }
 
     // MARK: Trash
@@ -1101,8 +1625,8 @@ final class CullModel: ObservableObject {
             describeReload(s)
             if plan.items.isEmpty {
                 status = plan.blocked.isEmpty ? "Nothing is marked for removal."
-                    : "\(plan.blocked.count) marked photo\(plan.blocked.count == 1 ? " isn't" : "s aren't") on Nextcloud yet "
-                        + "(still uploading, or the upload failed). Try again once Nextcloud has them."
+                    : "\(plan.blocked.count) marked photo\(plan.blocked.count == 1 ? " isn't" : "s aren't") uploaded yet "
+                        + "(still uploading to the cloud drive, or the upload failed). Try again once they're uploaded."
             } else {
                 trashStep = .confirm(plan)
             }
@@ -1139,7 +1663,9 @@ final class CullModel: ObservableObject {
             selection = burst[1]
         } else {
             openStacks.remove(Stacks.key(burst))
-            selection = Stacks.cover(burst, scores: sharpness)
+            let cover = Stacks.cover(burst, scores: sharpness)
+            if marks[cover] == nil { _ = s.setMark(.pick, for: cover); sync() }     // so the panel shows a current mark
+            selection = cover
         }
     }
 
@@ -1172,7 +1698,8 @@ final class CullModel: ObservableObject {
         guard isDemo, let st = NewStyle(rawValue: end ? String(style.dropLast(4)) : style) else { return }
         newStyle = st
         let new = shownIDs.filter { !sortedIDs.contains($0) }
-        seen = Set(new.prefix(new.count / 3))
+        for id in new.prefix(new.count / 3) { _ = session?.setMark(.pick, for: id) }     // a third decided on
+        sync()
         autoSelecting = true
         selection = (end ? new.last : new.first).flatMap { id in entries.first { $0.photos.contains(id) }?.id ?? id }
         autoSelecting = false
@@ -1188,6 +1715,22 @@ final class CullModel: ObservableObject {
         syncMarks()
         loupe = true
         selection = b[2]
+    }
+
+    /// For the self-snapshots of bulk marking (demo only, FUJI_CULL_SNAPSHOT_BULK=select|mark): a run of new entries
+    /// that takes in a closed stack is selected; "mark" then marks them all Delete both, as X would.
+    func snapshotBulk(_ how: String) {
+        guard isDemo else { return }
+        let ids = navigationIDs
+        let start = entries.firstIndex { if case .stack = $0 { return true }; return false }.map { max(0, $0 - 3) } ?? 0
+        let run = Array(ids.dropFirst(start).prefix(9))
+        guard run.count > 1 else { return }
+        autoSelecting = true
+        selection = run[0]
+        autoSelecting = false
+        anchor = run[0]
+        setMulti(Set(run))
+        if how == "mark" { markSelection(.reject) }
     }
 
     /// A refusal as macOS gives it, for the demo and the snapshots: the permission dialog without a real refusal.
@@ -1209,7 +1752,7 @@ final class CullModel: ObservableObject {
                 self.startMoving(confirmed)
             } else {
                 self.trashStep = nil
-                self.status = "Nothing moved: Fuji Cull needs your OK for \(s.folder.lastPathComponent) once. ⌘⌫ asks again."
+                self.status = "Nothing moved. Fuji Keep needs your OK for \(s.folder.lastPathComponent) once. Press ⌘⌫ to ask again."
             }
         }
     }
@@ -1287,13 +1830,13 @@ final class CullModel: ObservableObject {
             return
         }
         if let d = r.denied {
-            NSLog("Fuji Cull: macOS refused to move %@ to the Trash: %@ (%@)", d.file, d.message, d.detail)
+            NSLog("Fuji Keep: macOS refused to move %@ to the Trash: %@ (%@)", d.file, d.message, d.detail)
         }
         var msg = "Moved \(r.moved.count) file\(r.moved.count == 1 ? "" : "s") to the Trash (⌘Z puts them back until you quit)."
         if let logError { msg += " The list of moved files couldn't be logged (\(logError.localizedDescription))." }
         if let d = r.denied {
             let left = r.notTried + r.failed.count
-            msg += " Stopped: macOS doesn't let Fuji Cull change files here (\(d.detail)). \(left) file\(left == 1 ? "" : "s") left, still marked."
+            msg += " Stopped: macOS doesn't let Fuji Keep change files here (\(d.detail)). \(left) file\(left == 1 ? "" : "s") left, still marked."
         } else if r.stopped {
             msg += " Stopped: \(r.notTried) file\(r.notTried == 1 ? "" : "s") left, still marked."
         } else if !r.failed.isEmpty {
@@ -1312,7 +1855,11 @@ final class CullModel: ObservableObject {
                 + s.clearedAsChanged.sorted().prefix(3).joined(separator: ", ") + (n > 3 ? ", …" : "") + ")."
         }
         status = msg
+        let at = Date()
+        for t in r.moved { if let u = t.inTrash { trashWatch[u] = at } }
         sync()
+        refreshCloud()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.refreshCloud() }     // in case a check was already running
         if r.denied == nil, !r.stopped, r.failed.isEmpty { finishPass(marked: markedBeforeMove) }
         keepSelectionVisible()
         if let d = r.denied { lastDenial = d; trashStep = .denied(d) } else if !r.moved.isEmpty { lastDenial = nil }
@@ -1421,7 +1968,7 @@ final class CullModel: ObservableObject {
         }
         saveReview()
         keepSelectionVisible()
-        status = "Marked \(count(.removing).formatted()) to remove, \(count(.picks).formatted()) picks and \(count(.toEdit).formatted()) to edit (demo)."
+        status = "Marked \(count(.removing).formatted()) to remove, \(count(.picks).formatted()) kept and \(count(.toEdit).formatted()) to edit (demo)."
     }
 
     func demoClearMarks() {
@@ -1436,7 +1983,7 @@ final class CullModel: ObservableObject {
     func openInAffinity() {
         guard let p = selected, let url = p.raw ?? p.jpeg else { return }
         guard let app = Self.affinity(for: url) else {
-            status = "Affinity wasn't found. Use Open With in Finder (⇧⌘R shows the file)."
+            status = "Affinity isn't installed. Press ⇧⌘R to show the file in the Finder, then use Open With."
             NSSound.beep()
             return
         }
@@ -1465,6 +2012,10 @@ final class CullModel: ObservableObject {
     }
 
     func showInFinder() {
+        if bulk {
+            NSWorkspace.shared.activateFileViewerSelecting(selectedPhotoIDs.compactMap(photo).flatMap(\.members))
+            return
+        }
         guard let p = selected else { return }
         NSWorkspace.shared.activateFileViewerSelecting(p.members)
     }
@@ -1479,6 +2030,8 @@ enum Palette {
     static let footer = adaptive(light: 0.93, dark: 0.08)
     static let tile = adaptive(light: 1.0, dark: 0.13)
     static let openTile = adaptive(light: 1.0, dark: 0.17)
+    /// `tile` or `openTile` in one appearance, for a view drawn in another (a chip's backdrop).
+    static func card(open: Bool, dark: Bool) -> Color { Color(white: dark ? (open ? 0.17 : 0.13) : 1.0) }
     static let pileBack = adaptive(light: 0.87, dark: 0.16)
     static let pileMiddle = adaptive(light: 0.92, dark: 0.20)
 
@@ -1517,18 +2070,28 @@ struct HalvesBadges: View {
 
 /// How the chips over photos are drawn. Glass samples and blurs what is under each chip on every frame: over a grid
 /// of hundreds of marked photos that is hundreds of blurs per frame while scrolling, which is what made a heavily
-/// marked folder crawl. The grid's tiles use the flat style unless `gridChips` is set to "glass"; the loupe keeps glass.
+/// marked folder crawl. So the grid's chips are real Liquid Glass while it is at rest, and while it scrolls they are
+/// baked: the same stained glass over a blurred copy of the tile's photo made once when the thumbnail loads
+/// (ChipBackdrop), which is an image per chip and costs next to nothing. The loupe keeps live glass.
+/// `gridChips` = "glass" or "baked" brings back the old looks (to compare); unset, the grid uses `solid`.
+///
+/// Apple's guidance keeps Liquid Glass for the controls and navigation floating above content ("Don't use Liquid
+/// Glass in the content layer", HIG ▸ Materials), and a grid tile is content. So the grid's chips are flat: a dark
+/// base with the status colour on it, icon and word, one fill and nothing to blur or swap while scrolling. The
+/// loupe, a floating control over one photo, keeps live glass.
 enum ChipStyle: String {
-    case glass, flat
-    /// The grid's chips: real glass while the grid is at rest, flat while it scrolls (hundreds of live blurs per frame is
-    /// what made a marked folder crawl). `gridChips` = "flat" or "glass" fixes one style.
-    static func grid(scrolling: Bool) -> ChipStyle {
+    case glass, baked, solid
+    /// The look chosen by `defaults write local.fuji-cull gridChips glass|baked` (to compare), nil when unset.
+    static var override: ChipStyle? {
         switch UserDefaults.standard.string(forKey: "gridChips") {
-        case "flat": return .flat
+        case "baked": return .baked
         case "glass": return .glass
-        default: return scrolling ? .flat : .glass
+        default: return nil
         }
     }
+    /// What the grid uses when `gridChips` is unset.
+    static let standard = ChipStyle.solid
+    static func grid(scrolling: Bool) -> ChipStyle { override ?? standard }
 }
 
 private struct ChipStyleKey: EnvironmentKey { static let defaultValue = ChipStyle.glass }
@@ -1539,24 +2102,101 @@ extension EnvironmentValues {
     }
 }
 
-/// A chip's background: glass (stained with its colour) or, in the grid, a flat translucent dark fill with the same
-/// stain and edge, which looks the same at a glance and costs nothing to scroll.
-struct ChipBackground<S: Shape>: ViewModifier {
+/// What a baked chip shows through it: the tile's photo area as the tile draws it (its card colour, the dark
+/// letterbox, the photo dimmed as the tile dims it), with the photo blurred. Laid out in the tile's own photo
+/// coordinates (`space`), so each chip shows the part of the photo it sits on.
+struct ChipBackdrop {
+    static let space = "tilePhoto"
+    var image: CGImage?
+    var card: Color
+    var opacity: Double
+
+    /// Drawn under a chip: the whole photo area, moved so the chip's own spot lines up with it.
+    struct Layer: View {
+        let backdrop: ChipBackdrop
+        var body: some View {
+            GeometryReader { g in
+                if let area = g.bounds(of: .named(ChipBackdrop.space)) {
+                    ZStack {
+                        backdrop.card
+                        Color.black.opacity(0.25)
+                        if let image = backdrop.image {
+                            Image(decorative: image, scale: 1).resizable().interpolation(.medium)
+                                .opacity(backdrop.opacity)
+                        }
+                    }
+                    .frame(width: area.width, height: area.height)
+                    .offset(x: area.minX, y: area.minY)
+                }
+            }
+        }
+    }
+}
+
+private struct ChipBackdropKey: EnvironmentKey { static let defaultValue: ChipBackdrop? = nil }
+extension EnvironmentValues {
+    var chipBackdrop: ChipBackdrop? {
+        get { self[ChipBackdropKey.self] }
+        set { self[ChipBackdropKey.self] = newValue }
+    }
+}
+
+/// A chip's background: live glass (stained with its colour) or, in the grid, the same glass baked: the blurred
+/// photo under it, the glass's dark base and stain, a lit top edge. It reads the same as live glass at a glance,
+/// from the first frame, and costs nothing to scroll.
+struct ChipBackground<S: InsettableShape>: ViewModifier {
     @Environment(\.chipStyle) private var style
+    @Environment(\.chipBackdrop) private var backdrop
     let shape: S
     let tint: Color?
     let stain: GlassChip.Stain
 
+    private var hasBackdrop: Bool { if case .some = backdrop { return true } else { return false } }
+
+    static var rim: LinearGradient {
+        LinearGradient(stops: [
+            .init(color: .white.opacity(0.30), location: 0),
+            .init(color: .white.opacity(0.07), location: 0.3),
+            .init(color: .white.opacity(0.05), location: 0.5),
+            .init(color: .white.opacity(0.07), location: 0.7),
+            .init(color: .white.opacity(0.24), location: 1),
+        ], startPoint: .top, endPoint: .bottom)
+    }
+
     func body(content: Content) -> some View {
-        if style == .flat {
+        if style == .solid {
+            // The blurred copy of the photo (ChipBackdrop: made once per thumbnail, an image per chip, so it costs
+            // nothing to scroll) under a dark base, so the chip is frosted, not see-through. Monochrome: colour only
+            // where it means something (red for what is deleted or failed), as in Apple's own apps.
             content.background {
                 ZStack {
-                    shape.fill(Color.black.opacity(0.55))
-                    if let tint { shape.fill(tint.opacity(stain.fill + 0.1)) }
-                    // The light glass catches along its top edge.
-                    shape.fill(LinearGradient(colors: [.white.opacity(0.16), .clear], startPoint: .top, endPoint: .center))
+                    if let backdrop { ChipBackdrop.Layer(backdrop: backdrop) }
+                    Color.black.opacity(hasBackdrop ? 0.5 : 0.72)
+                    if let tint, GlassChip.keepsColour(tint) { tint.opacity(0.32) }
                 }
+                // A point wider than the chip on every side, so the frosting runs under the whole rim and the
+                // anti-aliased edge never shows the sharp photo beneath; the rim is drawn on top of that edge.
+                .padding(-1)
+                .clipShape(shape)
             }
+            .overlay { shape.strokeBorder(Color.white.opacity(0.2), lineWidth: 0.75).padding(-1) }
+        } else if style == .baked {
+            content.background {
+                ZStack {
+                    if let backdrop {
+                        ChipBackdrop.Layer(backdrop: backdrop)
+                    }
+                    // Live glass is flat inside: a calm dark base and the stain, no gradient, no inner shading.
+                    // Measured against captures of real glass at rest, the old extra dimming made the baked chip
+                    // far darker and duller than the glass it hands over to, so the base is as light as the glass's own.
+                    Color.black.opacity(hasBackdrop ? 0.2 : 0.4)
+                    if let tint { tint.opacity(stain.fill + stain.glass * 0.7) }
+                }
+                .clipShape(shape)
+            }
+            // The rim is what makes it glass: a thin specular edge, brightest along the top and the bottom,
+            // faint down the sides, as real glass catches the light.
+            .overlay(shape.strokeBorder(Self.rim, lineWidth: 0.5))
         } else {
             content.glassChip(in: shape, tint: tint, stain: stain)
         }
@@ -1564,7 +2204,7 @@ struct ChipBackground<S: Shape>: ViewModifier {
 }
 
 extension View {
-    func chipBackground<S: Shape>(in shape: S, tint: Color? = nil, stain: GlassChip.Stain = .standard) -> some View {
+    func chipBackground<S: InsettableShape>(in shape: S, tint: Color? = nil, stain: GlassChip.Stain = .standard) -> some View {
         modifier(ChipBackground(shape: shape, tint: tint, stain: stain))
     }
 
@@ -1623,24 +2263,38 @@ struct GlassChip: View {
     let symbol: String
     let tint: Color
     var stain: Stain = .standard
+    @Environment(\.chipStyle) private var style
 
     /// The label colour: the system colour lifted toward white, so it stays legible on its own stained glass and
     /// reads softer than the raw system colour. Dark appearance is forced on the chip so the glass stays dark
     /// enough for it over bright skies.
-    private var labelColor: Color { tint.softened }
+    private var labelColor: Color {
+        style == .solid && !Self.keepsColour(tint) ? .white : tint.softened
+    }
+    /// The grid's chips are monochrome; red keeps its colour because it means the photo goes to the Trash or failed.
+    static func keepsColour(_ tint: Color) -> Bool { tint == .red }
+    /// Only a chip that acts on click answers the pointer (the stack's count opens the stack); the others are labels.
+    var interactive = false
+    @State private var hovering = false
 
     var body: some View {
         HStack(spacing: 4) {
             Image(systemName: symbol)
-            Text(text)
+            Text(text).lineLimit(1)
         }
+        .fixedSize()        // one line, whatever room the tile leaves
         .foregroundStyle(labelColor)
         .font(.system(size: 11, weight: .semibold))
-        .imageScale(.small)
+        .imageScale(style == .solid ? .medium : .small)
         .padding(.horizontal, 8).padding(.vertical, 4)
         .chipBackground(in: Capsule(), tint: tint, stain: stain)
         // The lit edge glass has on screen, which the stain alone flattens.
-        .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
+        .overlay { if style == .glass { Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5) } }
+        // Under the pointer a flat chip answers: a brighter rim and a hair larger (the tooltip follows).
+        .overlay { if style == .solid, interactive, hovering { Capsule().strokeBorder(.white.opacity(0.7), lineWidth: 1) } }
+        .scaleEffect(style == .solid && interactive && hovering ? 1.05 : 1)
+        .animation(.easeOut(duration: 0.12), value: hovering)
+        .onHover { hovering = $0 }
         .environment(\.colorScheme, .dark)
     }
 }
@@ -1668,6 +2322,10 @@ struct MarkLabel: View {
             }
         }()
         GlassChip(text: mark.label(for: photo), symbol: icon, tint: color, stain: mark == .pick ? .faint : .standard)
+            .help(mark == .pick ? "Picked: a keeper. Nothing is deleted."
+                  : mark == .reject ? "Goes to the Trash when you move the marked photos"
+                  : mark == .jpegOnly ? "The JPEG stays, the RAW goes to the Trash"
+                  : "The RAW stays, the JPEG goes to the Trash")
     }
 }
 
@@ -1691,10 +2349,10 @@ struct StackChip: View {
             }
             if summary.picks > 0 {
                 GlassChip(text: "\(summary.picks)", symbol: "star.fill", tint: .yellow, stain: .faint)
-                    .help("\(summary.picks) other frame\(summary.picks == 1 ? " is" : "s are") picked")
+                    .help("\(summary.picks) other frame\(summary.picks == 1 ? " is" : "s are") kept")
             }
             Button(action: action) {
-                GlassChip(text: "\(count)", symbol: "square.stack.3d.down.right.fill", tint: .white, stain: .faint)
+                GlassChip(text: "\(count)", symbol: "square.stack.3d.down.right.fill", tint: .white, stain: .faint, interactive: true)
             }
             .buttonStyle(.plain)
             .help("A burst of \(count) frames, shown as one. Click or press S to see every frame.")
@@ -1713,6 +2371,10 @@ struct Tile: View, Equatable {
     /// To edit later: nil, false (waiting) or true (an edit file sits next to it).
     var edited: Bool? = nil
     var onStack: () -> Void = {}
+    /// The blurred photo its chips show through, once made (see ChipBackdrop).
+    @State private var backdrop: CGImage?
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.chipStyle) private var chipStyle
 
     /// What the tile shows; the stack action is left out (it follows the entry, which `stack` and `photo` cover).
     /// The grid redraws for every change of the model (a mark, the status line, a sharpness score): tiles whose
@@ -1733,7 +2395,7 @@ struct Tile: View, Equatable {
         if case .closed(let n, let s)? = stack {
             parts.append("stack of \(n)")
             if s.removing > 0 { parts.append("\(s.removing) other\(s.removing == 1 ? "" : "s") to remove") }
-            if s.picks > 0 { parts.append("\(s.picks) other\(s.picks == 1 ? "" : "s") picked") }
+            if s.picks > 0 { parts.append("\(s.picks) other\(s.picks == 1 ? "" : "s") kept") }
         }
         if hint == .sharpest { parts.append("sharpest of its burst") } else if hint == .soft { parts.append("maybe soft") }
         if case .error? = cloud { parts.append("upload failed") } else if uploading || cloud?.isPending == true { parts.append("still uploading") }
@@ -1759,11 +2421,35 @@ struct Tile: View, Equatable {
             }
     }
 
+    /// The blurred copy of the photo, once there is one: its shape is the photo's.
+    private var shownBackdrop: CGImage? {
+        backdrop ?? (photo.previewURL ?? photo.raw).flatMap { Previews.shared.cachedBackdrop($0) }
+    }
+
+    @ViewBuilder private var cloudChip: some View {
+        if case .error(let m)? = cloud {
+            Image(systemName: "exclamationmark.icloud.fill")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(Color.red.softened)
+                .frame(width: 24, height: 24).chipBackground(in: Circle(), tint: .red)
+                .environment(\.colorScheme, .dark)
+                .help("The cloud drive couldn't upload it: \(m)")
+        } else if uploading || cloud?.isPending == true {
+            Image(systemName: "icloud.and.arrow.up")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.primary)
+                .frame(width: 24, height: 24).chipBackground(in: Circle())
+                .environment(\.colorScheme, .dark)
+                .help("Still uploading to the cloud drive: it can't be moved to the Trash yet")
+        }
+    }
+
     private var card: some View {
         VStack(spacing: 0) {
             ZStack {
                 Color.black.opacity(0.25)
-                PreviewImage(url: photo.previewURL ?? photo.raw, maxPixels: 720, rawOnly: photo.jpeg == nil)
+                PreviewImage(url: photo.previewURL ?? photo.raw, maxPixels: 720, rawOnly: photo.jpeg == nil,
+                             onBackdrop: { b in if b !== backdrop { backdrop = b } })
                     .opacity(mark == .reject ? 0.35 : 1)
             }
             .frame(maxWidth: .infinity)
@@ -1773,7 +2459,7 @@ struct Tile: View, Equatable {
                 HStack(spacing: 4) {
                     if let mark { MarkLabel(mark: mark, photo: photo) }
                     if let edited {
-                        GlassChip(text: edited ? "Edited" : "To Edit", symbol: edited ? "checkmark" : "pencil",
+                        GlassChip(text: edited ? "Edited" : "To Edit", symbol: edited ? "checkmark" : "slider.horizontal.3",
                                   tint: edited ? .green : .blue, stain: .faint)
                     }
                 }
@@ -1788,25 +2474,14 @@ struct Tile: View, Equatable {
                     StackChip(count: n, summary: summary, action: onStack).padding(6)
                 }
             }
-            .overlay(alignment: .topTrailing) {
-                if case .error(let m)? = cloud {
-                    Image(systemName: "exclamationmark.icloud.fill")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(Color.red.softened)
-                        .frame(width: 24, height: 24).chipBackground(in: Circle(), tint: .red)
-                        .environment(\.colorScheme, .dark)
-                        .help("Nextcloud couldn't upload it: \(m)")
-                        .padding(6)
-                } else if uploading || cloud?.isPending == true {
-                    Image(systemName: "icloud.and.arrow.up")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.primary)
-                        .frame(width: 24, height: 24).chipBackground(in: Circle())
-                        .environment(\.colorScheme, .dark)
-                        .help("Still uploading to Nextcloud: it can't be moved to the Trash yet")
-                        .padding(6)
-                }
-            }
+            .overlay(alignment: .topTrailing) { cloudChip.padding(6) }
+            // The chips' backdrop: what lies under them, in the photo area's own coordinates. The card colour is
+            // resolved here, as the chips draw themselves in the dark appearance whatever the window's.
+            .environment(\.chipBackdrop, ChipBackdrop(
+                image: shownBackdrop,
+                card: Palette.card(open: isOpenFrame, dark: scheme == .dark),
+                opacity: mark == .reject ? 0.35 : 1))
+            .coordinateSpace(name: ChipBackdrop.space)
             HStack(spacing: 6) {
                 if case .frame(let i, let n)? = stack {
                     Button(action: onStack) {
@@ -1848,20 +2523,148 @@ enum Motion {
     }
 }
 
-/// The grid's chips are flat while it scrolls and glass when it stops. A modifier of its own, so the grid's body stays
-/// small enough for the compiler.
+/// With `gridChips` set to glass or baked (the old looks, kept to compare): baked while the grid scrolls and real glass when it stops. A modifier of its own, so the grid's body stays small enough for the compiler.
 struct GridChips: ViewModifier {
     @State private var scrolling = false
+    @State private var settle: Task<Void, Never>?
     func body(content: Content) -> some View {
-        if #available(macOS 15, *) {
+        if ChipStyle.override == nil {
+            content.environment(\.chipStyle, ChipStyle.standard)     // the same chips scrolling or still: nothing to swap
+        } else if #available(macOS 15, *) {
             content
                 .environment(\.chipStyle, ChipStyle.grid(scrolling: scrolling))
                 .onScrollPhaseChange { _, phase in
-                    let now = phase != .idle
-                    if now != scrolling { scrolling = now }
+                    // Baked the moment scrolling starts; real glass only once it has been still for a moment. A mouse
+                    // wheel goes idle between every notch, which would otherwise swap the two looks back and forth.
+                    if phase != .idle {
+                        settle?.cancel(); settle = nil
+                        if !scrolling { scrolling = true }
+                    } else if scrolling, settle == nil {
+                        settle = Task { @MainActor in
+                            try? await Task.sleep(nanoseconds: 350_000_000)
+                            guard !Task.isCancelled else { return }
+                            scrolling = false; settle = nil
+                        }
+                    }
                 }
         } else {
-            content.environment(\.chipStyle, ChipStyle.grid(scrolling: true))     // no scroll phase: flat chips, as before
+            content.environment(\.chipStyle, ChipStyle.grid(scrolling: true))     // no scroll phase: baked chips
+        }
+    }
+}
+
+/// The label that rides beside the scroll bar thumb while the grid scrolls: where in the library you are. Its own
+/// observable object, read by the label alone, so the grid doesn't redraw as the offset changes.
+@MainActor @Observable
+final class ScrubState {
+    var label: String?
+    var thumbY: CGFloat = 0
+    var visible = false
+    @ObservationIgnored var index: (stamp: Int, key: Int, value: ScrubIndex)?
+    @ObservationIgnored private var hide: Task<Void, Never>?
+    /// FUJI_CULL_SNAPSHOT_SCRUB=1 keeps it showing, for the self-drawn screenshot.
+    @ObservationIgnored var lastOffset: CGFloat = 0
+    @ObservationIgnored var lastContent: CGFloat = 0
+    /// The grid's, for the self-snapshot's report.
+    static weak var current: ScrubState?
+    @ObservationIgnored let pinned = ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT_SCRUB"] != nil
+
+    /// Shown while the person scrolls (wheel, trackpad, scroll bar), not while the grid scrolls itself to follow the
+    /// selection from the arrow keys: that would flash the label at every step. It goes a moment after the scrolling does.
+    @available(macOS 15, *)
+    func phase(_ p: ScrollPhase) {
+        switch p {
+        case .interacting, .decelerating:
+            hide?.cancel(); hide = nil
+            if !visible { withAnimation(.easeOut(duration: 0.15)) { visible = true } }
+        case .idle:
+            guard visible, hide == nil, !pinned else { return }
+            hide = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 900_000_000)
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeOut(duration: 0.3)) { self.visible = false }
+                self.hide = nil
+            }
+        default: break      // tracking (a touch that hasn't moved) and animating (the grid following the selection)
+        }
+    }
+
+    func update(offset: CGFloat, content: CGFloat, view: CGFloat, stamp: Int, key: Int, index make: () -> ScrubIndex) {
+        guard view > 0, content > 0 else { return }
+        ScrubState.current = self; lastOffset = offset; lastContent = content
+        if index?.stamp != stamp || index?.key != key { index = (stamp, key, make()) }
+        // The row at the top edge. In points against the rows' own heights: the lazy grid's reported height is an
+        // estimate that moves as rows are built (the scroll bar goes by it, so it is no measure of the dates).
+        let total = index?.value.total ?? 0
+        let top = total > 0 ? min(max(Double(offset) / total, 0), 1) : 0
+        let text = index?.value.label(at: top)
+        if text != label { label = text }
+        let y = CGFloat(ScrollThumb.center(offset: Double(offset), content: Double(content), view: Double(view)))
+        let clamped = min(max(y, 18), max(18, view - 18))
+        if abs(clamped - thumbY) > 0.25 { thumbY = clamped }
+    }
+}
+
+/// Makes the grid report its scroll position to `state`, and draws the label over it. Before macOS 15 there is no
+/// scroll position to read, and the grid stays as it was.
+struct GridScrubLabel: ViewModifier {
+    let state: ScrubState
+    let stamp: Int
+    let key: Int
+    let index: () -> ScrubIndex
+
+    func body(content: Content) -> some View {
+        if #available(macOS 15, *) {
+            content
+                .onScrollGeometryChange(for: ScrubSample.self) { g in
+                    ScrubSample(offset: g.contentOffset.y + g.contentInsets.top, content: g.contentSize.height, view: g.containerSize.height)
+                } action: { _, s in
+                    state.update(offset: s.offset, content: s.content, view: s.view, stamp: stamp, key: key, index: index)
+                }
+                .onScrollPhaseChange { _, phase in state.phase(phase) }
+        } else {
+            content
+        }
+    }
+}
+
+struct ScrubSample: Equatable { var offset: CGFloat, content: CGFloat, view: CGFloat }
+
+/// The label itself: a small glass capsule on the thumb's level, left of the scroll bar. It takes no clicks, adds
+/// no height or width to the grid (an overlay), and goes with Reduce Motion as a fade only, as it never moves in
+/// any other way than the scroll bar does.
+struct ScrubBadge: View {
+    let state: ScrubState
+    static let height: CGFloat = 26
+
+    var body: some View {
+        // Read here, in the body, where the change is tracked (a layout closure isn't).
+        let y = state.thumbY
+        if let text = state.label {
+            Text(text)
+                .font(.callout.weight(.medium)).monospacedDigit()
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 12)
+                .frame(height: ScrubBadge.height)
+                .scrubSurface()
+                .padding(.trailing, 22)                              // clear of the scroll bar
+                .offset(y: y - ScrubBadge.height / 2)       // centred on the thumb
+                .opacity(state.visible || state.pinned ? 1 : 0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)      // the grid's own headings say where you are to VoiceOver
+        }
+    }
+}
+
+extension View {
+    /// Liquid Glass for a control floating over the grid; the thin material before macOS 26, and in a self-drawn
+    /// snapshot, which can't render glass.
+    @ViewBuilder func scrubSurface() -> some View {
+        if #available(macOS 26, *), !SelfSnapshot.drawsItself {
+            self.glassEffect(.regular, in: Capsule())
+        } else {
+            self.background(.regularMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
         }
     }
 }
@@ -1874,7 +2677,19 @@ struct GridPane: View {
     private let tile: CGFloat = 210, gap: CGFloat = 10
     /// The grid's width while the details panel is closed. As in the Finder, opening the panel doesn't reflow the
     /// grid: it keeps this width and the area scrolls sideways instead.
-    @State private var settledWidth: CGFloat = 0
+    /// Kept by the model, not here, so it survives the grid being taken out for full screen and put back (which
+    /// would otherwise reflow it to the narrower width while the panel is open).
+    private var settledWidth: CGFloat { get { model.gridSettledWidth } nonmutating set { model.gridSettledWidth = newValue } }
+    /// Where the tiles on screen are, for a drag that selects what it covers.
+    @State private var tileFrames = TileFrames()
+    /// The selection rectangle being dragged, in the grid's own coordinates, and what was selected when it started.
+    @State private var marquee: CGRect?
+    @State private var marqueeBase: Set<String> = []
+    /// True while the drag is under way; SwiftUI resets it when the drag ends or is cancelled (the window loses
+    /// focus mid-drag), which onEnded alone doesn't see.
+    @GestureState private var dragging = false
+    /// Where the grid is scrolled to, for the label beside the scroll bar.
+    @State private var scrub = ScrubState()
 
     var body: some View {
         GeometryReader { geo in
@@ -1914,12 +2729,32 @@ struct GridPane: View {
                     }
                     .padding(gap)
                     .frame(width: width, alignment: .leading)
+                    .coordinateSpace(.named(TileFrames.space))
+                    // The space between tiles takes a drag too, so a selection rectangle can start anywhere.
+                    .contentShape(Rectangle())
+                    .overlay(alignment: .topLeading) {
+                        if let r = marquee {
+                            // The Finder's selection rectangle: a light wash of the accent colour with a fine edge.
+                            Rectangle().fill(Color.accentColor.opacity(0.14))
+                                .overlay(Rectangle().strokeBorder(Color.accentColor.opacity(0.75), lineWidth: 1))
+                                .frame(width: r.width, height: r.height)
+                                .offset(x: r.minX, y: r.minY)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .simultaneousGesture(marqueeDrag)
+                    .onChange(of: dragging) { _, now in if !now { endMarquee() } }
                 }
                 .modifier(GridChips())
+                .modifier(GridScrubLabel(state: scrub, stamp: model.layoutStamp, key: Int(tileWidth) * 1000 + cols) {
+                    scrubIndex(sections, leads: leads, tileWidth: tileWidth)
+                })
                 // A new scroll view when sideways scrolling comes or goes: changing the axes of the same one kept its
                 // sideways offset, so after Fit Photos to Window the grid sat shifted right, half under the panel.
                 .id(sideways)
-                .onAppear { if settledWidth == 0 { settledWidth = geo.size.width } }   // not again on each new scroll view
+                .onAppear {   // not again on each new scroll view
+                    if settledWidth == 0 || (!model.showInfo && !model.panelClosing) { settledWidth = geo.size.width }
+                }
                 .onChange(of: geo.size.width) { _, w in if !model.showInfo && !model.panelClosing { settledWidth = w } }
                 .onChange(of: model.panelClosing) { _, closing in
                     if !closing && !model.showInfo { settledWidth = geo.size.width }   // slid out: the width it ended at
@@ -1929,10 +2764,11 @@ struct GridPane: View {
                 // has no rows to scroll to yet.
                 // Animated for a step to a nearby photo only: an animated scroll to a far row of the lazy grid stops short.
                 .onChange(of: model.selection) { old, new in
+                    guard !model.marqueeActive else { return }     // the drag is choosing; the grid stays put
                     DispatchQueue.main.async {
                         guard let a = anchor(in: model.sections(cols: cols)) else { return }
                         let ids = model.shownIDs
-                        if let o = old, let n = new, let i = ids.firstIndex(of: o), let j = ids.firstIndex(of: n), abs(i - j) <= 2 * cols {
+                        if !model.arrowRepeating, let o = old, let n = new, let i = ids.firstIndex(of: o), let j = ids.firstIndex(of: n), abs(i - j) <= 2 * cols {
                             withAnimation(.easeOut(duration: 0.12)) { proxy.scrollTo(a) }
                         } else {
                             proxy.scrollTo(a)
@@ -1946,10 +2782,42 @@ struct GridPane: View {
                         if let a = anchor(in: model.sections(cols: cols)) { proxy.scrollTo(a, anchor: .center) }
                     }
                 }
+                .onReceive(NotificationCenter.default.publisher(for: SelfSnapshot.scrub)) { n in
+                    // Snapshots only: scroll to the row that share of the way down the rows.
+                    guard let f = n.object as? Double else { return }
+                    let ids = sections.flatMap { $0.items.map(\.id) }
+                    if !ids.isEmpty { proxy.scrollTo(ids[min(ids.count - 1, Int(Double(ids.count) * f))], anchor: .top) }
+                }
                 .onAppear { model.columns = cols; if let a = anchor(in: sections) { proxy.scrollTo(a, anchor: .center) } }
                 .onChange(of: cols) { _, c in model.columns = c }
             }
         }
+        // Over the grid's own frame, so it is placed against the window's edge, whatever the scroll view lays out inside.
+        .overlay(alignment: .topTrailing) { ScrubBadge(state: scrub) }
+    }
+
+    /// The grid's rows with about how tall each is and the date it shows, for the label that names where the scroll
+    /// bar is. Heights are in points, as the grid lays them out (a tile, its caption line and the gap); a few points
+    /// off per row only moves the label by a row or two over a day.
+    private func scrubIndex(_ sections: [GridLayout.Section], leads: Set<String>, tileWidth: CGFloat) -> ScrubIndex {
+        let row = Double(tileWidth * 2 / 3 + 28 + gap)
+        func date(_ e: Stacks.Entry?) -> Date? {
+            guard let id = e?.photos.first ?? e?.id, let d = model.photo(id)?.date, d != .distantPast else { return nil }
+            return d
+        }
+        var rows: [(weight: Double, date: Date?)] = []
+        for s in sections {
+            if leads.contains(s.id) { rows.append((56, nil)) }
+            if s.day != nil { rows.append((38, s.day)) }
+            if s.items.isEmpty { rows.append((36, nil)) }       // a folded part
+            for item in s.items {
+                switch item {
+                case .row(let e): rows.append((row, date(e.first)))
+                case .stack(_, let r): rows.append((row * Double(r.count) + 36, date(r.first?.first)))
+                }
+            }
+        }
+        return ScrubIndex(rows)
     }
 
     /// The first section of each part of a split grid, where the part's heading goes.
@@ -1963,7 +2831,10 @@ struct GridPane: View {
 
     @ViewBuilder private func partHeader(_ part: GridPart) -> some View {
         switch (part.part, model.newStyle) {
-        case (.new?, .divider): NewLine(count: part.count)
+        case (.new?, .divider) where model.sortOrder == .oldestFirst: NewLine(count: part.count)
+        case (.new?, .divider): EmptyView()      // newest first: the line comes after the new photos
+        case (.sorted?, .divider):      // newest first: the new photos are above, the line closes them off
+            NewLine(count: model.parts.first { $0.part == .new }?.count ?? 0, above: true)
         case (.new?, _): NewHeader(count: part.count)
         case (.sorted?, .sections): SortedHeader(count: part.count, folded: part.folded)
         default: EmptyView()     // in the divider style the sorted photos come first, under no heading
@@ -1979,7 +2850,7 @@ struct GridPane: View {
 
     @ViewBuilder private func tileView(_ entry: Stacks.Entry) -> some View {
         if let p = model.photo(entry.id) {
-            Tile(photo: p, mark: model.marks[p.id], selected: model.selection == p.id,
+            Tile(photo: p, mark: model.marks[p.id], selected: model.isSelected(p.id),
                  uploading: entry.photos.contains { id in model.photo(id).map(model.isUploading) ?? false },
                  hint: model.hints[p.id],
                  cloud: SyncSummary.worst(entry.photos.compactMap { model.cloud[$0] }),
@@ -2001,9 +2872,37 @@ struct GridPane: View {
                 .task { model.requestSharpness(p) }
                 // Select on the first click at once, as the Finder does: a plain single-tap gesture
                 // next to a double-tap one waits out the double-click interval before it fires.
-                .onTapGesture(count: 2) { model.selection = p.id; model.loupe = true }
-                .simultaneousGesture(TapGesture().onEnded { model.selection = p.id })
+                .onTapGesture(count: 2) { model.deselectAll(); model.selection = p.id; model.loupe = true }
+                .simultaneousGesture(TapGesture().onEnded { model.click(p.id) })
+                .contextMenu { TileMenu(id: p.id) }
+                .modifier(ReportsFrame(id: p.id, store: tileFrames))
         }
+    }
+
+    /// A drag over the grid selects the tiles it covers, as in the Finder: with ⌘ or Shift held it adds them to the
+    /// selection. Only tiles laid out on screen (and just around it) are hit: the grid doesn't scroll by itself.
+    private var marqueeDrag: some Gesture {
+        DragGesture(minimumDistance: 6, coordinateSpace: .named(TileFrames.space))
+            .updating($dragging) { _, state, _ in state = true }
+            .onChanged { v in
+                if marquee == nil {
+                    let mods = NSEvent.modifierFlags
+                    marqueeBase = mods.contains(.command) || mods.contains(.shift) ? model.selectionForMarquee : []
+                    model.marqueeActive = true
+                }
+                let r = CGRect(x: min(v.startLocation.x, v.location.x), y: min(v.startLocation.y, v.location.y),
+                               width: abs(v.location.x - v.startLocation.x), height: abs(v.location.y - v.startLocation.y))
+                marquee = r
+                model.selectByMarquee(base: marqueeBase, hit: tileFrames.hit(r))
+            }
+            .onEnded { _ in endMarquee() }
+    }
+
+    /// The drag finished or was cancelled: the rectangle goes, and clicks count again.
+    private func endMarquee() {
+        marquee = nil
+        // The tap that ends the drag comes in the same event: it must still see the drag.
+        DispatchQueue.main.async { model.marqueeActive = false }
     }
 
     private func toggle(_ key: String) { withAnimation(Motion.stack) { model.toggleStack(key) } }
@@ -2039,6 +2938,75 @@ struct GridPane: View {
     }
 }
 
+/// Where each tile on screen is, in the grid's coordinates, for the selection rectangle. Not observed: tiles write
+/// here as they are laid out (a lazy grid lays out what is on screen and a little around it), and leave as they go.
+final class TileFrames {
+    static let space = "cull.grid"
+    var frames: [String: CGRect] = [:]
+
+    /// The tiles the rectangle touches, top to bottom.
+    func hit(_ r: CGRect) -> [String] {
+        frames.filter { $0.value.intersects(r) }.sorted { ($0.value.minY, $0.value.minX) < ($1.value.minY, $1.value.minX) }.map(\.key)
+    }
+}
+
+/// A tile tells TileFrames where it is (macOS 15 and later; without it the drag selects nothing, clicks still do).
+struct ReportsFrame: ViewModifier {
+    let id: String
+    let store: TileFrames
+    func body(content: Content) -> some View {
+        if #available(macOS 15, *) {
+            content
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(TileFrames.space)) } action: { store.frames[id] = $0 }
+                .onDisappear { store.frames[id] = nil }
+        } else {
+            content
+        }
+    }
+}
+
+/// A tile's context menu, as the Finder's: for the whole selection when the tile is in it, else for that tile alone
+/// (it is selected first). The same marks as the keys and the Photo menu.
+struct TileMenu: View {
+    @EnvironmentObject var model: CullModel
+    let id: String
+
+    private func run(_ action: @escaping () -> Void) -> () -> Void {
+        { model.prepareContext(id); action() }
+    }
+
+    var body: some View {
+        let many = model.bulk && model.isSelected(id)
+        // No symbols beside the commands: macOS 27's menus (and its HIG) keep icons for the few items a symbol
+        // makes clearer, and a column of them beside every mark only slowed reading. With several photos selected,
+        // the menu says so in a section heading, as the Finder's does, rather than in a disabled item.
+        if many {
+            Section("\(model.selectedPhotoIDs.count.formatted()) Photos Selected") { marks }
+        } else {
+            marks
+        }
+        Divider()
+        Button("Add to or Remove from To Edit", action: run { model.toggleEdit() })
+        Divider()
+        Button("Mark as Sorted", action: run { model.markSelection(sorted: true) })
+        Button("Mark as New", action: run { model.markSelection(sorted: false) })
+        Divider()
+        Button("Show in Finder", action: run { model.showInFinder() })
+        if many {
+            Divider()
+            Button("Deselect All") { model.deselectAll() }
+        }
+    }
+
+    @ViewBuilder private var marks: some View {
+        Button("Keep Both", action: run { model.mark(.pick) })
+        Button("Delete JPEG and RAW", action: run { model.mark(.reject) })
+        Button("Keep JPEG Only", action: run { model.mark(.jpegOnly) })
+        Button("Keep RAW Only", action: run { model.mark(.rawOnly) })
+        Button("Clear Mark", action: run { model.mark(nil) })
+    }
+}
+
 /// A day's heading in the grid, as Photos heads its days: Today, Yesterday, else the date, and how many photos.
 struct DayHeader: View {
     let day: Date
@@ -2046,8 +3014,8 @@ struct DayHeader: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(title).font(.system(size: 15, weight: .semibold)).foregroundStyle(.primary)
-            Text("\(count.formatted()) photo\(count == 1 ? "" : "s")").font(.system(size: 12)).foregroundStyle(.secondary)
+            Text(title).font(.title3.weight(.semibold)).foregroundStyle(.primary)
+            Text("\(count.formatted()) photo\(count == 1 ? "" : "s")").font(.callout).foregroundStyle(.secondary)
                 .monospacedDigit()
         }
         .padding(.top, 8).padding(.bottom, 0).padding(.horizontal, 2)
@@ -2066,89 +3034,145 @@ struct DayHeader: View {
 
 // MARK: New and sorted photos
 
-/// How far the new photos are gone through: "112 of 300 sorted" and a slim bar. Looked at (selected) or marked
-/// counts; the bar fills as you walk through the new photos with the arrows.
-struct SortProgress: View {
-    @EnvironmentObject var model: CullModel
-    var width: CGFloat = 90
-    /// The text under the bar, as one small block (the filter bar), instead of beside it (the full-screen info bar).
-    var stacked = false
+/// A small progress ring with two lines beside it, as the toolbar shows how far the sorting has got: the count in the
+/// primary line and what it counts under it, in the secondary style.
+struct RingProgress: View {
+    let done: Int
+    let total: Int
+    let caption: String
+
+    private var fraction: Double { total > 0 ? min(1, Double(done) / Double(total)) : 0 }
 
     var body: some View {
-        let p = model.sortProgress
-        if p.total > 0 {
-            let text = Text(p.done == p.total ? "All \(p.total.formatted()) new sorted" : "\(p.done.formatted()) of \(p.total.formatted()) new sorted")
-                .monospacedDigit().foregroundStyle(.secondary)
-            Group {
-                if stacked {
-                    VStack(alignment: .leading, spacing: 3) {
-                        ProgressView(value: Double(p.done), total: Double(p.total))
-                            .progressViewStyle(.linear).controlSize(.small)
-                        text.font(.system(size: 11)).lineLimit(1)
-                    }
-                    .frame(width: width)
-                } else {
-                    HStack(spacing: 8) {
-                        ProgressView(value: Double(p.done), total: Double(p.total))
-                            .progressViewStyle(.linear).controlSize(.small).frame(width: width)
-                        text
-                    }
-                }
+        HStack(spacing: 8) {
+            ZStack {
+                Circle().stroke(.quaternary, lineWidth: 3.5)
+                Circle().trim(from: 0, to: max(0.001, fraction))
+                    .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
             }
-            .help("New photos you've looked at or marked, of all photos imported since you last sorted. They join the sorted ones when you move the marked photos to the Trash.")
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(p.done) of \(p.total) new photos sorted")
+            .frame(width: 24, height: 24)
+            .animation(.easeInOut(duration: 0.3), value: fraction)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(done == total ? "All \(total.formatted())" : "\(done.formatted()) of \(total.formatted())")
+                    .font(.subheadline.weight(.semibold)).monospacedDigit()
+                Text(caption).font(.caption).foregroundStyle(.secondary)
+            }
+            .lineLimit(1)
         }
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(done) of \(total) \(caption)")
     }
 }
 
-/// The progress in the window's toolbar, left of Move to Trash: sorted new photos, or edited photos in To Edit.
+/// The progress in the window's toolbar, left of Sort and View: sorted new photos, or edited photos in To Edit. A click
+/// opens a popover with the numbers behind it, as the Finder's and Safari's progress items open theirs.
 struct ToolbarProgress: View {
     @EnvironmentObject var model: CullModel
+    @State private var showing = false
 
     var body: some View {
-        // In the loupe the info bar already shows it.
-        if model.loupe {
-            EmptyView()
-        } else if model.filter == .toEdit {
+        // The same place in the grid and in full screen.
+        if model.filter == .toEdit {
             let e = model.editProgress
-            Text("\(e.done.formatted()) of \(e.total.formatted()) edited").monospacedDigit()
-                .font(.system(size: 11)).foregroundStyle(.secondary).padding(.horizontal, 4)
-                .help("A photo counts as edited once an Affinity, TIFF or PSD file with its name sits next to it")
+            button(RingProgress(done: e.done, total: e.total, caption: "edited"))
         } else {
-            SortProgress(width: 130, stacked: true).fixedSize().padding(.horizontal, 4)
+            let p = model.sortProgress
+            if p.total > 0 { button(RingProgress(done: p.done, total: p.total, caption: "new sorted")) }
         }
+    }
+
+    private func button(_ ring: RingProgress) -> some View {
+        Button { showing.toggle() } label: { ring.padding(.horizontal, 4).contentShape(Rectangle()) }
+            .buttonStyle(.plain)
+            .help("Show details")
+            .accessibilityHint("Shows the details")
+            .popover(isPresented: $showing, arrowEdge: .bottom) {
+                ProgressPopover(dismiss: { showing = false }).environmentObject(model)
+            }
     }
 }
 
-/// The new photos' heading, first in the grid ("sections" style), as Mail heads unread mail: what they are, how far
-/// you are, and the way to say you're done.
+/// What the toolbar's ring counts, in full: a heading with the fraction, a bar, one line on what counts, then the
+/// folder's marks, each a button that shows those photos. Laid out as a small inspector, 16 pt margins.
+struct ProgressPopover: View {
+    @EnvironmentObject var model: CullModel
+    let dismiss: () -> Void
+
+    var body: some View {
+        let editing = model.filter == .toEdit
+        let p = editing ? model.editProgress : model.sortProgress
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(editing ? "Editing" : "Sorting new photos").font(.headline)
+                Text(editing ? "\(p.done.formatted()) of \(p.total.formatted()) edited"
+                             : "\(p.done.formatted()) of \(p.total.formatted()) sorted, \((p.total - p.done).formatted()) to go")
+                    .monospacedDigit().foregroundStyle(.secondary)
+                ProgressView(value: Double(p.done), total: Double(max(1, p.total)))
+                    .progressViewStyle(.linear)
+            }
+            Text(editing
+                 ? "A photo counts as edited once an Affinity, TIFF or PSD file with its name sits next to it."
+                 : "New photos are the ones imported since you last sorted. A photo is sorted once you mark it Keep, delete or To Edit. Looking at it isn't enough.")
+                .font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Divider()
+            VStack(alignment: .leading, spacing: 2) {
+                Text("In this folder").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                    .padding(.bottom, 4)
+                ForEach([Filter.unmarked, .picks, .removing, .toEdit], id: \.self) { f in
+                    row(f)
+                }
+            }
+            if !editing, p.done < p.total {
+                HStack {
+                    Spacer()
+                    Button("Mark All as Sorted") { model.markAllSorted(); dismiss() }
+                        .help("Every photo here counts as sorted. Photos imported from now on show as new.")
+                }
+            }
+        }
+        .padding(16)
+        .frame(width: 300)
+    }
+
+    private func row(_ f: Filter) -> some View {
+        Button { model.filter = f; dismiss() } label: {
+            HStack(spacing: 8) {
+                Image(systemName: f.symbol).frame(width: 18).foregroundStyle(f == .removing ? Color.red : Color.secondary)
+                Text(f.rawValue)
+                Spacer(minLength: 8)
+                Text(model.count(f).formatted()).monospacedDigit().foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 3)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Show \(f.phrase(model.count(f)))")
+    }
+}
+
+/// The new photos' heading, first in the grid ("sections" style): a section header as Photos and Mail have them, a title
+/// with its count and a plain text button at the trailing edge (Mail's "Mark All as Read"). The accent colour is the
+/// one thing that sets it apart from the day headings below.
 struct NewHeader: View {
     @EnvironmentObject var model: CullModel
     let count: Int
 
     var body: some View {
-        HStack(alignment: .center, spacing: 10) {
-            // An icon as tall as the two lines of text beside it (the heading already says what this is).
-            Image(systemName: "photo.stack")
-                .symbolRenderingMode(.monochrome)
-                .symbolVariant(.none)       // the outline, never the filled variant
-                .font(.system(size: 28, weight: .thin))
-                .foregroundStyle(.secondary)
-                .frame(width: 38)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 1) {
-                Text("New").font(.system(size: 20, weight: .bold))
-                Text("\(count.formatted()) photo\(count == 1 ? "" : "s") imported since you last sorted")
-                    .font(.system(size: 12)).foregroundStyle(.secondary)
-            }
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text("New").font(.title2.weight(.bold)).foregroundStyle(Color.accentColor)
+            Text("\(count.formatted()) photo\(count == 1 ? "" : "s") imported since you last sorted")
+                .font(.callout).foregroundStyle(.secondary)
             Spacer(minLength: 12)
-            Button { model.markAllSorted() } label: { Text("Mark All as Sorted") }
-                .controlSize(.small)
+            Button("Mark All as Sorted") { model.markAllSorted() }
+                .buttonStyle(.plain).foregroundStyle(Color.accentColor).font(.callout)
                 .help("You're done with these: they join the sorted photos, and only the next card's photos show as new")
         }
         .padding(.horizontal, 2).padding(.top, 2)
         .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isHeader)
         .accessibilityLabel("New: \(count) photos imported since you last sorted")
     }
 }
@@ -2165,13 +3189,14 @@ struct SortedHeader: View {
             Button { withAnimation(Motion.stack) { model.showSorted.toggle() } } label: {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
+                        .font(.callout.weight(.semibold)).foregroundStyle(.secondary)
                         .rotationEffect(.degrees(folded ? 0 : 90))
-                    Text("Sorted Earlier").font(.system(size: 15, weight: .semibold))
-                    Text("\(count.formatted()) photo\(count == 1 ? "" : "s")").font(.system(size: 12)).foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                    Text("Sorted Earlier").font(.title3.weight(.semibold))
+                    Text("\(count.formatted()) photo\(count == 1 ? "" : "s")").font(.callout).foregroundStyle(.secondary)
                         .monospacedDigit()
                     Spacer()
-                    Text(folded ? "Show" : "Hide").font(.system(size: 12)).foregroundStyle(.tint)
+                    Text(folded ? "Show" : "Hide").font(.callout).foregroundStyle(.tint)
                 }
                 .contentShape(Rectangle())
             }
@@ -2187,12 +3212,14 @@ struct SortedHeader: View {
 struct NewLine: View {
     @EnvironmentObject var model: CullModel
     let count: Int
+    /// The new photos are above the line (newest first) and not below it.
+    var above = false
 
     var body: some View {
         HStack(spacing: 10) {
             Wave().stroke(Color.accentColor.opacity(0.65), style: StrokeStyle(lineWidth: 1, lineCap: .round)).frame(width: 28, height: 3)
             // The arrow says what the line means: everything from here down is new.
-            Label("New · \(count.formatted()) photo\(count == 1 ? "" : "s")", systemImage: "arrow.down")
+            Label("New · \(count.formatted()) photo\(count == 1 ? "" : "s")", systemImage: above ? "arrow.up" : "arrow.down")
                 .font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
                 .padding(.horizontal, 9).padding(.vertical, 3)
                 .background(Capsule().fill(Color.accentColor))
@@ -2286,7 +3313,7 @@ struct StackGroup<Content: View>: View {
         .accessibilityLabel("Burst of \(frames.count) photos")
     }
 
-    /// "6 photos · 14:32:07 – 14:32:12 · 2 to remove · 1 pick"
+    /// "6 photos · 14:32:07 – 14:32:12 · 2 to remove · 1 kept"
     private var detail: String {
         var parts = ["\(frames.count) photos"]
         let dates = frames.compactMap { model.photo($0)?.date }
@@ -2296,7 +3323,7 @@ struct StackGroup<Content: View>: View {
         }
         let s = Stacks.summary(frames: frames, cover: "", marks: model.marks)
         if s.removing > 0 { parts.append("\(s.removing) to remove") }
-        if s.picks > 0 { parts.append("\(s.picks) pick\(s.picks == 1 ? "" : "s")") }
+        if s.picks > 0 { parts.append("\(s.picks) kept") }
         return parts.joined(separator: " · ")
     }
 }
@@ -2626,10 +3653,14 @@ struct LoupePane: View {
     @EnvironmentObject var model: CullModel
     @State private var shown: LoupeImage?
     /// The photo `shown` belongs to: the focus frame is drawn only on its own photo, never ahead of it.
-    @State private var shownID: String?
     @State private var loading = false
     /// Loading for long enough that a spinner is worth showing.
     @State private var slowLoad = false
+    /// The photo whose grid thumbnail stands in until its own preview is decoded (it is shown at once, so a step
+    /// with the arrow keys never leaves the previous photo, or a black pane, on screen).
+    @State private var stand: String?
+    /// Snapshot runs only: keeps the spinner on, so it can be drawn.
+    private static let holdSpinner = ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT_LOUPE"] == "loading"
 
     // A photo is judged on a dark surround whatever the system appearance, as in a darkroom or Lightroom's loupe:
     // a light surround makes a photo look darker than it is. The grid and the window follow the system.
@@ -2638,27 +3669,34 @@ struct LoupePane: View {
     @ViewBuilder private var pane: some View {
         if let p = model.selected {
             VStack(spacing: 0) {
-                ZoomView(image: shown, actualSize: model.actualSize, center: model.zoomCenter,
-                         recenter: model.recenter, focus: model.showFocus && shownID == p.id ? model.focusPoint : nil,
+                ZoomView(image: model.loupeShownID == p.id || stand == p.id || !slowLoad ? shown : nil, actualSize: model.actualSize, center: model.zoomCenter,
+                         recenter: model.recenter, focus: model.showFocus && model.loupeShownID == p.id ? model.focusPoint : nil,
                          onClick: { pt in model.toggleZoom(at: pt) },
                          onCenterChange: { pt in model.zoomCenter = pt })
                 .overlay(alignment: .topLeading) {
+                    // With the details panel open, the mark, To Edit and what is shown are in the panel.
                     HStack(spacing: 4) {
+                      if !model.infoOpen {
                         if let m = model.marks[p.id] { MarkLabel(mark: m, photo: p) }
                         if model.toEdit.contains(p.id) {
                             let done = Review.isEdited(p)
-                            GlassChip(text: done ? "Edited" : "To Edit", symbol: done ? "checkmark" : "pencil",
+                            GlassChip(text: done ? "Edited" : "To Edit", symbol: done ? "checkmark" : "slider.horizontal.3",
                                       tint: done ? .green : .blue, stain: .faint)
                         }
+                      }
                     }
                     .scaleEffect(1.2, anchor: .topLeading).padding(14)
                 }
-                .overlay(alignment: .topTrailing) { modeLabel(p).padding(12) }
-                // A load that takes a moment (a RAW still on Nextcloud) shows it is working, in the middle of the photo.
+                .overlay(alignment: .topTrailing) { if !model.infoOpen { modeLabel(p).padding(12) } }
+                // A load that outlasts a short grace (so quick ones never flash it) shows it is working: the system's
+                // small indeterminate spinner on a glass disc, in the middle of the photo. It never takes input.
                 .overlay {
-                    if slowLoad && (shownID != p.id || model.showRAW || p.jpeg == nil) {
-                        ProgressView().controlSize(.regular)
-                            .padding(14).glassChip(in: Circle())
+                    if (slowLoad && (model.loupeShownID != p.id || model.showRAW || p.jpeg == nil)) || Self.holdSpinner {
+                        ProgressView().controlSize(.small)
+                            .frame(width: 16, height: 16)
+                            .padding(10).glassChip(in: Circle())
+                            .allowsHitTesting(false)
+                            .accessibilityLabel("Loading")
                             .transition(.opacity)
                     }
                 }
@@ -2682,7 +3720,6 @@ struct LoupePane: View {
                             .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                     Spacer()
-                    SortProgress(width: 70).font(.caption)
                     if let pos = model.position {
                         Text("\(pos.index.formatted()) of \(pos.total.formatted())").font(.caption).monospacedDigit()
                             .foregroundStyle(.secondary)
@@ -2720,28 +3757,45 @@ struct LoupePane: View {
     private func load(_ p: Photo) async {
         loading = true
         defer { loading = false; slowLoad = false }
-        Task { try? await Task.sleep(nanoseconds: 400_000_000); if loading { slowLoad = true } }
+        // The grid's thumbnail, if there is one, at once: the photo you stepped to is on screen in the first frame,
+        // soft until its preview arrives, and nothing to wait in front of.
+        if model.loupeShownID != p.id, let u = p.previewURL ?? p.raw,
+           Previews.shared.cached(u, maxPixels: 2048) == nil,
+           let t = Previews.shared.cached(u, maxPixels: 720) {
+            let size = CGSize(width: t.width, height: t.height)
+            shown = LoupeImage(image: t, fullSize: size, isFull: false, isRAW: false)
+            stand = p.id
+        }
+        Task { try? await Task.sleep(nanoseconds: 200_000_000); if loading { slowLoad = true } }
+        await loadImage(p)
+        // Nothing could be shown (a RAW macOS can't develop, say): the pane is black for this photo, and it counts as
+        // looked at, so it can still be marked.
+        if !Task.isCancelled, model.loupeShownID != p.id { shown = nil; model.loupeShownID = p.id }
+        if model.status.hasSuffix("is still loading. Mark it once you can see it.") { model.status = "" }
+    }
+
+    private func loadImage(_ p: Photo) async {
         let wantRAW = loupeWantsRAW(showRAW: model.showRAW, hasJPEG: p.jpeg != nil, hasRAW: p.raw != nil)
         // A RAW-only photo: its embedded preview at once if the file is on this Mac, while the RAW is developed.
         if p.jpeg == nil, let r = p.raw, let quick = await Previews.shared.image(r, maxPixels: 2048, rawOnly: true) {
             let size = FullImages.pixelSize(r) ?? CGSize(width: quick.width, height: quick.height)
-            if !Task.isCancelled { shown = LoupeImage(image: quick, fullSize: size, isFull: false, isRAW: true); shownID = p.id }
+            if !Task.isCancelled { shown = LoupeImage(image: quick, fullSize: size, isFull: false, isRAW: true); model.loupeShownID = p.id }
         }
         if let j = p.jpeg {
             let size = FullImages.pixelSize(j) ?? .zero
             if !wantRAW, let quick = await Previews.shared.image(j, maxPixels: 2048), size != .zero {
-                shown = LoupeImage(image: quick, fullSize: size, isFull: false, isRAW: false); shownID = p.id
+                shown = LoupeImage(image: quick, fullSize: size, isFull: false, isRAW: false); model.loupeShownID = p.id
             }
             if !wantRAW, let full = await FullImages.shared.jpeg(j) {
                 guard !Task.isCancelled else { return }
-                shown = LoupeImage(image: full, fullSize: CGSize(width: full.width, height: full.height), isFull: true, isRAW: false); shownID = p.id
+                shown = LoupeImage(image: full, fullSize: CGSize(width: full.width, height: full.height), isFull: true, isRAW: false); model.loupeShownID = p.id
                 model.prefetchNeighbours()
                 return
             }
         }
         if let r = p.raw, wantRAW || p.jpeg == nil {
             if let img = await FullImages.shared.raw(r), !Task.isCancelled {
-                shown = LoupeImage(image: img, fullSize: CGSize(width: img.width, height: img.height), isFull: true, isRAW: true); shownID = p.id
+                shown = LoupeImage(image: img, fullSize: CGSize(width: img.width, height: img.height), isFull: true, isRAW: true); model.loupeShownID = p.id
             } else if !Task.isCancelled {
                 model.status = "\(r.lastPathComponent) couldn't be developed by macOS."
             }
@@ -2964,7 +4018,9 @@ enum Details {
             let size = stat(url.path, &st) == 0 ? ExifFormat.bytes(Int64(st.st_size)) : "?"
             let where_: String = {
                 switch cloud[url] {
-                case .uploaded?: return FullImages.isLocal(url) ? "on Nextcloud and this Mac" : "on Nextcloud, online only"
+                case .uploaded?:
+                    let drive = CloudDrive.name(url.path) ?? "the cloud drive"
+                    return FullImages.isLocal(url) ? "on \(drive) and this Mac" : "on \(drive), online only"
                 case .uploading?: return "uploading"
                 case .waiting?: return "waiting to upload"
                 case .error(let m)?: return "upload error: \(m)"
@@ -2992,27 +4048,217 @@ private extension String {
     var capitalizedFujifilm: String { replacingOccurrences(of: "FUJIFILM", with: "Fujifilm") }
 }
 
+/// One thing to do with the selected photo: its icon, what it does and the key that does it. The details panel lists
+/// them, so each key is explained next to the photo it acts on. The row sits in an inset pill, as a menu item or a
+/// sidebar row does: the pill reaches past the panel's text column by its own padding, so the icon lines up with the
+/// section title above it. A row that is `checked` (the photo's mark, being on To Edit) is filled with the accent
+/// colour and drawn in white, as the selected row of a sidebar is. Symbols are monochrome; only an app's own icon has
+/// colour, with a hairline rim so it stands out from the panel.
+struct ActionRow: View {
+    enum Icon { case symbol(String), app(NSImage) }
+    static let inset: CGFloat = 8
+    let icon: Icon
+    let title: String
+    var detail: String?
+    let key: String
+    var checked = false
+    /// A destructive choice (Delete JPEG and RAW): its checked fill is the system red, not the accent colour, as
+    /// destructive buttons and menu items are red.
+    var destructive = false
+    var tip = ""
+    let action: () -> Void
+    @State private var hover = false
+    @Environment(\.isEnabled) private var enabled
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                iconView.frame(width: 20, height: 20)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(title).lineLimit(1)
+                    if let detail {
+                        Text(detail).font(.caption).lineLimit(1)
+                            .foregroundStyle(checked ? Color.white.opacity(0.8) : Color.secondary)
+                    }
+                }
+                Spacer(minLength: 8)
+                KeyCap(key: key, title: nil, onAccent: checked)
+            }
+            .font(.subheadline)
+            .foregroundStyle(checked ? Color.white : Color.primary)
+            .padding(.horizontal, Self.inset).padding(.vertical, 3)
+            .frame(minHeight: 28)
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(checked ? (destructive ? Color.red : Color.accentColor) : (hover && enabled ? Color.primary.opacity(0.08) : .clear)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusable(false)        // a click must leave the arrow keys with the grid
+        .onHover { hover = $0 }
+        .opacity(enabled ? 1 : 0.4)
+        .help(tip)
+        .accessibilityLabel("\(title), key \(KeyCap.spoken(key))")
+        .accessibilityAddTraits(checked ? .isSelected : [])
+    }
+
+    @ViewBuilder private var iconView: some View {
+        switch icon {
+        case .symbol(let name):
+            Image(systemName: name).symbolRenderingMode(.monochrome).font(.system(size: 14))
+        case .app(let image):
+            // An app icon's picture has a margin of about a tenth around the artwork: drawn a little larger, so the
+            // artwork itself is 20 pt wide and starts at the frame's edge, with a rim hugging the artwork.
+            ZStack {
+                Image(nsImage: image).resizable().interpolation(.high).frame(width: 24.4, height: 24.4)
+                RoundedRectangle(cornerRadius: 4.6, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.22), lineWidth: 0.5)
+                    .frame(width: 20, height: 20)
+            }
+            .shadow(color: .black.opacity(0.18), radius: 1, y: 0.5)
+            .frame(width: 20, height: 20)
+        }
+    }
+}
+
+/// The app that opens a photo's file for editing, found once per photo, with its icon.
+struct EditorApp {
+    let name: String
+    let icon: NSImage
+    @MainActor static func find(for url: URL) -> EditorApp? {
+        guard let app = CullModel.affinity(for: url) else { return nil }
+        let name = FileManager.default.displayName(atPath: app.path).replacingOccurrences(of: ".app", with: "")
+        return EditorApp(name: name, icon: NSWorkspace.shared.icon(forFile: app.path))
+    }
+}
+
 struct InfoPanel: View {
     @EnvironmentObject var model: CullModel
     @State private var sections: [DetailSection] = []
+    @State private var editor: EditorApp?
+    private static let finderIcon = NSWorkspace.shared.icon(forFile: "/System/Library/CoreServices/Finder.app")
+
+    private func heading(_ text: String) -> some View {
+        Text(text).font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private static func style(_ m: Mark) -> (symbol: String, tip: String) {
+        switch m {
+        case .pick: return ("star", "Keeps both files and counts the photo as sorted. Kept (⌘3) lists them. Pressing it again clears the mark.")
+        case .reject: return ("trash", "Marks both files for the Trash. Nothing moves until ⌘⌫.")
+        case .jpegOnly: return ("photo", "Keeps the JPEG and marks the RAW for the Trash. Nothing moves until ⌘⌫.")
+        case .rawOnly: return ("camera.aperture", "Keeps the RAW (and adds it to To Edit) and marks the JPEG for the Trash. Nothing moves until ⌘⌫.")
+        }
+    }
+
+    /// The marks and what each key does to this photo, the current one filled with the accent colour.
+    @ViewBuilder private func markRows(_ p: Photo) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            heading("Mark").padding(.bottom, 3)
+            if let sel = model.selectionLine {
+                // The keys mark every selected photo, but a row shows one photo's mark: say so rather than mislead.
+                Text("\(sel). Use the keys to mark them together.").font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true).padding(.bottom, 3)
+            }
+            // The rows reach past the text column by their own padding, so their icons line up with the heading.
+            VStack(alignment: .leading, spacing: 2) {
+            ForEach(Mark.allCases, id: \.self) { m in
+                let st = Self.style(m)
+                ActionRow(icon: .symbol(st.symbol), title: m.label(for: p).replacingOccurrences(of: "Delete both", with: "Delete JPEG and RAW"),
+                          key: m == .pick ? "K" : m == .reject ? "X" : m == .jpegOnly ? "J" : "R",
+                          checked: !model.bulk && model.marks[p.id] == m, destructive: m == .reject, tip: st.tip) { model.mark(m) }
+                    .disabled(model.bulk || !Session.valid(m, for: p))
+            }
+            if let frames = model.burstFrames(of: p.id) {
+                ActionRow(icon: .symbol("rectangle.stack"), title: "Keep Only This Frame",
+                          detail: "Marks the other \(frames.count - 1) Delete both", key: "⇧K",
+                          tip: "Keeps this frame and marks every other frame of the burst Delete both. One ⌘Z undoes it.") {
+                    model.keepOnlyThisFrame()
+                }
+                .disabled(model.bulk)
+            }
+            }
+            .padding(.horizontal, -ActionRow.inset)
+        }
+    }
+
+    /// Full screen only, at the top of the panel: what the photo is drawn from and how, with the keys that change it. It
+    /// replaces the chip that floated over the photo's corner.
+    @ViewBuilder private func viewRows(_ p: Photo) -> some View {
+        let hasBoth = p.jpeg != nil && p.raw != nil
+        let source = model.showRAW && p.raw != nil ? "RAW" : (p.jpeg != nil ? "JPEG" : "RAW")
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                heading("View")
+                Text("\(source) · \(model.actualSize ? "100%" : "Fit")").font(.subheadline).foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+            .padding(.bottom, 3)
+            VStack(alignment: .leading, spacing: 2) {
+                ActionRow(icon: .symbol("camera.aperture"), title: "Developed RAW", key: "Tab", checked: model.showRAW && p.raw != nil,
+                          tip: "Shows the RAW, developed by macOS (neutral colours, no film simulation), instead of the JPEG.") { model.toggleRAW() }
+                    .disabled(!hasBoth)
+                ActionRow(icon: .symbol("plus.magnifyingglass"), title: "Actual Size", key: "Z", checked: model.actualSize,
+                          tip: "One photo pixel per screen pixel. Click the photo to switch too.") { model.toggleZoom() }
+                ActionRow(icon: .symbol("scope"), title: "Focus Frame", key: "G", checked: model.showFocus,
+                          tip: "Shows or hides the frame where the camera focused.") { model.showFocus.toggle() }
+            }
+            .padding(.horizontal, -ActionRow.inset)
+        }
+    }
+
+    @ViewBuilder private func actionRows(_ p: Photo) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            heading("Actions").padding(.bottom, 3)
+            VStack(alignment: .leading, spacing: 2) {
+            let file = p.raw ?? p.jpeg
+            let editorIcon: ActionRow.Icon = editor.map { ActionRow.Icon.app($0.icon) } ?? ActionRow.Icon.symbol("arrow.up.forward.app")
+            ActionRow(icon: editorIcon,
+                      title: "Open in \(editor?.name ?? "Affinity")", detail: file?.lastPathComponent, key: "A",
+                      tip: "Opens the RAW, or the JPEG when there is no RAW.") { model.openInAffinity() }
+                .disabled(model.bulk)
+            ActionRow(icon: .app(Self.finderIcon), title: "Show in Finder", key: "⇧⌘R") { model.showInFinder() }
+            ActionRow(icon: .symbol("slider.horizontal.3"),
+                      title: "To Edit", key: "E", checked: !model.bulk && model.toEdit.contains(p.id),
+                      tip: "Keeps the photo and sets it aside to edit later (⌘5 lists them).") { model.toggleEdit() }
+                .disabled(model.bulk || model.marks[p.id] == .reject)
+            }
+            .padding(.horizontal, -ActionRow.inset)
+        }
+    }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 if let p = model.selected {
-                    Text(p.stem).font(.system(size: 15, weight: .semibold, design: .monospaced))
+                    Text(p.stem).font(.title3.weight(.semibold).monospaced())
+                        .textSelection(.enabled)
+                        .accessibilityAddTraits(.isHeader)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                    // Full screen: what you do with the photo comes first (mark it, how it is drawn, open it), the facts
+                    // after. In the grid the facts come first and the same rows follow them.
+                    if model.loupe {
+                        markRows(p)
+                        Divider().opacity(0.5)
+                        viewRows(p)
+                        Divider().opacity(0.5)
+                        actionRows(p)
+                        if !sections.isEmpty { Divider().opacity(0.5) }
+                    }
                     ForEach(sections) { s in
                         VStack(alignment: .leading, spacing: 7) {
-                            Text(s.title.uppercased())
-                                .font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+                            // Headings in sentence case and the label colour, as the inspectors of macOS 26 and 27
+                            // head their groups; small capitals in grey were the look of older releases.
+                            Text(s.title)
+                                .font(.subheadline.weight(.semibold))
+                                .accessibilityAddTraits(.isHeader)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             ForEach(s.rows) { r in
                                 if s.title == "Files" {
                                     // A file name is too long to share a line with its state: one under the other.
                                     VStack(alignment: .leading, spacing: 1) {
-                                        Text(r.label).font(.system(size: 11.5, design: .monospaced))
-                                        Text(r.value).font(.system(size: 11)).foregroundStyle(.secondary)
+                                        Text(r.label).font(.subheadline.monospaced())
+                                        Text(r.value).font(.subheadline).foregroundStyle(.secondary)
                                     }
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                 } else {
@@ -3023,15 +4269,24 @@ struct InfoPanel: View {
                                         Text(r.value).multilineTextAlignment(.trailing).textSelection(.enabled)
                                             .fixedSize(horizontal: false, vertical: true).layoutPriority(1)
                                     }
-                                    .font(.system(size: 11.5))
+                                    .font(.subheadline)
                                 }
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         if s.id != sections.last?.id { Divider().opacity(0.5) }
                     }
+                    if !model.loupe {
+                        // What can be done with the photo comes after what is known about it.
+                        if !sections.isEmpty { Divider().opacity(0.5) }
+                        markRows(p)
+                        Divider().opacity(0.5)
+                        actionRows(p)
+                    }
                 } else {
-                    Text("No photo selected").foregroundStyle(.secondary)
+                    ContentUnavailableView("No Photo Selected", systemImage: "photo",
+                                           description: Text("Select a photo to see how it was taken and where its files are."))
+                        .padding(.top, 40)
                 }
             }
             .padding(16)
@@ -3039,7 +4294,11 @@ struct InfoPanel: View {
         }
         .task(id: "\(model.selection ?? "")#\(model.cloudRevision)") {
             guard let p = model.selected else { sections = []; return }
+            // Holding an arrow key changes the photo thirty times a second: read a photo's details once it stays.
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled else { return }
             let cloud = model.fileCloud
+            if let url = p.raw ?? p.jpeg { editor = EditorApp.find(for: url) }
             sections = await Task.detached { Details.load(p, cloud: cloud) }.value
         }
     }
@@ -3057,11 +4316,11 @@ struct TitleWithSyncState: ViewModifier {
             // The title itself is drawn by SyncTitleItem, inside the customisable toolbar: a second, plain
             // .toolbar here would turn customisation off for the whole window.
             content
-                .navigationTitle(folder?.lastPathComponent ?? "Fuji Cull")
+                .navigationTitle(folder?.lastPathComponent ?? "Fuji Keep")
                 .toolbar(removing: .title)
         } else {
             content
-                .navigationTitle(folder?.lastPathComponent ?? "Fuji Cull")
+                .navigationTitle(folder?.lastPathComponent ?? "Fuji Keep")
                 .navigationSubtitle(folder == nil ? "" : fallback)
         }
     }
@@ -3097,6 +4356,139 @@ struct ProgressToolbarItem: CustomizableToolbarContent {
     }
 }
 
+/// Move to Trash, the one action that applies the marks: it says what it does and how many, in words, rather than an
+/// icon only, and turns red once something is marked for removal, as a destructive default action is.
+struct TrashToolbarButton: View {
+    @EnvironmentObject var model: CullModel
+
+    var body: some View {
+        let n = model.count(.removing)
+        let title = n == 0 ? "Move to Trash" : "Move \(n.formatted()) to Trash"
+        let tip = n == 0 ? "Mark photos with X, J or R, then move them to the Trash here (⌘⌫)"
+                         : "Move the \(n) photo\(n == 1 ? "" : "s") marked for removal to the Trash (⌘⌫)"
+        let tint: Color = n == 0 ? .secondary : Color.red.opacity(0.72)     // red, but not shouting from the title bar
+        Button { model.prepareTrash() } label: {
+            Label {
+                // The toolbar sizes an item once; a label that grows from "Move to Trash" to "Move 1 to Trash" was then
+                // cut short. So the label always takes the width of the widest count up to 999, drawn hidden under
+                // the real one: no truncation, and the buttons beside it don't shift as photos are marked.
+                ZStack {
+                    Text("Move \(Self.widest(n)) to Trash").hidden()
+                    Text(title)
+                }
+            } icon: {
+                Image(systemName: "trash")
+            }
+            .labelStyle(.titleAndIcon)
+            .monospacedDigit()
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, 5)    // room left of the icon and right of the text, inside the capsule
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(tint)
+        .disabled(n == 0)
+        .fixedSize()
+        .help(tip)
+    }
+
+    /// The widest number of as many digits as `n`, at least three ("888"), in tabular digits all the same width.
+    static func widest(_ n: Int) -> String {
+        (Int(String(repeating: "8", count: max(3, String(n).count))) ?? 888).formatted()
+    }
+}
+
+/// The details panel's button: a toggle, so it shows pressed while the panel is open, as the Finder's and Mail's
+/// inspector buttons do.
+struct DetailsToolbarToggle: View {
+    @EnvironmentObject var model: CullModel
+
+    var body: some View {
+        let open = Binding<Bool>(get: { model.infoOpen }, set: { v in if v != model.infoOpen { model.toggleDetails() } })
+        Toggle(isOn: open) { Label("Details", systemImage: "info.circle") }
+            .toggleStyle(.button)
+            .help("Shooting details and file state (I)")
+    }
+}
+
+/// Sort and View, side by side in one group, then a gap before the action.
+struct ViewToolbarItems: CustomizableToolbarContent {
+    let model: CullModel
+
+    var body: some CustomizableToolbarContent {
+        ToolbarItem(id: "sort", placement: .automatic) {
+            SortMenu().environmentObject(model).disabled(model.folder == nil)
+        }
+        ToolbarItem(id: "view", placement: .automatic) {
+            ViewOptionsMenu().environmentObject(model).disabled(model.folder == nil)
+        }
+        GroupGap(id: "gap.view")
+    }
+}
+
+/// A gap between two groups of toolbar items, so each group gets its own glass capsule on macOS 26 and later.
+struct GroupGap: CustomizableToolbarContent {
+    let id: String
+
+    var body: some CustomizableToolbarContent {
+        if #available(macOS 26, *) {
+            ToolbarSpacer(.fixed)
+        } else {
+            ToolbarItem(id: id, placement: .automatic) { Color.clear.frame(width: 4, height: 1) }
+                .customizationBehavior(.disabled)
+        }
+    }
+}
+
+/// The window's status bar, as the Finder's: one quiet line about what the window holds. On the leading side what the
+/// grid shows ("1,500 photos over 5 days · 46 stacks"), or how many are selected; on the trailing side what the last
+/// action did, or what went wrong, which a long message truncates rather than wrapping. No key hints: they are in
+/// Help ▸ Keyboard Shortcuts (⌘/) and the welcome, and the status bar is about the photos.
+struct StatusBar: View {
+    @EnvironmentObject var model: CullModel
+    let shownLine: String?
+    /// The older "counts in the footer" layout (defaults filterStyle footer): the filters' counts lead the line.
+    var showsCounts = false
+
+    var body: some View {
+        HStack(spacing: 16) {
+            if showsCounts { FilterCounts().fixedSize() }
+            if let sel = model.selectionLine {
+                // Several photos selected, as the Finder's "3 of 24 selected": in the accent colour, as it is a mode
+                // (marks now go on all of them).
+                Label(sel, systemImage: "checkmark.circle.fill")
+                    .labelStyle(StatusLabelStyle())
+                    .fontWeight(.medium)
+                    .foregroundStyle(.tint)
+                    .fixedSize()
+                    .help("Marks, E and the context menu act on every selected photo. Esc selects one photo again.")
+            } else if !showsCounts, let shownLine {
+                Text(shownLine).foregroundStyle(.secondary).fixedSize()
+            }
+            Text(model.status)
+                .foregroundStyle(.primary)
+                .truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .help(model.status)
+        }
+        .font(.subheadline.monospacedDigit())
+        .lineLimit(1)
+        .padding(.horizontal, 12)
+        .frame(height: 26)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .clipped()
+        .background(Palette.footer)
+        .overlay(alignment: .top) { Divider() }
+    }
+}
+
+/// An icon and text a little closer than Label's default, as status text sets them.
+struct StatusLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 4) { configuration.icon; configuration.title }
+    }
+}
+
 struct SyncTitleItem: CustomizableToolbarContent {
     let folder: URL?
     let summary: SyncSummary
@@ -3116,7 +4508,7 @@ struct SyncTitleItem: CustomizableToolbarContent {
         if let folder {
             VStack(alignment: .leading, spacing: 1) {
                 Text(folder.lastPathComponent)
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.title3.weight(.semibold))
                     .lineLimit(1).truncationMode(.middle)
                 if let symbol = summary.symbol {
                     HStack(spacing: 4) {
@@ -3134,7 +4526,7 @@ struct SyncTitleItem: CustomizableToolbarContent {
                         }
                         Text(summary.short).foregroundStyle(.secondary).monospacedDigit()
                     }
-                    .font(.system(size: 11))
+                    .font(.subheadline)
                     .lineLimit(1)
                 }
             }
@@ -3186,6 +4578,57 @@ struct Wedge: Shape {
     }
 }
 
+/// One set of measures for every sheet, so the Trash flow, the permission help and the welcome line up when one
+/// replaces another: the 20 pt margin of macOS's own alerts and sheets, the symbol column, and one text inset.
+enum SheetMetrics {
+    static let padding: CGFloat = 20
+    static let width: CGFloat = 460
+    static let spacing: CGFloat = 16
+    static let symbolWidth: CGFloat = 36
+    static let gutter: CGFloat = 12
+    /// Where the title's text starts, for what sits under it (a progress bar).
+    static let textInset: CGFloat = symbolWidth + gutter
+    /// A well inside the sheet: the sheet's corner less its margin would be too tight a radius at this size, so a
+    /// fixed 10 pt, as Apple's sheets round their inset lists.
+    static let wellRadius: CGFloat = 10
+}
+
+/// A sheet's heading as macOS lays out an alert's: a symbol on the leading side, the question or what is happening
+/// in the title style, and one line of detail under it. Text styles, not point sizes, so it follows the system's.
+struct SheetHeader: View {
+    let symbol: String
+    var multicolor = false
+    let title: Text
+    let detail: Text
+
+    var body: some View {
+        HStack(alignment: .top, spacing: SheetMetrics.gutter) {
+            Image(systemName: symbol)
+                .font(.largeTitle.weight(.regular))
+                .symbolRenderingMode(multicolor ? .multicolor : .monochrome)
+                .foregroundStyle(multicolor ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+                .frame(width: SheetMetrics.symbolWidth)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                title.font(.title3.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+                detail.font(.callout).foregroundStyle(.secondary)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+extension View {
+    /// An inset well (a list of thumbnails, a command to copy): the system's own quiet fill and separator line, which
+    /// follow light and dark and grow stronger with Increase Contrast, rather than fixed shades of grey.
+    func wellBackground(cornerRadius: CGFloat) -> some View {
+        background(Color(nsColor: .quaternarySystemFill), in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.5))
+    }
+}
+
 /// The Trash flow's one sheet: checking, then the confirmation, then the move's progress, or what to do about a
 /// refusal. Checking and moving can't be dismissed (they end by themselves; moving has Stop).
 struct TrashFlowSheet: View {
@@ -3197,7 +4640,8 @@ struct TrashFlowSheet: View {
             case .checking(let n)?:
                 TrashProgress(title: "Checking \(n.formatted()) marked photo\(n == 1 ? "" : "s")…",
                               detail: model.folder.map(FolderAccess.isCloud) == true
-                                ? "Listing the folder and asking Nextcloud which files it has." : "Listing the folder.",
+                                ? "Listing the folder and asking \(model.folder.flatMap { CloudDrive.name($0.path) } ?? "the cloud drive") which files it has."
+                                : "Listing the folder.",
                               fraction: nil)
             case .confirm(let plan)?:
                 TrashSheet(plan: plan)
@@ -3227,17 +4671,8 @@ struct TrashProgress: View {
     var stopping = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .top, spacing: 12) {
-                Image(systemName: "trash")
-                    .font(.system(size: 26, weight: .regular))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 36)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(title).font(.system(size: 15, weight: .semibold))
-                    Text(detail).font(.system(size: 12)).foregroundStyle(.secondary).monospacedDigit()
-                }
-            }
+        VStack(alignment: .leading, spacing: SheetMetrics.spacing) {
+            SheetHeader(symbol: "trash", title: Text(title), detail: Text(detail).monospacedDigit())
             Group {
                 if let fraction {
                     ProgressView(value: fraction).animation(.linear(duration: 0.1), value: fraction)
@@ -3245,7 +4680,7 @@ struct TrashProgress: View {
                     ProgressView().progressViewStyle(.linear)
                 }
             }
-            .padding(.leading, 48)
+            .padding(.leading, SheetMetrics.textInset)
             HStack {
                 Spacer()
                 if let stop {
@@ -3258,14 +4693,14 @@ struct TrashProgress: View {
             .controlSize(.large)
             .frame(minHeight: 28)
         }
-        .padding(20)
-        .frame(width: 460)
+        .padding(SheetMetrics.padding)
+        .frame(width: SheetMetrics.width)
         .accessibilityElement(children: .contain)
     }
 }
 
 /// The confirmation before anything goes to the Trash: which photos, as thumbnails with what goes from each, the
-/// totals, and what stays and why. Cancel is the safe default (Escape); moving takes a click or ⌘⌫ again.
+/// totals, and what stays and why. Escape cancels; Return (or ⌘⌫) moves, and the button is the solid red primary of the sheet.
 struct TrashSheet: View {
     @EnvironmentObject var model: CullModel
     @Environment(\.dismiss) private var dismiss
@@ -3293,23 +4728,15 @@ struct TrashSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .top, spacing: 12) {
-                Image(systemName: "trash")
-                    .font(.system(size: 26, weight: .regular))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 36)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Move \(plan.fileCount) file\(plan.fileCount == 1 ? "" : "s") to the Trash?")
-                        .font(.system(size: 15, weight: .semibold))
-                    Text("From \(plan.items.count) photo\(plan.items.count == 1 ? "" : "s") · "
-                         + ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))
-                        .font(.system(size: 12)).foregroundStyle(.secondary).monospacedDigit()
-                }
-            }
+        VStack(alignment: .leading, spacing: SheetMetrics.spacing) {
+            SheetHeader(symbol: "trash",
+                        title: Text("Move \(plan.fileCount) file\(plan.fileCount == 1 ? "" : "s") to the Trash?"),
+                        detail: Text("From \(plan.items.count) photo\(plan.items.count == 1 ? "" : "s") · "
+                                     + ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)).monospacedDigit())
 
             VStack(alignment: .leading, spacing: 6) {
-                row(count(.reject), "photo", "JPEG and RAW", symbol: "trash", tint: .red)
+                row(plan.items.filter { $0.mark == .reject && $0.files.count > 1 }.count, "photo", "JPEG and RAW", symbol: "trash", tint: .red)
+                row(plan.items.filter { $0.mark == .reject && $0.files.count == 1 }.count, "photo", "its only file", symbol: "trash", tint: .red)
                 row(count(.jpegOnly), "RAW file", "keeping the JPEG", symbol: "camera.aperture", tint: .orange)
                 row(count(.rawOnly), "JPEG", "keeping the RAW", symbol: "photo", tint: .orange)
             }
@@ -3323,8 +4750,7 @@ struct TrashSheet: View {
                 .padding(8)
             }
             .frame(height: plan.items.count > 4 ? 226 : 120)   // one or two full rows of 120 pt thumbnails with names
-            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.08)))
+            .wellBackground(cornerRadius: SheetMetrics.wellRadius)
 
             VStack(alignment: .leading, spacing: 6) {
                 if model.needsFolderGrant, let f = model.folder {
@@ -3333,7 +4759,7 @@ struct TrashSheet: View {
                         .foregroundStyle(.primary)
                 }
                 if let d = model.lastDenial {
-                    Label("Last try, macOS refused to let Fuji Cull move files here (\(d.detail)). If you haven't changed its access since, this will stop again.",
+                    Label("Last time, macOS didn't let Fuji Keep move files here (\(d.detail)). Unless you've changed its access, this will stop again.",
                           systemImage: "lock")
                         .foregroundStyle(.orange)
                 }
@@ -3346,26 +4772,36 @@ struct TrashSheet: View {
                           systemImage: "exclamationmark.icloud")
                         .foregroundStyle(.orange)
                 }
-                Label("⌘Z puts them back until you quit. After that, Fuji Cull's trash log lists them, and Nextcloud keeps its own trash.",
+                Label("⌘Z puts them back until you quit. After that, they're in Fuji Keep's trash log"
+                      + (model.folder.flatMap { CloudDrive.name($0.path) }.map { ", and in \($0)'s own trash." } ?? "."),
                       systemImage: "arrow.uturn.backward")
                     .foregroundStyle(.secondary)
             }
-            .font(.system(size: 11))
+            .font(.subheadline)
             .fixedSize(horizontal: false, vertical: true)
 
             HStack {
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction)
+                // The primary action of a confirmation: solid, the default (Return), and the same softened red as the
+                // toolbar's button. Cancel stays on Escape; ⌘⌫ still confirms, as it opened the sheet.
                 Button(model.needsFolderGrant ? "Move to Trash…" : "Move to Trash", role: .destructive) {
                     model.confirmTrash(plan)      // the plan shown here, handed over: the sheet turns into the progress
                 }
-                .keyboardShortcut(.delete, modifiers: .command)
+                .buttonStyle(.borderedProminent)
+                .tint(Color.red.opacity(0.72))
+                .keyboardShortcut(.defaultAction)
+                .background {
+                    Button("") { model.confirmTrash(plan) }
+                        .keyboardShortcut(.delete, modifiers: .command)
+                        .opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
+                }
             }
             .controlSize(.large)
         }
-        .padding(20)
-        .frame(width: 460)
+        .padding(SheetMetrics.padding)
+        .frame(width: SheetMetrics.width)
     }
 
     @ViewBuilder private func row(_ n: Int, _ noun: String, _ what: String, symbol: String, tint: Color) -> some View {
@@ -3375,7 +4811,7 @@ struct TrashSheet: View {
             } icon: {
                 Image(systemName: symbol).foregroundStyle(tint).frame(width: 18)
             }
-            .font(.system(size: 12))
+            .font(.callout)
         }
     }
 
@@ -3393,7 +4829,7 @@ struct TrashSheet: View {
                 if let p { HalvesBadges(photo: p, mark: item.mark).environment(\.colorScheme, .dark).padding(3) }
             }
             Text(p?.stem ?? item.photoID)
-                .font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
+                .font(.caption.monospaced()).foregroundStyle(.secondary)
                 .lineLimit(1).truncationMode(.middle)
         }
         .help(item.files.map(\.lastPathComponent).sorted().joined(separator: ", "))
@@ -3402,12 +4838,12 @@ struct TrashSheet: View {
 
 /// Access to the photo folder that survives relaunches and rebuilds. A folder the user picks in the Open dialog
 /// counts, for macOS, as the user's own choice, which is what moving files in a cloud (File Provider) folder such as
-/// Nextcloud can need; the bookmark keeps that choice. Folders outside ~/Library/CloudStorage need nothing.
+/// Nextcloud or iCloud Drive can need; the bookmark keeps that choice. Folders outside a cloud drive need nothing.
 enum FolderAccess {
     private static func key(_ url: URL) -> String { "folderBookmark:" + url.standardizedFileURL.path }
     private static var active: URL?
 
-    static func isCloud(_ url: URL) -> Bool { url.standardizedFileURL.path.contains("/Library/CloudStorage/") }
+    static func isCloud(_ url: URL) -> Bool { CloudDrive.contains(url.standardizedFileURL.path) }
 
     static func needsGrant(_ url: URL) -> Bool {
         if Demo.isDemo(url) { return Demo.state.askAccess }     // the demo pretends, when asked to
@@ -3449,7 +4885,7 @@ enum FolderAccess {
         panel.allowsMultipleSelection = false
         panel.canCreateDirectories = false
         panel.directoryURL = url
-        panel.message = "Click Allow so Fuji Cull can move photos in “\(url.lastPathComponent)” to the Trash."
+        panel.message = "Click Allow so Fuji Keep can move photos in “\(url.lastPathComponent)” to the Trash."
         panel.prompt = "Allow"
         let finish: (NSApplication.ModalResponse) -> Void = { response in
             guard response == .OK, let picked = panel.url else { done(false); return }
@@ -3465,7 +4901,7 @@ enum FolderAccess {
     static func forget(_ url: URL) { UserDefaults.standard.removeObject(forKey: key(url)) }
 }
 
-/// Shown when macOS refused to move a file for lack of permission. Fuji Cull is signed on this Mac only (ad-hoc),
+/// Shown when macOS refused to move a file for lack of permission. Fuji Keep is signed on this Mac only (ad-hoc),
 /// so macOS treats each new build as a new app: an earlier approval for the cloud folder may not cover this one.
 /// Nothing was moved past the refusal and every mark is kept; this says how to give access back.
 struct TrashPermissionSheet: View {
@@ -3478,34 +4914,23 @@ struct TrashPermissionSheet: View {
     private var resetCommand: String { "tccutil reset All \(bundleID)" }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .top, spacing: 12) {
-                Image(systemName: "lock.trianglebadge.exclamationmark")
-                    .font(.system(size: 26, weight: .regular))
-                    .symbolRenderingMode(.multicolor)
-                    .frame(width: 36)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("macOS didn’t let Fuji Cull move files to the Trash")
-                        .font(.system(size: 15, weight: .semibold))
-                    Text("Nothing else was tried. Your photos are where they were, and every mark is kept.")
-                        .font(.system(size: 12)).foregroundStyle(.secondary)
-                }
-            }
-            .fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: SheetMetrics.spacing) {
+            SheetHeader(symbol: "lock.trianglebadge.exclamationmark", multicolor: true,
+                        title: Text("macOS didn’t let Fuji Keep move files to the Trash"),
+                        detail: Text("Nothing else was tried. Your photos are where they were, and every mark is kept."))
 
             VStack(alignment: .leading, spacing: 10) {
-                step(1, "Open Privacy & Security, then Files & Folders, and turn on Fuji Cull’s access to Nextcloud.")
+                step(1, "Open Privacy & Security, then Files & Folders, and turn on Fuji Keep’s access to \(model.folder.flatMap { CloudDrive.name($0.path) } ?? "your cloud drive").")
                 step(2, (model.folder.map(FolderAccess.isCloud) ?? false)
                      ? "Still refused? Click Allow Folder Again… below and select the photo folder. If that doesn’t help, clear the old approval: copy the command below, paste it in Terminal and press Return."
-                     : "If Fuji Cull isn’t listed, or its access is already on, clear its old approval: copy the command below, paste it in Terminal and press Return.")
+                     : "If Fuji Keep isn’t listed, or its access is already on, clear its old approval: copy the command below, paste it in Terminal and press Return.")
                 HStack(spacing: 8) {
                     Text(resetCommand)
-                        .font(.system(size: 11, design: .monospaced))
+                        .font(.subheadline.monospaced())
                         .textSelection(.enabled)
                         .padding(.horizontal, 8).padding(.vertical, 5)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
-                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.08)))
+                        .wellBackground(cornerRadius: 6)
                     Button(copied ? "Copied" : "Copy") {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(resetCommand, forType: .string)
@@ -3513,18 +4938,18 @@ struct TrashPermissionSheet: View {
                     }
                 }
                 .padding(.leading, 26)
-                step(3, "Quit and reopen Fuji Cull, allow access to Nextcloud when macOS asks, then press ⌘⌫ again.")
+                step(3, "Quit and reopen Fuji Keep, allow access to \(model.folder.flatMap { CloudDrive.name($0.path) } ?? "your cloud drive") when macOS asks, then press ⌘⌫ again.")
             }
-            .font(.system(size: 12))
+            .font(.callout)
             .fixedSize(horizontal: false, vertical: true)
 
             Text("\(denial.file): \(denial.message) (\(denial.detail))")
-                .font(.system(size: 10.5)).foregroundStyle(.tertiary)
+                .font(.caption).foregroundStyle(.secondary)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
 
             HStack {
-                Button("Quit Fuji Cull") { NSApp.terminate(nil) }
+                Button("Quit Fuji Keep") { NSApp.terminate(nil) }
                 if let f = model.folder, FolderAccess.isCloud(f) {
                     Button("Allow Folder Again…") {
                         FolderAccess.forget(f)
@@ -3544,18 +4969,21 @@ struct TrashPermissionSheet: View {
             }
             .controlSize(.large)
         }
-        .padding(20)
-        .frame(width: 460)
+        .padding(SheetMetrics.padding)
+        .frame(width: SheetMetrics.width)
     }
 
     private func step(_ n: Int, _ text: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text("\(n)")
-                .font(.system(size: 11, weight: .semibold, design: .rounded)).monospacedDigit()
+                .font(.subheadline.weight(.semibold)).fontDesign(.rounded).monospacedDigit()
                 .frame(width: 18, height: 18)
-                .background(Color.primary.opacity(0.08), in: Circle())
+                .background(Color(nsColor: .quaternarySystemFill), in: Circle())
+                .accessibilityHidden(true)
             Text(text)
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Step \(n): \(text)")
     }
 }
 
@@ -3563,17 +4991,21 @@ struct TrashPermissionSheet: View {
 /// Shortcuts (⌘/), so the footer itself only needs the few keys used all the time.
 enum KeyList {
     static let groups: [(title: String, keys: [(String, String)])] = [
-        ("Mark", [("P", "Pick"), ("X", "Delete (both files of a pair)"), ("J", "Keep the JPEG"), ("R", "Keep the RAW"), ("U", "Clear the mark"),
-                  ("E", "Add to or remove from To Edit")]),
-        ("Look", [("Space", "Look closer"), ("S", "Open or close a stack"), ("I", "Details"), ("←  →  ↑  ↓", "Move"),
-                  ("Z", "Actual size (in full screen)"), ("F", "Focus point (in full screen)"), ("Tab", "Developed RAW (in full screen)"),
+        ("Mark", [("K  .", "Keep both files"), ("X  ⌫", "Delete JPEG and RAW"), ("J", "Keep the JPEG only"), ("R", "Keep the RAW only"), ("U", "Clear the mark"),
+                  ("⇧K", "Keep this frame, delete the rest of its burst"),
+                  ("E", "Keep it and add to To Edit, or take it off")]),
+        ("Select", [("⌘A", "Select all"), ("⇧ ←  →  ↑  ↓", "Select more"), ("⌘-click, ⇧-click", "Add a photo, or a run"),
+                    ("Drag", "Select what the rectangle covers"), ("Esc", "Select one photo again")]),
+        ("Look", [("Space", "Look closer"), ("S", "Open or close a stack"), ("I  ⌘I", "Details"), ("←  →  ↑  ↓", "Move"),
+                  ("Home  End", "First, last photo"),
+                  ("Z", "Actual size (in full screen)"), ("⌘=  ⌘−  ⌘0", "Zoom in, out, to fit (full screen)"), ("F", "Focus point (in full screen)"), ("Tab", "Developed RAW (in full screen)"),
                   ("Esc", "Back to the grid")]),
-        ("Files", [("A", "Open in Affinity"), ("⌘⌫", "Move marked photos to the Trash"), ("⌘Z", "Undo")]),
-        ("Filters", [("⌘1 – ⌘5", "All, Unmarked, Picks, To Remove, To Edit")]),
+        ("Files", [("A", "Open in Affinity"), ("⇧⌘R", "Show in Finder"), ("⌘⌫", "Move marked photos to the Trash"), ("⌘Z", "Undo")]),
+        ("Filters", [("⌘1 – ⌘5", "All, Unmarked, Kept, To Remove, To Edit")]),
     ]
 }
 
-/// The first thing a new user sees, and Help ▸ Welcome to Fuji Cull: what the app is for, in four steps, then the
+/// The first thing a new user sees, and Help ▸ Welcome to Fuji Keep: what the app is for, in four steps, then the
 /// keys that matter. Written for someone who has never culled a card, not as a list of shortcuts.
 struct WelcomeSheet: View {
     @EnvironmentObject var model: CullModel
@@ -3585,13 +5017,13 @@ struct WelcomeSheet: View {
     }
     private let steps: [Step] = [
         .init(symbol: "photo.on.rectangle", title: "Look through your photos",
-              text: "Move with the arrow keys. Press Space to look at one photo closely, and Space or Esc to come back.",
-              keys: ["← →", "Space"]),
+              text: "Move with the arrow keys, and press Space to look closer (Space or Esc comes back). Shots taken in a burst fold into one stack: S opens it.",
+              keys: ["← →", "Space", "S"]),
         .init(symbol: "star", title: "Decide on each photo",
-              text: "P picks a keeper. X deletes it (both its JPEG and RAW). J keeps only the JPEG and R keeps only the RAW, for a pair. U clears your decision. Marking moves you on to the next photo.",
-              keys: ["P", "X", "J", "R", "U"]),
-        .init(symbol: "pencil", title: "Set aside the ones to edit",
-              text: "E adds a photo to To Edit, so you can find it again later. A opens it in Affinity. Keeping only the RAW puts it in To Edit for you.",
+              text: "A photo counts as sorted once you decide on it. K keeps both files, X deletes both, J keeps only the JPEG and R only the RAW. U clears the mark. Moving on without a mark leaves it undecided. Select several (⌘-click, Shift-click, drag or ⌘A) to mark them at once.",
+              keys: ["K", "X", "J", "R", "U"]),
+        .init(symbol: "slider.horizontal.3", title: "Set aside the ones to edit",
+              text: "E keeps a photo and sets it aside in To Edit, so you can find it again later. A opens it in Affinity. Keeping only the RAW puts it in To Edit for you.",
               keys: ["E", "A"]),
         .init(symbol: "trash", title: "Clean up when you're done",
               text: "Nothing is deleted while you mark. When you are finished, Move to Trash (top right, or ⌘⌫) shows you exactly what will go, and ⌘Z brings it back.",
@@ -3599,100 +5031,142 @@ struct WelcomeSheet: View {
     ]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Welcome to Fuji Cull").font(.system(size: 22, weight: .semibold))
-                Text("Go through a card's photos quickly, keep the good ones, and move the rest to the Trash.")
-                    .foregroundStyle(.secondary)
-            }
-            VStack(alignment: .leading, spacing: 14) {
+        // As Apple's own welcome sheets (TV, Music, Freeform) are laid out: everything on one leading edge, the app's
+        // icon, a large title and a short introduction, then the steps, and the one way on centred at the bottom.
+        VStack(alignment: .leading, spacing: 0) {
+            Image(nsImage: NSApp.applicationIconImage)
+                .resizable().interpolation(.high)
+                .frame(width: 88, height: 88)
+                .padding(.leading, -6)          // the icon's artwork sits inside a transparent margin: line it up
+                .accessibilityHidden(true)
+            Text("Welcome to Fuji Keep")
+                .font(.largeTitle.weight(.bold))
+                .padding(.top, 12)
+                .accessibilityAddTraits(.isHeader)
+            Text("Go through a card’s photos quickly, keep the good ones, and move the rest to the Trash.")
+                .font(.body)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 6)
+
+            VStack(alignment: .leading, spacing: 24) {
                 ForEach(steps) { step in
-                    HStack(alignment: .top, spacing: 12) {
-                        Image(systemName: step.symbol).font(.system(size: 18, weight: .regular))
-                            .foregroundStyle(.tint).frame(width: 26)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(step.title).font(.system(size: 13, weight: .semibold))
-                            Text(step.text).font(.system(size: 12)).foregroundStyle(.secondary)
+                    HStack(alignment: .top, spacing: 14) {
+                        Image(systemName: step.symbol)
+                            .font(.title2.weight(.regular))
+                            .symbolRenderingMode(.hierarchical)
+                            .foregroundStyle(.tint)
+                            .frame(width: 28, alignment: .leading)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(step.title).font(.headline)
+                            Text(step.text).font(.callout).foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                             HStack(spacing: 6) {
-                                ForEach(step.keys, id: \.self) { k in
-                                    Text(k).font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                                        .padding(.horizontal, 5).padding(.vertical, 1.5)
-                                        .background(Color.primary.opacity(0.1), in: RoundedRectangle(cornerRadius: 4))
-                                }
+                                ForEach(step.keys, id: \.self) { k in KeyCap(key: k, title: nil, small: false) }
                             }
-                            .padding(.top, 2)
+                            .padding(.top, 4)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("Keys: " + step.keys.map(KeyCap.spoken).joined(separator: ", "))
                         }
                     }
+                    .accessibilityElement(children: .combine)
                 }
             }
-            Text("The bar above the photos filters them, and groups of shots taken in a burst fold into one stack: press S to open it.")
-                .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            HStack {
-                Button("All Shortcuts") { dismiss(); model.showKeys = true }
-                Spacer()
-                Button("Get Started") { dismiss() }.keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
+            .padding(.top, 36)          // room between the introduction and the steps
+
+            Text("You can open this again from the Help menu.")
+                .font(.callout).foregroundStyle(.secondary)
+                .padding(.top, 28)
+
+            // One row on the trailing side, as Apple's own sheets end: the secondary link, then the solid primary
+            // button (Return).
+            HStack(alignment: .center, spacing: 20) {
+                Spacer(minLength: 0)
+                Button("Show All Keyboard Shortcuts") {
+                    dismiss()
+                    // After the welcome has gone: a window shows one sheet at a time.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { model.showKeys = true }
+                }
+                    .buttonStyle(.link)
+                    .font(.callout)
+                Button { dismiss() } label: { Text("Get Started").frame(minWidth: 140) }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.extraLarge)
+                    .keyboardShortcut(.defaultAction)
             }
-            Text("You can open this again from Help.").font(.caption).foregroundStyle(.tertiary)
+            .padding(.top, 32)
         }
-        .padding(24)
-        .frame(width: 480)
+        .padding(.horizontal, 48).padding(.top, 32).padding(.bottom, 32)
+        .frame(width: 560, alignment: .leading)
     }
 }
 
 /// A key as a small keycap and what it does.
+/// VoiceOver reads the key's name ("Command Delete"), not its symbols, which it would skip or spell out.
 struct KeyCap: View {
     let key: String
-    let title: String
+    let title: String?
     var small = true
+    /// On an accent-filled row: white text on a see-through white cap.
+    var onAccent = false
     var body: some View {
         HStack(spacing: 4) {
-            Text(key).font(.system(size: small ? 10 : 11, weight: .semibold, design: .rounded))
-                .padding(.horizontal, 4).padding(.vertical, 1)
-                .background(Color.primary.opacity(0.1), in: RoundedRectangle(cornerRadius: 3))
-            Text(title).font(.system(size: small ? 10.5 : 12))
+            Text(key).font((small ? Font.caption : Font.subheadline).weight(.semibold)).fontDesign(.rounded)
+                .foregroundStyle(onAccent ? Color.white : Color.primary)
+                .padding(.horizontal, small ? 4 : 5).padding(.vertical, small ? 1 : 1.5)
+                .background(onAccent ? Color.white.opacity(0.22) : Color(nsColor: .quaternarySystemFill),
+                            in: RoundedRectangle(cornerRadius: small ? 3 : 4, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: small ? 3 : 4, style: .continuous)
+                    .strokeBorder(onAccent ? Color.white.opacity(0.4) : Color(nsColor: .separatorColor), lineWidth: 0.5))
+            if let title { Text(title).font(small ? .caption : .callout) }
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title.map { "\(Self.spoken(key)): \($0)" } ?? Self.spoken(key))
+    }
+
+    /// A key's name as said aloud.
+    static func spoken(_ key: String) -> String {
+        let names: [(String, String)] = [("⌘", "Command "), ("⇧", "Shift "), ("⌥", "Option "), ("⌃", "Control "),
+                                         ("⌫", "Delete"), ("←", "Left "), ("→", "Right "), ("↑", "Up "), ("↓", "Down "),
+                                         ("–", " to ")]
+        var s = key
+        for (symbol, name) in names { s = s.replacingOccurrences(of: symbol, with: name) }
+        return s.split(separator: " ").joined(separator: " ")
     }
 }
 
-/// The footer's key help: only the keys used all the time, then a keyboard button with the rest. `compact` leaves
-/// just the button, for when the details panel leaves too little width.
-struct KeyHelp: View {
-    @EnvironmentObject var model: CullModel
-    var loupe = false
-    var compact = false
-    private var keys: [(String, String)] {
-        if compact { return [] }
-        return loupe ? [("P", "pick"), ("X", "delete both"), ("Z", "100%"), ("Esc", "grid")]
-                     : [("P", "pick"), ("X", "delete both"), ("E", "to edit"), ("Space", "look closer")]
-    }
+/// Help ▸ Keyboard Shortcuts (⌘/): every key, in two columns so the sheet fits a laptop's window, with Done to close
+/// it as Apple's own sheets do. The status bar no longer lists keys: what it says is about the photos.
+struct ShortcutsSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
     var body: some View {
-        HStack(spacing: 14) {
-            ForEach(keys, id: \.0) { k, v in KeyCap(key: k, title: v) }
-            Button { model.showKeys.toggle() } label: {
-                Image(systemName: "keyboard").imageScale(.small)
+        VStack(alignment: .leading, spacing: SheetMetrics.spacing) {
+            Text("Keyboard Shortcuts").font(.title3.weight(.semibold))
+            HStack(alignment: .top, spacing: 32) {
+                column(KeyList.groups.prefix(2))
+                column(KeyList.groups.dropFirst(2))
             }
-            .buttonStyle(.plain)
-            .help("All keyboard shortcuts (⌘/)")
-            .accessibilityLabel("Keyboard shortcuts")
-            .popover(isPresented: $model.showKeys, arrowEdge: .top) { ShortcutsPopover() }
+            HStack {
+                Spacer()
+                Button("Done") { dismiss() }
+                    .keyboardShortcut(.defaultAction)
+            }
         }
-        .foregroundStyle(.secondary)
+        .padding(SheetMetrics.padding)
+        .fixedSize()
     }
-}
 
-struct ShortcutsPopover: View {
-    var body: some View {
+    private func column(_ groups: ArraySlice<(title: String, keys: [(String, String)])>) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            ForEach(KeyList.groups, id: \.title) { g in
+            ForEach(Array(groups), id: \.title) { g in
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(g.title).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+                    Text(g.title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                        .accessibilityAddTraits(.isHeader)
                     ForEach(g.keys, id: \.0) { k, v in KeyCap(key: k, title: v, small: false) }
                 }
             }
         }
-        .padding(16)
-        .fixedSize()
     }
 }
 
@@ -3702,28 +5176,47 @@ struct ShortcutsPopover: View {
 /// in a source list with grey counts, as Mail and Notes count a mailbox's or folder's items.
 enum CountStyle: String { case bar, footer, segments, sidebar }
 
-/// The bar over the grid. On the left, which photos are shown: one segmented control, since All, Unmarked, Picks
-/// and To Remove are one choice out of four, each segment with its count (a row of separate buttons next to the
-/// Days and Stacks switches read as more of the same kind). On the
-/// right, how the grid is laid out, in one View menu, as the Finder's View Options and Photos' View menu: those are
-/// set once, not switched while sorting, so they don't need a button each.
+/// The scope bar under the toolbar, as the Finder's search scope bar and Mail's mailbox bar: which photos the grid
+/// shows, and nothing else. One row of the system's accessory-bar buttons, one per filter, each with its count; the one
+/// being shown is drawn pressed in, as the system draws a chosen scope. How the grid is sorted and grouped is set from
+/// the toolbar's Sort and View menus, where the Finder keeps its own view options.
 struct FilterBar: View {
-    @EnvironmentObject var model: CullModel
-
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 0) {
             FilterTabs()
-            Spacer(minLength: 12)
-            viewMenu
+            Spacer(minLength: 0)
         }
-        .font(.system(size: 12))
+        .controlSize(.regular)
         .lineLimit(1)
-        .padding(.horizontal, 10).padding(.vertical, 6)
+        .padding(.horizontal, 10).padding(.vertical, 5)
         .frame(maxWidth: .infinity, alignment: .leading)
         .overlay(alignment: .bottom) { Divider() }
     }
+}
 
-    private var viewMenu: some View {
+/// How the grid is sorted, in the toolbar: a pull-down with the orders as a checked list, as the Finder's sort button.
+struct SortMenu: View {
+    @EnvironmentObject var model: CullModel
+
+    var body: some View {
+        Menu {
+            Picker("Sort By", selection: Binding(get: { model.sortOrder }, set: { v in withAnimation(Motion.stack) { model.sortOrder = v } })) {
+                ForEach(SortOrder.allCases) { o in Text(o.title).tag(o) }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Label("Sort", systemImage: "arrow.up.arrow.down")
+        }
+        .help("Sort By: \(model.sortOrder.title)")
+    }
+}
+
+/// How the grid is laid out, in the toolbar: set once rather than switched while sorting, so one pull-down holds them
+/// all, as the Finder's View and Group items.
+struct ViewOptionsMenu: View {
+    @EnvironmentObject var model: CullModel
+
+    var body: some View {
         Menu {
             Toggle("Group by Day", isOn: Binding(get: { model.groupByDay }, set: { v in withAnimation(Motion.stack) { model.groupByDay = v } }))
             Toggle("Stack Bursts", isOn: Binding(get: { model.stackBursts }, set: { v in withAnimation(Motion.stack) { model.stackBursts = v } }))
@@ -3735,53 +5228,9 @@ struct FilterBar: View {
             Toggle("Show Sorted Earlier", isOn: Binding(get: { model.showSorted }, set: { v in withAnimation(Motion.stack) { model.showSorted = v } }))
                 .disabled(model.newStyle != .sections)
         } label: {
-            ViewMenuLabel()
+            Label("View", systemImage: "square.grid.2x2")
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        // The label's own padding hangs out into the bar's, so the word View ends as far from the window's edge as the
-        // tabs begin from the other edge.
-        .padding(.trailing, -8)
         .help("Group by day, stack bursts, and how new photos are set apart")
-    }
-}
-
-/// The View menu's label: plain, with a soft capsule under the pointer, and no padding of its own beyond the capsule.
-struct ViewMenuLabel: View {
-    @State private var hover = false
-    var body: some View {
-        BarLabel("View", symbol: "rectangle.grid.2x2")
-            .padding(.horizontal, 8).padding(.vertical, 4)
-            .background(Capsule().fill(Color.primary.opacity(hover ? 0.08 : 0)))
-            .contentShape(Capsule())
-            .onHover { hover = $0 }
-    }
-}
-
-/// One button label of the filter bar. Every label is the same height whatever its symbol (SF Symbols differ in
-/// height: the calendar is shorter than the stack, which made Days and Stacks different heights), and symbols sit in
-/// a box of one width, so the buttons line up as one row.
-struct BarLabel: View {
-    let title: String
-    var symbol: String? = nil
-    var count: Int? = nil
-    init(_ title: String, symbol: String? = nil, count: Int? = nil) {
-        self.title = title; self.symbol = symbol; self.count = count
-    }
-
-    var body: some View {
-        HStack(spacing: 5) {
-            if let symbol {
-                Image(systemName: symbol)
-                    .imageScale(.medium)
-                    .frame(width: 16, height: 16)
-            }
-            Text(title)
-            if let count { Text(count.formatted()).foregroundStyle(.secondary).monospacedDigit() }
-        }
-        .frame(height: 16)
     }
 }
 
@@ -3797,40 +5246,33 @@ struct FilterCounts: View {
                 .foregroundStyle(model.filter == f ? Color.primary : Color.secondary)
             return i == 0 ? part : text + Text("  ·  ").foregroundStyle(Color(nsColor: .tertiaryLabelColor)) + part
         }
-        .font(.system(size: 11).monospacedDigit())
+        .font(.subheadline.monospacedDigit())
         .lineLimit(1)
         .accessibilityLabel(Filter.allCases.map { f in f.phrase(model.count(f)) }.joined(separator: ", "))
     }
 }
 
-/// The filter control itself: AppKit's segmented control, so it is the system's own toolbar control, with every
-/// segment as wide as the widest label plus 14 pt a side, as Photos gives Years / Months / Days / All Photos equal
-/// segments. SwiftUI's segmented Picker sizes each segment to its text with tight insets, which cramped
-/// "To Remove". The width is measured in the semibold the selected segment uses, so selecting never clips.
-/// The filters as tabs in the current macOS style: text with its count, the chosen one in a soft capsule, no frame
-/// and no dividers (the classic segmented control with its separators is the look of an older macOS).
+/// The filters as scope buttons: the system's accessory-bar style, which draws the chosen one pressed in and the rest
+/// as plain text that lights up under the pointer, the look of the Finder's and Mail's scope bars. Each says its
+/// name and its count; the count is quieter, in tabular digits so the row doesn't shift as photos are marked.
 struct FilterTabs: View {
     @EnvironmentObject var model: CullModel
 
     var body: some View {
         HStack(spacing: 2) {
             ForEach(Array(Filter.allCases.enumerated()), id: \.element) { i, f in
-                let chosen = model.filter == f
-                Button { model.filter = f } label: {
+                Toggle(isOn: Binding(get: { model.filter == f }, set: { if $0 { model.filter = f } })) {
                     HStack(spacing: 5) {
-                        Text(f.short).fontWeight(chosen ? .semibold : .regular)
+                        Text(f.short)
                         Text(model.count(f).formatted()).foregroundStyle(.secondary).monospacedDigit()
                     }
-                    .padding(.horizontal, 11).padding(.vertical, 4)
-                    .background(Capsule().fill(Color.primary.opacity(chosen ? 0.1 : 0)))
-                    .contentShape(Capsule())
                 }
-                .buttonStyle(.plain)
+                .toggleStyle(.button)
                 .help("Show \(f.phrase(model.count(f))) (⌘\(i + 1))")
                 .accessibilityLabel("\(f.rawValue), \(model.count(f))")
-                .accessibilityAddTraits(chosen ? [.isButton, .isSelected] : .isButton)
             }
         }
+        .buttonStyle(.accessoryBar)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Show")
     }
@@ -3914,6 +5356,20 @@ struct ContentView: View {
         .listStyle(.sidebar)
     }
 
+    /// The photo in full screen, with the details panel beside it when that is on. The panel is part of this view, not
+    /// the window's inspector: the inspector (and so the grid's width) is the same before, during and after full screen.
+    private var loupeLayout: some View {
+        HStack(spacing: 0) {
+            LoupePane()
+            if model.loupePanelEmbedded {
+                Divider()
+                InfoPanel().frame(width: 290)
+                    .background(Color(nsColor: .windowBackgroundColor))
+            }
+        }
+        .transaction { $0.animation = nil }
+    }
+
     private var detail: some View {
         VStack(spacing: 0) {
             if countStyle == .bar, model.folder != nil, !model.loupe { FilterBar() }
@@ -3926,32 +5382,39 @@ struct ContentView: View {
                 .frame(width: 300)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if model.folder == nil {
-                VStack(spacing: 12) {
-                    Text("Choose the folder your photos are imported to.").foregroundStyle(.secondary)
-                    Button("Choose Folder…") { model.chooseFolder() }.keyboardShortcut(.defaultAction)
-                    Button("Try the Demo Library") { model.openDemo() }.buttonStyle(.link)
-                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                // The system's empty state, as Photos or Mail show one: a symbol, a title, a line of help and the
+                // actions, centred, rather than a bare sentence and buttons.
+                ContentUnavailableView {
+                    Label("No Photo Folder", systemImage: "photo.on.rectangle.angled")
+                } description: {
+                    Text("Choose the folder Fuji Import puts your photos in, or any folder of JPEG and RAW files.")
+                } actions: {
+                    Button("Choose Folder…") { model.chooseFolder() }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                        .keyboardShortcut(.defaultAction)
+                    Button("Try the Demo Library") { model.openDemo() }
+                        .buttonStyle(.link)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if !model.visible.isEmpty {
+                // The grid stays in the tree, hidden, while a photo is open: taken out and put back it would start at the
+                // top and scroll to the selection a frame later, which showed as a flash of the wrong rows on the way back.
+                ZStack {
+                    GridPane()
+                        .opacity(model.loupe ? 0 : 1)
+                        .allowsHitTesting(!model.loupe)
+                        .accessibilityHidden(model.loupe)
+                    if model.loupe { loupeLayout }
+                }
+                .transaction(value: model.loupe) { $0.animation = nil }
             } else if model.loupe {
-                LoupePane()
-            } else if model.visible.isEmpty {
+                loupeLayout
+            } else {
                 ContentUnavailableView(emptyTitle, systemImage: model.filter.symbol, description: Text(emptyHint))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                GridPane()
             }
-            // The footer never grows past the window (with the details panel open the grid scrolls, the footer
-            // doesn't): the first of these that fits is shown, giving up the key help, then the short key help, then
-            // the other filters' counts. The status line always truncates rather than pushing anything out.
-            ViewThatFits(in: .horizontal) {
-                footer(counts: true, keys: .full)
-                footer(counts: true, keys: .compact)
-                footer(counts: true, keys: nil)
-                footer(counts: false, keys: nil)
-            }
-            .padding(.horizontal, 12).padding(.vertical, 7)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .clipped()
-            .background(Palette.footer)
+            StatusBar(shownLine: shownLine, showsCounts: countStyle == .footer)
         }
         .background(Palette.grid)
         .frame(minWidth: 360)   // the grid column's own minimum; with the details panel open it scrolls rather than reflows
@@ -3967,10 +5430,12 @@ struct ContentView: View {
         // Icon Only is the default, as in Apple's own apps on macOS 26; the person's choice is kept after that.
         // The id names where macOS keeps the toolbar's saved layout. The progress item was added after the first layout was
         // saved, and a saved layout leaves later items out (they sit in the overflow or hidden): a new id starts clean.
-        .toolbar(id: "cull.2") {
+        // The id names where macOS keeps the toolbar's saved layout; a saved layout leaves out items added later (Sort
+        // and View moved here from the filter bar), so a new id starts clean.
+        .toolbar(id: "cull.3") {
             // Folder button first, then the title, as the Finder puts its navigation buttons before the title.
             ToolbarItem(id: "folder", placement: .navigation) {
-                Button { model.chooseFolder() } label: { Label("Folder", systemImage: "folder") }
+                Button { model.chooseFolder() } label: { Label("Open Folder", systemImage: "folder") }
                     .help("Choose the folder to cull (⌘O)")
             }
             SyncTitleItem(folder: model.folder, summary: model.syncSummary)
@@ -3980,35 +5445,28 @@ struct ContentView: View {
             }
             TrailingSpacer()
             // .automatic, not .primaryAction: on macOS the primary action sits at the leading edge, right after the title.
+            // Trailing, in the order the HIG gives a document window: what the window is doing (the progress), how the
+            // content is shown (Sort, View), the action on it (Move to Trash), then the inspector toggle at the edge.
+            ProgressToolbarItem(model: model)
+            ViewToolbarItems(model: model)
             // The one action that applies the marks, so it says what it does and how many, in words, rather than an
             // icon only: red once something is marked for removal, as a destructive default action is.
-            // How far the new photos are sorted (or edited, in To Edit): beside the action it leads to.
-            ProgressToolbarItem(model: model)
-            ToolbarItem(id: "trash", placement: .automatic) {
-                let n = model.count(.removing)
-                Button { model.prepareTrash() } label: {
-                    Label(n == 0 ? "Move to Trash" : "Move \(n.formatted()) to Trash", systemImage: "trash")
-                        .labelStyle(.titleAndIcon)
-                        .monospacedDigit()
-                        .padding(.horizontal, 5)    // room left of the icon and right of the text, inside the capsule
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(n == 0 ? .secondary : Color.red.opacity(0.72))     // red, but not shouting from the title bar
-                .disabled(n == 0)
-                .help(n == 0 ? "Mark photos with X, J or R, then move them to the Trash here (⌘⌫)"
-                             : "Move the \(n) photo\(n == 1 ? "" : "s") marked for removal to the Trash (⌘⌫)")
-            }
-            ToolbarItem(id: "details", placement: .automatic) {
-                Button { model.showInfo.toggle() } label: { Label("Details", systemImage: "info.circle") }
-                    .help("Shooting details and file state (I)")
-            }
+            ToolbarItem(id: "trash", placement: .automatic) { TrashToolbarButton().environmentObject(model) }
+            GroupGap(id: "gap.trash")
+            // A toggle, so it shows pressed while the panel is open, as the Finder's and Mail's inspector buttons do.
+            ToolbarItem(id: "details", placement: .automatic) { DetailsToolbarToggle().environmentObject(model) }
         }
         .background(ToolbarDefaults())
         .focusable()
         .focusEffectDisabled()
         .focused($focused)
         .onAppear { focused = true }
-        .onKeyPress(phases: .down) { press in handle(press) }
+        // Keys (Space, the arrows, the marks) all go through this view, so it takes the focus back if a click on a
+        // control inside the grid (a stack's count) moved it away, as the loupe once stopped opening after one.
+        .onChange(of: focused) { _, now in
+            if !now, model.trashStep == nil { DispatchQueue.main.async { focused = true } }
+        }
+        .onKeyPress(phases: [.down, .repeat]) { press in handle(press) }
         .onReceive(NotificationCenter.default.publisher(for: SelfSnapshot.trashDialog)) { _ in
             model.snapshotTrashDialog()
         }
@@ -4027,6 +5485,7 @@ struct ContentView: View {
             TrashFlowSheet().environmentObject(model)
         }
         .sheet(isPresented: $model.showWelcome) { WelcomeSheet().environmentObject(model) }
+        .sheet(isPresented: $model.showKeys) { ShortcutsSheet() }
         .onAppear {
             if !SelfSnapshot.drawsItself, !UserDefaults.standard.bool(forKey: "welcomeSeen") {
                 UserDefaults.standard.set(true, forKey: "welcomeSeen")
@@ -4034,27 +5493,6 @@ struct ContentView: View {
             }
         }
         .modifier(TitleWithSyncState(folder: model.folder, fallback: subtitle))
-    }
-
-    private enum KeyHelpSize { case full, compact }
-
-    /// One layout of the footer. The status asks for little width when the layouts are compared (its ideal width is
-    /// small), so a long message truncates instead of costing the key help; once a layout is chosen it takes the rest.
-    private func footer(counts: Bool, keys: KeyHelpSize?) -> some View {
-        HStack(spacing: 12) {
-            if countStyle == .footer {
-                if counts { FilterCounts().fixedSize() } else { FilterCounts(onlyShown: true).fixedSize() }
-            } else if countStyle == .bar, counts, let line = shownLine {
-                // The counts are in the bar; the footer says what the grid holds, as the Finder's "24 items".
-                Text(line).font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary).fixedSize()
-            }
-            Text(model.status).lineLimit(1).truncationMode(.tail).font(.system(size: 11))
-                .foregroundStyle(Color.primary.opacity(0.8))
-                .frame(minWidth: 0, idealWidth: keys == nil ? 0 : 60, maxWidth: .infinity, alignment: .leading)
-            if let keys {
-                KeyHelp(loupe: model.loupe, compact: keys == .compact).fixedSize()
-            }
-        }
     }
 
     /// The filters as one segmented control, as Photos switches Years / Months / Days / All Photos: one choice
@@ -4094,7 +5532,7 @@ struct ContentView: View {
         switch model.filter {
         case .all: return "No Photos"
         case .unmarked: return "Everything Is Marked"
-        case .picks: return "No Picks Yet"
+        case .picks: return "Nothing Kept Yet"
         case .removing: return "Nothing to Remove"
         case .toEdit: return "Nothing to Edit"
         }
@@ -4104,28 +5542,49 @@ struct ContentView: View {
         switch model.filter {
         case .all: return "This folder has no JPEG or RAW files."
         case .unmarked: return "Every photo has a mark."
-        case .picks: return "Press P on a photo to pick it."
+        case .picks: return "Press K on a photo you want to keep."
         case .removing: return "Press X, J or R on a photo to mark what to remove."
-        case .toEdit: return "Press E on a photo you want to edit later. It counts as edited once an Affinity file with its name sits next to it."
+        case .toEdit: return "Press E on a photo you want to edit. It keeps the photo, and counts as edited once an Affinity file with its name sits next to it."
         }
     }
 
     private func handle(_ press: KeyPress) -> KeyPress.Result {
+        // Holding an arrow key keeps moving, at the system's key repeat rate, as in the Finder. Every other key acts
+        // once per press: a held P would mark and clear the same photo again and again, a held ⌘⌫ would ask twice.
+        if model.trashStep != nil { return .handled }       // the Trash sheet is up: no key marks or moves under it
+        let isRepeat = press.phase.contains(.repeat)
+        model.arrowRepeating = isRepeat
+        if isRepeat, ![KeyEquivalent.leftArrow, .rightArrow, .upArrow, .downArrow].contains(press.key) { return .handled }
         if press.modifiers.contains(.command) {
             if press.key == .delete || press.key == .deleteForward { model.prepareTrash(); return .handled }
             return .ignored
         }
+        // Shift-arrows grow the selection from where it started, as in the Finder.
+        let extend = press.modifiers.contains(.shift)
         switch press.key {
-        case .leftArrow: model.move(-1)
-        case .rightArrow: model.move(1)
-        case .upArrow: model.moveRow(-1)
-        case .downArrow: model.moveRow(1)
+        // As in Photos: Delete marks the photo for deletion (here only a mark, undone by ⌘Z; ⌘⌫ moves it), and Home and
+        // End go to the first and last photo, as in any scrolling list.
+        case .delete, .deleteForward:
+            // Not a toggle, unlike X: a second press on a photo already marked must not clear the mark.
+            if model.selection.flatMap({ model.marks[$0] }) != .reject || model.bulk { model.mark(.reject) }
+        case .home: model.jump(toStart: true)
+        case .end: model.jump(toStart: false)
+        case .leftArrow: if extend { model.extend(-1, rows: false) } else { model.move(-1) }
+        case .rightArrow: if extend { model.extend(1, rows: false) } else { model.move(1) }
+        case .upArrow: if extend { model.extend(-1, rows: true) } else { model.moveRow(-1) }
+        case .downArrow: if extend { model.extend(1, rows: true) } else { model.moveRow(1) }
         case .space, .return: model.loupe.toggle()
-        case .escape: if model.actualSize { model.actualSize = false } else { model.loupe = false }
+        case .escape:
+            if model.bulk { model.deselectAll() }
+            else if model.actualSize { model.actualSize = false } else { model.loupe = false }
         case .tab where model.loupe: model.toggleRAW()
         default:
             switch press.characters.lowercased() {
-            case "p": model.mark(.pick)
+            case "k", "p", ".":      // P, the key's old name (Pick), still works; "." is Photos' Favorite
+                switch KeepKey.action(characters: press.characters, shift: press.modifiers.contains(.shift)) {
+                case .keepOnlyThisFrame?: model.keepOnlyThisFrame()
+                default: model.mark(.pick)
+                }
             case "x": model.mark(.reject)
             case "j": model.mark(.jpegOnly)
             case "r": model.mark(.rawOnly)
@@ -4134,7 +5593,7 @@ struct ContentView: View {
             case "e": model.toggleEdit()
             case "f": if model.loupe { model.zoomToFocus() } else { model.loupe = true; model.zoomToFocus() }
             case "g": model.showFocus.toggle()
-            case "i": model.showInfo.toggle()
+            case "i": model.toggleDetails()
             case "z": if model.loupe { model.toggleZoom() } else { model.loupe = true; model.actualSize = true }
             case "s": withAnimation(Motion.stack) { model.toggleStack() }
             default: return .ignored
@@ -4150,14 +5609,26 @@ struct FujiCullApp: App {
     @StateObject private var model = CullModel()
 
     var body: some Scene {
-        Window("Fuji Cull", id: "main") {
+        Window("Fuji Keep", id: "main") {
             ContentView()
                 .environmentObject(model)
                 .frame(minHeight: 520)
         }
+        .defaultSize(width: 1280, height: 820)
         .commands {
+            // Fuji Keep ▸ About: what the app is, its licence, and that it has nothing to do with Fujifilm itself.
+            CommandGroup(replacing: .appInfo) {
+                Button("About Fuji Keep") { AboutPanel.show() }
+            }
             CommandGroup(replacing: .undoRedo) {
                 Button("Undo") { model.undo() }.keyboardShortcut("z").disabled(!model.canUndo)
+            }
+            // Nothing here is cut, copied or pasted: the Edit menu selects photos, as the Finder's does.
+            CommandGroup(replacing: .pasteboard) {
+                Button("Select All") { model.selectAll() }.keyboardShortcut("a")
+                    .disabled(model.folder == nil || model.loupe)
+                Button("Deselect All") { model.deselectAll() }.keyboardShortcut("a", modifiers: [.command, .option])
+                    .disabled(!model.bulk)
             }
             CommandGroup(replacing: .newItem) {
                 Button("Open Folder…") { model.chooseFolder() }.keyboardShortcut("o")
@@ -4171,7 +5642,13 @@ struct FujiCullApp: App {
                 }
                 Divider()
                 Button("Fit Photos to Window") { model.refit += 1 }.keyboardShortcut("k", modifiers: [.command, .option])
+                Button("Zoom In") { if !model.actualSize { model.toggleZoom() } }.keyboardShortcut("=").disabled(!model.loupe)
+                Button("Zoom Out") { if model.actualSize { model.toggleZoom() } }.keyboardShortcut("-").disabled(!model.loupe)
+                Button("Zoom to Fit") { if model.actualSize { model.toggleZoom() } }.keyboardShortcut("0").disabled(!model.loupe)
                 Divider()
+                Picker("Sort", selection: Binding(get: { model.sortOrder }, set: { model.sortOrder = $0 })) {
+                    ForEach(SortOrder.allCases) { o in Text(o.title).tag(o) }
+                }
                 Toggle("Group by Day", isOn: Binding(get: { model.groupByDay }, set: { model.groupByDay = $0 }))
                 Toggle("Stack Bursts", isOn: Binding(get: { model.stackBursts }, set: { model.stackBursts = $0 }))
                 Picker("New Photos", selection: Binding(get: { model.newStyle }, set: { model.newStyle = $0 })) {
@@ -4185,17 +5662,18 @@ struct FujiCullApp: App {
                     .keyboardShortcut(.leftArrow, modifiers: [.command, .option]).disabled(!model.stackBursts)
             }
             CommandMenu("Photo") {
-                Button("Pick") { model.mark(.pick) }
+                Button("Keep Both") { model.mark(.pick) }
                 Button("Delete JPEG and RAW") { model.mark(.reject) }
                 Button("Keep JPEG Only") { model.mark(.jpegOnly) }
                 Button("Keep RAW Only") { model.mark(.rawOnly) }
                 Button("Clear Mark") { model.mark(nil) }
+                Button("Keep Only This Frame of the Burst") { model.keepOnlyThisFrame() }
                 Divider()
                 Button("Open or Close Stack") { withAnimation(Motion.stack) { model.toggleStack() } }.disabled(!model.stackBursts || model.loupe)
                 Divider()
                 Button("Add to or Remove from To Edit") { model.toggleEdit() }
                 Button("Open in Affinity") { model.openInAffinity() }
-                Button("Show Details") { model.showInfo.toggle() }.keyboardShortcut("i")
+                Button(model.infoOpen ? "Hide Details" : "Show Details") { model.toggleDetails() }.keyboardShortcut("i")
                 Button("Show in Finder") { model.showInFinder() }.keyboardShortcut("r", modifiers: [.command, .shift])
                 Divider()
                 Button("Mark All as Sorted") { model.markAllSorted() }.disabled(model.folder == nil)
@@ -4205,9 +5683,12 @@ struct FujiCullApp: App {
             }
         }
         .commands {
-            CommandGroup(after: .help) {
-                Button("Welcome to Fuji Cull") { model.showWelcome = true }
-                Button("Keyboard Shortcuts") { model.showKeys.toggle() }.keyboardShortcut("/", modifiers: .command)
+            // Replaces the stock "Fuji Keep Help" item, which only says help isn't available: it opens the guide.
+            CommandGroup(replacing: .help) {
+                Button("Fuji Keep Help") { NSWorkspace.shared.open(AboutPanel.guide) }
+                Divider()
+                Button("Welcome to Fuji Keep") { model.showWelcome = true }
+                Button("Keyboard Shortcuts") { model.showKeys = true }.keyboardShortcut("/", modifiers: .command)
                 Divider()
                 if model.isDemo {
                     Button("Leave Demo Library") { model.leaveDemo() }
@@ -4238,11 +5719,45 @@ struct FujiCullApp: App {
     }
 }
 
-/// Fuji Cull ▸ Settings (⌘,): how bursts are grouped.
+/// The standard About panel, with a line on what the app is and where its guide and licence are.
+@MainActor
+enum AboutPanel {
+    static let guide = URL(string: "https://github.com/BSoDium/Fuji-import/blob/main/cull/README.md")!
+
+    static func show() {
+        let body = NSMutableAttributedString(
+            string: "Go through a card’s RAW and JPEG photos, keep the good ones, and move the rest to the Trash.\n\n",
+            attributes: [.font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize), .foregroundColor: NSColor.labelColor])
+        body.append(NSAttributedString(string: "Fuji Keep Guide", attributes: [
+            .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize), .link: guide]))
+        body.append(NSAttributedString(
+            string: "\n\nOpen source under the MIT License. Not made by or affiliated with Fujifilm.",
+            attributes: [.font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize), .foregroundColor: NSColor.secondaryLabelColor]))
+        let centred = NSMutableParagraphStyle()
+        centred.alignment = .center
+        body.addAttribute(.paragraphStyle, value: centred, range: NSRange(location: 0, length: body.length))
+        NSApp.orderFrontStandardAboutPanel(options: [.credits: body])
+        NSApp.activate()
+    }
+}
+
+/// Fuji Keep ▸ Settings (⌘,): how the grid is laid out (the View menu's choices, found here too, as Apple's apps
+/// keep them in both) and how bursts are grouped.
 struct SettingsView: View {
     @EnvironmentObject var model: CullModel
     var body: some View {
         Form {
+            Section("Grid") {
+                Picker("Sort", selection: $model.sortOrder) {
+                    ForEach(SortOrder.allCases) { o in Text(o.title).tag(o) }
+                }
+                Toggle("Group by day", isOn: $model.groupByDay)
+                Picker("New photos", selection: $model.newStyle) {
+                    ForEach(NewStyle.allCases) { s in Text(s.title).tag(s) }
+                }
+                Toggle("Show photos sorted earlier", isOn: $model.showSorted)
+                    .disabled(model.newStyle != .sections)
+            }
             Section {
                 Toggle("Stack bursts", isOn: $model.stackBursts)
                 Picker("Longest pause in a burst", selection: $model.burstGap) {
@@ -4251,6 +5766,8 @@ struct SettingsView: View {
                     }
                 }
                 .disabled(!model.stackBursts)
+            } header: {
+                Text("Bursts")
             } footer: {
                 Text("Photos form one burst as long as each follows the one before within this time, however long the "
                      + "burst lasts. Camera file times are in 2-second steps, so keep it at 3 seconds or more. "
@@ -4288,6 +5805,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         UserDefaults.standard.register(defaults: ["NSTreatUnknownArgumentsAsOpen": "NO"])
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    /// `open -a "Fuji Keep" FOLDER`, as Fuji Import's Review Photos button does: opens FOLDER as Open Folder… would
+    /// (ignored while files move to the Trash). At launch, after the folder the app would have opened by itself.
+    func application(_ sender: NSApplication, open urls: [URL]) {
+        // fujicull://photo/ID, from a click on a photo in the Next Up widget; fujicull://open only brings the app up.
+        if let link = urls.first(where: { $0.scheme == "fujicull" }) {
+            MainActor.assumeIsolated {
+                NSApp.activate(ignoringOtherApps: true)
+                if link.host == "photo" { CullModel.current?.openFromWidget(String(link.path.dropFirst())) }
+            }
+            return
+        }
+        guard let folder = urls.first(where: { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true })
+        else { return }
+        MainActor.assumeIsolated {
+            if let model = CullModel.current { model.open(folder) } else { CullModel.pendingFolder = folder }
+        }
+    }
     /// Quitting while files move to the Trash waits for the photo in hand, so no RAW is left without its JPEG and the
     /// trash log is complete.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -4305,6 +5839,69 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             default: break
             }
             SelfSnapshot.schedule(to: path)
+        }
+    }
+}
+
+/// For development: FUJI_CULL_ROUNDTRIP=1. Opens full screen, leaves it again, and samples the grid's scroll view (its
+/// frame, its document's size, the column count) every 30 ms from before to a second after leaving. The grid is
+/// identical throughout, or the report says FAIL with what it saw.
+@MainActor
+enum RoundTrip {
+    static func run(window: NSWindow, model: CullModel, done: @escaping (String) -> Void) {
+        func scrollViews(_ v: NSView) -> [NSScrollView] { ((v as? NSScrollView).map { [$0] } ?? []) + v.subviews.flatMap(scrollViews) }
+        func probe() -> String {
+            guard let content = window.contentView,
+                  let sv = scrollViews(content).max(by: { ($0.documentView?.frame.height ?? 0) < ($1.documentView?.frame.height ?? 0) })
+            else { return "no grid" }
+            let d = sv.documentView?.frame.size ?? .zero
+            // The content's height is left out: a lazy grid's is an estimate that moves as rows are realised, whether or
+            // not anything was resized. Width and columns fix the size of every tile.
+            // And where it is scrolled to: a grid rebuilt on the way back starts at the top for a frame or two.
+            return String(format: "scroll view %.0fx%.0f, content %.0f wide, %d columns, scrolled to %.0f", sv.frame.width, sv.frame.height, d.width, model.columns, sv.contentView.bounds.origin.y)
+        }
+        final class Seen: @unchecked Sendable { var list: [String] = []; var pre: [String] = []; var stable = 0; var waited = 0.0; var last = "" }
+        let seen = Seen()
+        let panel = model.showInfo ? "panel open in the grid" : "panel closed in the grid"
+        // First let the grid settle (photos measured, stacks formed, a panel opened by the run slid out): the baseline
+        // is the first state that stays the same for a second.
+        func settle(_ next: @escaping @MainActor () -> Void) {
+            let timer = Timer(timeInterval: 0.2, repeats: true) { t in
+                MainActor.assumeIsolated {
+                    let p = probe()
+                    if p != seen.last { seen.pre.append(p) }
+                    seen.stable = p == seen.last ? seen.stable + 1 : 0
+                    seen.last = p
+                    seen.waited += 0.2
+                    guard seen.stable >= 10 || seen.waited >= 14 else { return }
+                    t.invalidate()
+                    next()
+                }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+        }
+        // Start from a photo well down the grid, so a grid that comes back at the top is seen.
+        let ids = model.shownIDs
+        if ids.count > 40 { model.selection = ids[ids.count * 2 / 3] }
+        settle {
+            seen.list = [probe()]
+            model.loupe = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                model.loupe = false
+                let start = CACurrentMediaTime()
+                let timer = Timer(timeInterval: 0.03, repeats: true) { t in
+                    MainActor.assumeIsolated {
+                        let p = probe()
+                        if p != seen.list.last { seen.list.append(p) }
+                        guard CACurrentMediaTime() - start >= 1.5 else { return }
+                        t.invalidate()
+                        let same = Set(seen.list).count == 1
+                        done("roundtrip (\(panel)): \(same ? "PASS, grid identical before, during and after: " : "FAIL, the grid changed: ")"
+                             + seen.list.joined(separator: " -> ") + "\n  settling beforehand: " + seen.pre.joined(separator: " -> ") + "\n")
+                    }
+                }
+                RunLoop.main.add(timer, forMode: .common)
+            }
         }
     }
 }
@@ -4394,6 +5991,8 @@ enum SelfSnapshot {
         let env = ProcessInfo.processInfo.environment
         let delay = Double(env["FUJI_CULL_SNAPSHOT_DELAY"] ?? "") ?? 4
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            // In front, as a window being used is: the key window's controls (the default button) draw in colour.
+            NSApp.activate()
             guard let window = NSApp.windows.first(where: { $0.isVisible && $0.toolbar != nil })
                 ?? NSApp.windows.first(where: \.isVisible) else {
                 try? "no window\n".write(toFile: base + ".txt", atomically: true, encoding: .utf8)
@@ -4401,6 +6000,7 @@ enum SelfSnapshot {
             }
             // FUJI_CULL_SNAPSHOT_WIDTH=900 sizes the window first; FUJI_CULL_SNAPSHOT_INFO=1 opens the details panel.
             // Always sized (1360 x 900 unless asked): a run would otherwise get the size the last one left behind.
+            window.makeKeyAndOrderFront(nil)     // before sizing: ordering front would fit the window to a small screen
             var f = window.frame
             f.size.width = Double(env["FUJI_CULL_SNAPSHOT_WIDTH"] ?? "") ?? 1360
             let h = Double(env["FUJI_CULL_SNAPSHOT_HEIGHT"] ?? "") ?? 900
@@ -4424,7 +6024,11 @@ enum SelfSnapshot {
                 }
             }
             if env["FUJI_CULL_SNAPSHOT_LOUPE"] == "burst" { CullModel.current?.snapshotLoupeBurst() }
-            var report = "window: \(Int(window.frame.width))x\(Int(window.frame.height)) title: \(window.title) subtitle: \(window.subtitle)\n"
+            // "loading" (demo only): the loupe with its spinner held on, over the photo's grid thumbnail.
+            if env["FUJI_CULL_SNAPSHOT_LOUPE"] == "loading" { CullModel.current?.loupe = true }
+            if let b = env["FUJI_CULL_SNAPSHOT_BULK"] { CullModel.current?.snapshotBulk(b) }
+            var report = "window: \(Int(window.frame.width))x\(Int(window.frame.height)) title: \(window.title) subtitle: \(window.subtitle)"
+                + " screen: \(NSScreen.main.map { "\(Int($0.frame.width))x\(Int($0.frame.height))" } ?? "none")\n"
             let original = window.toolbar?.displayMode
             if let tb = window.toolbar {
                 report += "toolbar display mode at launch: \(name(tb.displayMode)), customisable: \(tb.allowsUserCustomization)\n"
@@ -4452,13 +6056,48 @@ enum SelfSnapshot {
                 if let original { window.toolbar?.displayMode = original }
                 UserDefaults.standard.set(originalStyle, forKey: "filterStyle")
                 if window.toolbar == nil { report += write(window, to: base + ".png") ? "wrote \(base).png\n" : "" }
+                // FUJI_CULL_SNAPSHOT_SETTINGS=1: the Settings window, drawn by itself.
+                if env["FUJI_CULL_SNAPSHOT_SETTINGS"] == "1" {
+                    // As if Fuji Keep ▸ Settings… were chosen (SwiftUI refuses the old showSettingsWindow: action).
+                    if let menu = NSApp.mainMenu?.items.first?.submenu,
+                       let i = menu.items.firstIndex(where: { $0.title.hasPrefix("Settings") }) {
+                        menu.performActionForItem(at: i)
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                        let file = "\(base)-settings.png"
+                        if let w = NSApp.windows.first(where: { $0.isVisible && $0 !== window }) {
+                            report += write(w, to: file) ? "wrote \(file) (\(lastMethod))\n" : "could not draw \(file)\n"
+                        } else {
+                            report += "no settings window\n"
+                        }
+                        done()
+                    }
+                    return
+                }
+                // FUJI_CULL_SNAPSHOT_WELCOME=1: the welcome sheet over the window.
+                // FUJI_CULL_SNAPSHOT_KEYS=1: the keyboard shortcuts sheet, the same way.
+                let keys = env["FUJI_CULL_SNAPSHOT_KEYS"] == "1"
+                if env["FUJI_CULL_SNAPSHOT_WELCOME"] == "1" || keys {
+                    if keys { CullModel.current?.showKeys = true } else { CullModel.current?.showWelcome = true }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                        // The sheet on its own: on a small screen (a CI runner's) the window shrinks under a tall sheet.
+                        let file = "\(base)-\(keys ? "keys" : "welcome").png"
+                        if let sheet = window.attachedSheet {
+                            report += write(sheet, to: file) ? "wrote \(file) (\(lastMethod))\n" : "could not draw \(file)\n"
+                        } else {
+                            report += "no welcome sheet\n"
+                        }
+                        done()
+                    }
+                    return
+                }
                 guard ["1", "denied", "moving", "checking"].contains(env["FUJI_CULL_SNAPSHOT_TRASH"] ?? "") else { done(); return }
                 NotificationCenter.default.post(name: trashDialog, object: nil)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                     // The alert is its own window over this one: ask the window server for this window and the app's
                     // windows above it, over the window's own area.
                     let file = "\(base)-trash-dialog.png"
-                    report += writeWithSheets(window, to: file) ? "wrote \(file)\n" : "could not draw \(file)\n"
+                    report += writeWithSheets(window, to: file) ? "wrote \(file) (\(lastMethod))\n" : "could not draw \(file)\n"
                     let others = NSApp.windows.filter { $0 !== window && $0.isVisible }
                     report += "other windows: " + others.map { "\(type(of: $0)) \(Int($0.frame.width))x\(Int($0.frame.height))" }
                         .joined(separator: ", ") + "\n"
@@ -4470,7 +6109,8 @@ enum SelfSnapshot {
                 guard env["FUJI_CULL_SNAPSHOT_QUIT"] == "1" else { return }
                 // A modal alert holds back terminate(_:); with the dialog still open, leave without it (nothing
                 // was moved, and marks are already saved).
-                if ["1", "denied", "moving", "checking"].contains(env["FUJI_CULL_SNAPSHOT_TRASH"] ?? "") { UserDefaults.standard.synchronize(); exit(0) }
+                if ["1", "denied", "moving", "checking"].contains(env["FUJI_CULL_SNAPSHOT_TRASH"] ?? "")
+                    || env["FUJI_CULL_SNAPSHOT_WELCOME"] == "1" || env["FUJI_CULL_SNAPSHOT_KEYS"] == "1" { UserDefaults.standard.synchronize(); exit(0) }
                 NSApp.terminate(nil)
             }
             // FUJI_CULL_BENCH_MARKS=0.4 marks that share of the photos first (FUJI_CULL_HOME or the demo only).
@@ -4484,6 +6124,14 @@ enum SelfSnapshot {
                 }
                 return
             }
+            // FUJI_CULL_ROUNDTRIP=1 (demo, with FUJI_CULL_SNAPSHOT): into full screen and back, sampling the grid's size
+            // every 30 ms, to show it is the same before, during and after (the panel must not resize it).
+            if env["FUJI_CULL_ROUNDTRIP"] == "1", let model = CullModel.current {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    RoundTrip.run(window: window, model: model) { r in report += r; done() }
+                }
+                return
+            }
             if let secs = Double(env["FUJI_CULL_SCROLL_BENCH"] ?? "") {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                     ScrollBench.run(window: window, seconds: secs, speed: Double(env["FUJI_CULL_SCROLL_SPEED"] ?? "") ?? 12000) { r in
@@ -4493,10 +6141,26 @@ enum SelfSnapshot {
                 }
                 return
             }
+            // FUJI_CULL_SNAPSHOT_SCRUB=0.4 (demo only): the grid scrolled that share of the way down, with the scroll label showing.
+            if let f = Double(env["FUJI_CULL_SNAPSHOT_SCRUB"] ?? "") {
+                // By the grid's own scroll view (a jump made behind SwiftUI's back isn't seen by what reads its position).
+                NotificationCenter.default.post(name: scrub, object: f)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { NotificationCenter.default.post(name: scrub, object: f) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+                    // What the label saw, to tell a label that didn't update from one that did.
+                    if let s = ScrubState.current {
+                        try? "scroll label: \(s.label ?? "none") offset=\(Int(s.lastOffset)) content=\(Int(s.lastContent)) thumbY=\(Int(s.thumbY))\n"
+                            .write(toFile: base + "-scrub.txt", atomically: true, encoding: .utf8)
+                    }
+                    shoot(0)
+                }
+                return
+            }
             shoot(0)
         }
     }
 
+    static let scrub = Notification.Name("FujiCullSnapshotScrub")
     static let trashDialog = Notification.Name("FujiCullSnapshotTrashDialog")
     static let details = Notification.Name("FujiCullSnapshotDetails")
     static let stacks = Notification.Name("FujiCullSnapshotStacks")
@@ -4531,17 +6195,70 @@ enum SelfSnapshot {
     /// which can miss what the window server composites, such as the label of a selected segment.
     /// The window and the app's windows above it (an alert), over the window's area. Other apps' windows are left
     /// out by the window server, since the app has no Screen Recording permission.
+    /// When the window server can't be asked (locked screen, FUJI_CULL_SNAPSHOT_SELFDRAW=1, or no picture back), the
+    /// window and its sheet draw themselves and the sheet is laid over the window where it sits.
     private static func writeWithSheets(_ window: NSWindow, to path: String) -> Bool {
-        typealias Capture = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
-        guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage"),
-              let screenHeight = NSScreen.screens.first?.frame.height else { return false }
-        let capture = unsafeBitCast(sym, to: Capture.self)
-        let f = window.frame
-        let rect = CGRect(x: f.minX, y: screenHeight - f.maxY, width: f.width, height: f.height)   // top-left origin
-        // options 2 | 8 = windows above this one, and this one; image options 1 | 8 = no shadow, full resolution
-        guard let image = capture(rect, 2 | 8, UInt32(window.windowNumber), 1 | 8)?.takeRetainedValue(),
-              let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else { return false }
+        // Each window on its own from the window server (Liquid Glass included, and whole even where it runs past a
+        // small screen), else drawn by itself; the sheet is then laid over the window where it hangs.
+        let fromServer = !screenLocked
+        lastMethod = fromServer ? "window server" : "self-drawn"
+        guard let frame = window.contentView?.superview ?? window.contentView,
+              let base = (fromServer ? serverImage(window) : nil) ?? draw(frame) else { return false }
+        let size = frame.bounds.size
+        guard let out = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * 2), pixelsHigh: Int(size.height * 2),
+                                         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                         colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+              let ctx = NSGraphicsContext(bitmapImageRep: out) else { return false }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = ctx
+        ctx.cgContext.scaleBy(x: 2, y: 2)        // the context counts pixels: draw in points, at 2x
+        out.size = size
+        base.draw(in: NSRect(origin: .zero, size: size))
+        if let sheet = window.attachedSheet, let view = sheet.contentView?.superview ?? sheet.contentView,
+           let img = (fromServer ? serverImage(sheet) : nil) ?? draw(view) {
+            // A sheet hangs from the window's top, centred: place it as it is on screen, relative to the window.
+            let r = NSRect(x: sheet.frame.minX - window.frame.minX, y: sheet.frame.minY - window.frame.minY,
+                           width: sheet.frame.width, height: sheet.frame.height)
+            let shadow = NSShadow()
+            shadow.shadowBlurRadius = 24; shadow.shadowOffset = NSSize(width: 0, height: -6)
+            shadow.shadowColor = NSColor.black.withAlphaComponent(0.3)
+            NSGraphicsContext.saveGraphicsState()
+            shadow.set()
+            NSColor.windowBackgroundColor.setFill()
+            NSBezierPath(roundedRect: r, xRadius: 16, yRadius: 16).fill()
+            NSGraphicsContext.restoreGraphicsState()
+            NSGraphicsContext.saveGraphicsState()
+            NSBezierPath(roundedRect: r, xRadius: 16, yRadius: 16).addClip()
+            img.draw(in: r)
+            NSGraphicsContext.restoreGraphicsState()
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        guard let png = out.representation(using: .png, properties: [:]) else { return false }
         return (try? png.write(to: URL(fileURLWithPath: path))) != nil
+    }
+
+    /// A view drawn by itself at 2x, as an image.
+    private static func draw(_ view: NSView) -> NSImage? {
+        let scale: CGFloat = 2
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(view.bounds.width * scale),
+                                         pixelsHigh: Int(view.bounds.height * scale), bitsPerSample: 8,
+                                         samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                         colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return nil }
+        rep.size = view.bounds.size
+        view.cacheDisplay(in: view.bounds, to: rep)
+        let image = NSImage(size: view.bounds.size)
+        image.addRepresentation(rep)
+        return image
+    }
+
+    /// One window as the window server shows it, without its shadow, at full resolution.
+    private static func serverImage(_ window: NSWindow) -> NSImage? {
+        typealias Capture = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
+        guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage") else { return nil }
+        let capture = unsafeBitCast(sym, to: Capture.self)
+        // option 8 = this window only; image options 1 | 8 = without its shadow, at full resolution
+        guard let image = capture(.null, 8, UInt32(window.windowNumber), 1 | 8)?.takeRetainedValue() else { return nil }
+        return NSImage(cgImage: image, size: window.frame.size)
     }
 
     /// Whether this run draws its snapshot in-process: then views avoid what cacheDisplay can't draw (Liquid Glass).

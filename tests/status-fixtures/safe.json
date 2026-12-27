@@ -1,0 +1,17 @@
+{
+ "cards": {
+  "32 GB card": {
+   "name": "32 GB card",
+   "phase": "safe",
+   "title": "Your 32 GB card is safe to format",
+   "detail": "Ejected, you can take it out. Every file is on Nextcloud. Last photo: DSCF4021.JPG, 18 Dec 11:40.",
+   "session": "32 GB card@1",
+   "updated": 1800000000.0,
+   "copied": 311,
+   "copy_total": 311,
+   "uploaded": 311,
+   "upload_total": 311,
+   "drive": "Nextcloud"
+  }
+ }
+}

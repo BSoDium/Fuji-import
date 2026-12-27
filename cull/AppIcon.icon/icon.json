@@ -21,6 +21,19 @@
       },
       "layers": [
         {
+          "name": "outline",
+          "image-name": "outline.svg",
+          "glass": false,
+          "fill-specializations": [
+            {
+              "appearance": "dark",
+              "value": {
+                "solid": "display-p3:0.227,0.216,0.267,1.0"
+              }
+            }
+          ]
+        },
+        {
           "name": "snow",
           "image-name": "snow.svg",
           "glass": false,

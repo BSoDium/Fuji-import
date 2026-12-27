@@ -1,4 +1,4 @@
-// Fuji Cull core: pairing, marks, the Trash plan, undo. Foundation only (no AppKit), so it is tested on its own.
+// Fuji Keep core: pairing, marks, the Trash plan, undo. Foundation only (no AppKit), so it is tested on its own.
 //
 // Safety rules this file enforces (see cull/README.md):
 //   - A photo is the camera JPEG (or HEIF) and the RAW with the same name. Any other file with that name (an
@@ -47,18 +47,24 @@ enum Mark: String, Codable, CaseIterable {
 
     var label: String {
         switch self {
-        case .pick: return "Pick"
+        case .pick: return "Keep Both"
         case .reject: return "Delete both"
         case .jpegOnly: return "Keep JPEG only"
         case .rawOnly: return "Keep RAW only"
         }
     }
     var removes: Bool { self != .pick }
+    /// Any kind of keeping: both files, only the JPEG, or only the RAW. Delete both is the one mark that keeps nothing.
+    var keeps: Bool { self != .reject }
 
-    /// The label for this photo: "Delete both" only where there are two files to delete.
+    /// The label for this photo: "Delete both" and "Keep Both" only where there are two files.
     func label(for p: Photo) -> String {
-        guard self == .reject, !p.hasPair else { return label }
-        return p.jpeg == nil ? "Delete RAW" : "Delete JPEG"
+        guard !p.hasPair else { return label }
+        switch self {
+        case .reject: return p.jpeg == nil ? "Delete RAW" : "Delete JPEG"
+        case .pick: return "Keep"       // "Keep Both" only where there are two files
+        default: return label
+        }
     }
 }
 
@@ -288,10 +294,16 @@ final class Session {
     /// Marks the last reload cleared because their photo's files changed (or were replaced) since they were set.
     private(set) var clearedAsChanged: [String] = []
     private var undoStack: [Step] = []
+    /// The photo whose mark the last `undo` took back, if it was one mark (not a Trash move, not a batch).
+    private(set) var lastUndoneMarkID: String?
+    /// Every photo whose mark the last `undo` took back: one for a single mark, all of them for a batch.
+    private(set) var lastUndoneMarkIDs: [String] = []
     private var importerHome = ImporterState.home
 
     private enum Step {
         case mark(id: String, old: Mark?, oldSignature: String?)
+        /// Marks set on a selection at once: one ⌘Z takes them all back.
+        case marks([(id: String, old: Mark?, oldSignature: String?)])
         case trash(moved: [Trashed], photos: [Photo], marks: [String: Mark], signatures: [String: String])
     }
 
@@ -335,6 +347,21 @@ final class Session {
         }
     }
 
+    /// Gives Keep Both to each of `ids` that has no mark, as a step of no undo: for photos on To Edit that were never
+    /// marked (To Edit is a flag on a kept photo). Keeping removes nothing, so no Trash mark is ever set here. Returns
+    /// the photos that got the mark.
+    @discardableResult
+    func adoptKeeps(_ ids: [String]) -> [String] {
+        var done: [String] = []
+        for id in ids where marks[id] == nil {
+            guard let p = photo(id) else { continue }
+            marks[id] = .pick
+            signatures[id] = p.signature
+            done.append(id)
+        }
+        return done
+    }
+
     /// Sets or clears a mark. Returns false (and changes nothing) if the mark doesn't apply to this photo.
     @discardableResult
     func setMark(_ mark: Mark?, for id: String) -> Bool {
@@ -348,13 +375,34 @@ final class Session {
         return true
     }
 
+    /// Sets or clears marks on several photos as one step: one undo takes them all back. A change that doesn't apply
+    /// to its photo (gone, or keeping one half of a lone file) is left out, as are photos already marked so. Returns
+    /// the photos whose mark changed, in the order given. Only marks: nothing is moved here.
+    @discardableResult
+    func setMarks(_ changes: [(id: String, mark: Mark?)]) -> [String] {
+        var undo: [(id: String, old: Mark?, oldSignature: String?)] = []
+        var seen = Set<String>()
+        for (id, mark) in changes where !seen.contains(id) {
+            seen.insert(id)
+            guard let p = photo(id) else { continue }
+            if let m = mark, !Session.valid(m, for: p) { continue }
+            let old = marks[id]
+            if old == mark { continue }
+            undo.append((id, old, signatures[id]))
+            marks[id] = mark
+            signatures[id] = mark == nil ? nil : p.signature
+        }
+        if !undo.isEmpty { undoStack.append(.marks(undo)) }
+        return undo.map { $0.id }
+    }
+
     func isUploading(_ p: Photo) -> Bool { p.members.contains { uploading.blocks($0) } }
 
-    /// Why a file's Nextcloud state rules out moving it: the server doesn't have it yet, or its upload failed.
+    /// Why a file's cloud drive state rules out moving it: the server doesn't have it yet, or its upload failed.
     static func cloudBlock(_ state: CloudState?) -> String? {
         switch state {
-        case .uploading?, .waiting?: return "not uploaded to Nextcloud yet"
-        case .error(let m)?: return "Nextcloud upload error (\(m))"
+        case .uploading?, .waiting?: return "not uploaded to the cloud drive yet"
+        case .error(let m)?: return "cloud drive upload error (\(m))"
         default: return nil
         }
     }
@@ -376,7 +424,7 @@ final class Session {
             if files.isEmpty { continue }
             if p.members.contains(where: { uploading.blocks($0) }) {
                 let why: String
-                if case .unknown(let reason) = uploading { why = reason } else { why = "still uploading to Nextcloud" }
+                if case .unknown(let reason) = uploading { why = reason } else { why = "still uploading to the cloud drive" }
                 plan.blocked.append((p.id, why))
                 continue
             }
@@ -448,11 +496,23 @@ final class Session {
     @discardableResult
     func undo(trasher: Trasher) -> String? {
         guard let step = undoStack.popLast() else { return nil }
+        lastUndoneMarkID = nil
+        lastUndoneMarkIDs = []
         switch step {
         case let .mark(id, old, oldSignature):
+            lastUndoneMarkID = id
+            lastUndoneMarkIDs = [id]
             marks[id] = old
             signatures[id] = oldSignature
             return "Undid mark on \(photo(id)?.stem ?? id)"
+        case let .marks(changes):
+            for c in changes.reversed() {
+                marks[c.id] = c.old
+                signatures[c.id] = c.oldSignature
+            }
+            lastUndoneMarkIDs = changes.map { $0.id }
+            return changes.count == 1 ? "Undid mark on \(photo(changes[0].id)?.stem ?? changes[0].id)"
+                : "Undid marks on \(changes.count) photos"
         case let .trash(moved, photosBefore, marksBefore, signaturesBefore):
             var failed: [String] = []
             for t in moved {
@@ -471,9 +531,151 @@ final class Session {
     }
 }
 
+// MARK: - Several photos at once
+
+/// To Edit follows some marks by itself: a photo to delete can't be edited, a RAW kept alone is there to be developed.
+enum EditFollow {
+    /// Whether the photo is on To Edit after `target` replaces `previous`, and whether the mark put it there (`auto`).
+    /// To Edit is a flag on a kept photo, so a mark that keeps nothing (Delete both) or no mark at all takes it off;
+    /// Keep RAW only adds it; the RAW mark going takes off only what it added itself.
+    static func after(target: Mark?, previous: Mark?, editing: Bool, auto: Bool) -> (edit: Bool, auto: Bool) {
+        if target == nil || target == .reject { return (false, false) }
+        if target == .rawOnly, !editing { return (true, true) }
+        if target != .rawOnly, previous == .rawOnly, auto, editing { return (false, false) }
+        return (editing, auto)
+    }
+}
+
+/// A selection of several grid entries, and what a mark or E does to all of it. Pure: the app's model applies it.
+/// What a key of the mark group means, apart from its modifiers: "." (Photos' Favorite) is Keep whatever Shift says,
+/// since on some layouts (AZERTY) a full stop needs Shift; only K and P (its old name) with Shift keep one frame of a burst.
+enum KeepKey {
+    enum Action: Equatable { case keep, keepOnlyThisFrame }
+    static func action(characters: String, shift: Bool) -> Action? {
+        switch characters.lowercased() {
+        case "k", "p": return shift ? .keepOnlyThisFrame : .keep
+        case ".": return .keep
+        default: return nil
+        }
+    }
+}
+
+enum Bulk {
+    /// The photos a selection stands for, in grid order: each selected entry's photos, a closed stack's being all its
+    /// shown frames (as selecting a stack in Photos or Finder takes everything in it). `selected` holds entry ids;
+    /// an id of any photo inside a closed stack selects that stack, so a cover that changed is still found.
+    static func photos(selected: Set<String>, entries: [Stacks.Entry]) -> [String] {
+        guard !selected.isEmpty else { return [] }
+        var out: [String] = []
+        for e in entries where e.photos.contains(where: selected.contains) { out += e.photos }
+        return out
+    }
+
+    /// How many photos of the selection are hidden in closed stacks (not counting their covers), and in how many.
+    static func hidden(selected: Set<String>, entries: [Stacks.Entry]) -> (frames: Int, stacks: Int) {
+        var frames = 0, stacks = 0
+        for case let .stack(_, f, _) in entries where f.contains(where: selected.contains) {
+            stacks += 1; frames += f.count - 1
+        }
+        return (frames, stacks)
+    }
+
+    /// The entries from `anchor` to `to`, both included, in grid order (Shift-click, Shift-arrow). Just `to` when the
+    /// anchor isn't shown any more.
+    static func range(from anchor: String, to: String, in ids: [String]) -> [String] {
+        guard let j = ids.firstIndex(of: to) else { return [] }
+        guard let i = ids.firstIndex(of: anchor) else { return [to] }
+        return Array(ids[min(i, j)...max(i, j)])
+    }
+
+    /// The entries of `ids` that hold a photo of `selected`, as entry ids (a stack by its cover as it is now).
+    static func normalized(_ selected: Set<String>, entries: [Stacks.Entry]) -> Set<String> {
+        var out = Set<String>()
+        for e in entries where e.photos.contains(where: selected.contains) { out.insert(e.id) }
+        return out
+    }
+
+    struct Plan: Equatable {
+        /// The mark each changing photo gets (nil clears it), in grid order.
+        var changes: [Change] = []
+        /// Photos left as they were because the mark doesn't apply to them (J or R on a lone JPEG or RAW).
+        var skipped: [String] = []
+        /// Whether the key cleared the mark (every photo already had it, so pressing it again takes it off, as for one).
+        var clears = false
+
+        struct Change: Equatable { let id: String; let mark: Mark? }
+    }
+
+    /// ⇧P on a frame of a burst: keep this frame, delete both files of every other frame. A frame the person decided
+    /// on by hand is left as it is: a pick, Keep JPEG only, Keep RAW only, or a photo on To Edit (the Trash sheet warns
+    /// about a RAW going from To Edit, and that has to keep meaning something). Frames already Delete both stay so.
+    struct KeepOne: Equatable {
+        /// What changes: the kept frame becomes a pick, each other frame Delete both.
+        var changes: [Plan.Change] = []
+        /// The other frames that end up marked Delete both (already or now).
+        var removing: [String] = []
+        /// The other frames left alone because of an earlier choice.
+        var left: [String] = []
+    }
+
+    static func keepOne(_ keep: String, in frames: [String], marks: [String: Mark], toEdit: Set<String> = []) -> KeepOne {
+        var r = KeepOne()
+        if marks[keep] != .pick { r.changes.append(Plan.Change(id: keep, mark: .pick)) }
+        for id in frames where id != keep {
+            switch marks[id] {
+            case .pick?, .jpegOnly?, .rawOnly?: r.left.append(id)
+            case .reject?: r.removing.append(id)
+            case nil:
+                if toEdit.contains(id) { r.left.append(id); continue }
+                r.changes.append(Plan.Change(id: id, mark: .reject))
+                r.removing.append(id)
+            }
+        }
+        return r
+    }
+
+    /// What a mark key does to the selection's photos. As for one photo, the same key again clears it: when every
+    /// photo that can take the mark already has it, the mark comes off them all. Otherwise every photo that can take
+    /// it gets it, and those that can't (keeping one half of a lone file) are left as they are and listed.
+    static func plan(_ mark: Mark?, photos: [Photo], marks: [String: Mark]) -> Plan {
+        var plan = Plan()
+        guard let m = mark else {
+            plan.changes = photos.filter { marks[$0.id] != nil }.map { Plan.Change(id: $0.id, mark: nil) }
+            return plan
+        }
+        let able = photos.filter { Session.valid(m, for: $0) }
+        plan.skipped = photos.filter { !Session.valid(m, for: $0) }.map(\.id)
+        if !able.isEmpty, able.allSatisfy({ marks[$0.id] == m }) {
+            plan.clears = true
+            plan.changes = able.map { Plan.Change(id: $0.id, mark: nil) }
+        } else {
+            plan.changes = able.filter { marks[$0.id] != m }.map { Plan.Change(id: $0.id, mark: m) }
+        }
+        return plan
+    }
+
+    /// What E does to the selection: adds every photo that can be edited to To Edit, or, when all of them are on it
+    /// already, takes them all off. Photos marked Delete both can't be edited and are left out (listed in `skipped`).
+    static func edit(photos ids: [String], marks: [String: Mark], toEdit: Set<String>)
+        -> (add: [String], remove: [String], skipped: [String]) {
+        let able = ids.filter { marks[$0] != .reject }
+        let skipped = ids.filter { marks[$0] == .reject }
+        if !able.isEmpty, able.allSatisfy(toEdit.contains) { return ([], able, skipped) }
+        return (able.filter { !toEdit.contains($0) }, [], skipped)
+    }
+
+    /// "DSCF0012, DSCF0013 and 4 more": a few names of a list, for the status line.
+    static func names(_ stems: [String], limit: Int = 3) -> String {
+        guard stems.count > limit else {
+            return stems.count <= 1 ? (stems.first ?? "") : stems.dropLast().joined(separator: ", ") + " and " + stems.last!
+        }
+        return stems.prefix(limit).joined(separator: ", ") + " and \(stems.count - limit) more"
+    }
+}
+
 // MARK: - Marks kept between launches
 
-/// Where Fuji Cull keeps its own files (FUJI_CULL_HOME overrides it, for tests and trying it out).
+/// Where Fuji Keep keeps its own files (FUJI_CULL_HOME overrides it, for tests and trying it out).
 enum AppSupport {
     static var dir: URL {
         if let h = ProcessInfo.processInfo.environment["FUJI_CULL_HOME"] { return URL(fileURLWithPath: h) }
@@ -549,25 +751,25 @@ struct TrashLog {
 
 // MARK: - Sorted and new
 
-/// Which photos of a folder were sorted in an earlier pass, and which of the new ones were already looked at in this
-/// one. A photo is new until a pass that looked at it ends (a finished move to the Trash, or Mark All as Sorted), so
-/// the photos of the next card stand apart from the ones already gone through.
+/// Which photos of a folder were sorted in an earlier pass. A photo is new until a pass that decided on it ends (a
+/// finished move to the Trash, or Mark All as Sorted), so the photos of the next card stand apart from the ones
+/// already gone through. Deciding means a mark (Keep Both, Delete both, Keep JPEG or RAW only) or To Edit; looking at a
+/// photo and moving on is not a decision. (Older files also list the photos looked at: that list is no longer read.)
 struct ReviewState: Codable, Equatable {
     /// Sorted in an earlier pass.
     var sorted: Set<String> = []
-    /// New photos looked at (selected, or under a closed stack that was selected) in this pass.
-    var seen: Set<String> = []
     /// Photos to edit later (E), in the To Edit view; a photo is edited once an edit file sits next to it.
     var toEdit: Set<String> = []
 
-    init(sorted: Set<String> = [], seen: Set<String> = [], toEdit: Set<String> = []) {
-        self.sorted = sorted; self.seen = seen; self.toEdit = toEdit
+    init(sorted: Set<String> = [], toEdit: Set<String> = []) {
+        self.sorted = sorted; self.toEdit = toEdit
     }
+
+    private enum CodingKeys: String, CodingKey { case sorted, toEdit }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         sorted = try c.decodeIfPresent(Set<String>.self, forKey: .sorted) ?? []
-        seen = try c.decodeIfPresent(Set<String>.self, forKey: .seen) ?? []
         toEdit = try c.decodeIfPresent(Set<String>.self, forKey: .toEdit) ?? []
     }
 }
@@ -636,11 +838,11 @@ enum Review {
         return last
     }
 
-    /// The end of a pass: what was looked at or marked joins the sorted photos; photos no longer in the folder are
-    /// forgotten. New photos nobody looked at stay new.
+    /// The end of a pass: what was decided on (marked, or put on To Edit) joins the sorted photos; photos no longer
+    /// in the folder are forgotten. New photos nobody decided on stay new, however often they were looked at.
     static func finish(_ s: ReviewState, photos: [String], marked: Set<String>) -> ReviewState {
         let present = Set(photos)
-        return ReviewState(sorted: s.sorted.union(s.seen).union(marked).intersection(present), seen: [],
+        return ReviewState(sorted: s.sorted.union(marked).union(s.toEdit).intersection(present),
                            toEdit: s.toEdit.intersection(present))
     }
 
@@ -650,12 +852,12 @@ enum Review {
     /// Edited: an edit file with the photo's name sits next to it (DSCF1234.afphoto beside DSCF1234.JPG).
     static func isEdited(_ p: Photo) -> Bool { p.others.contains { editTypes.contains($0.pathExtension.lowercased()) } }
 
-    /// How far the new photos are gone through: looked at or marked, of all new ones.
+    /// How far the new photos are gone through: decided on (marked, or on To Edit), of all new ones.
     static func progress(photos: [String], state s: ReviewState, marks: [String: Mark]) -> (done: Int, total: Int) {
         var done = 0, total = 0
         for id in photos where !s.sorted.contains(id) {
             total += 1
-            if s.seen.contains(id) || marks[id] != nil { done += 1 }
+            if marks[id] != nil || s.toEdit.contains(id) { done += 1 }
         }
         return (done, total)
     }
@@ -810,6 +1012,22 @@ enum Stacks {
         return out
     }
 
+    /// `entries` (in time order) turned round for a grid with the newest photos on top. Each entry stays where its
+    /// first frame was; the frames of an open stack keep their own order, so a burst still reads frame 1 to n.
+    static func newestFirst(_ entries: [Entry]) -> [Entry] {
+        let rev = Array(entries.reversed())
+        var out: [Entry] = []
+        var i = 0
+        while i < rev.count {
+            guard case .frame(_, _, _, let key) = rev[i] else { out.append(rev[i]); i += 1; continue }
+            var j = i
+            while j < rev.count, case .frame(_, _, _, let k) = rev[j], k == key { j += 1 }
+            out += rev[i..<j].reversed()
+            i = j
+        }
+        return out
+    }
+
     static func cover(_ frames: [String], scores: [String: Double]) -> String {
         let s = frames.compactMap { scores[$0] }
         guard s.count == frames.count, let best = s.max() else { return frames.first ?? "" }
@@ -918,6 +1136,96 @@ enum GridLayout {
         let t = r + by
         guard rows.indices.contains(t), !rows[t].isEmpty else { return nil }
         return rows[t][min(c, rows[t].count - 1)]
+    }
+}
+
+// MARK: - Where the grid is scrolled to
+
+/// What the grid says about where you are while it scrolls fast: the date at its top edge, as a day, a month or a
+/// year, whichever tells the places in this library apart without more words than they need.
+enum ScrubLabel {
+    enum Grain: Equatable { case day, month, year }
+
+    /// A library of a few months reads in days, one of a few years in months, a longer one in years.
+    static func grain(from first: Date, to last: Date) -> Grain {
+        let days = abs(last.timeIntervalSince(first)) / 86_400
+        if days <= 92 { return .day }
+        if days <= 3 * 366 { return .month }
+        return .year
+    }
+
+    static func text(_ date: Date, grain: Grain, now: Date = Date(), calendar: Calendar = .current, locale: Locale = .current) -> String {
+        var cal = calendar; cal.locale = locale
+        let thisYear = cal.isDate(date, equalTo: now, toGranularity: .year)
+        func format(_ style: Date.FormatStyle) -> String {
+            var s = style; s.locale = locale; s.timeZone = cal.timeZone; s.calendar = cal
+            return date.formatted(s)
+        }
+        switch grain {
+        case .day:
+            return format(thisYear ? .dateTime.day().month(.abbreviated) : .dateTime.day().month(.abbreviated).year())
+        case .month: return format(.dateTime.month(.abbreviated).year())
+        case .year: return format(.dateTime.year())
+        }
+    }
+}
+
+/// The grid's rows with a weight (about how tall they are) and a date each, so that how far down the scroll bar is
+/// gives the date there. The lazy grid knows no row's place before it has built it (and its reported height is an
+/// estimate), so the places are worked out here from the rows' own heights in points.
+struct ScrubIndex {
+    private var starts: [Double] = []
+    private var dates: [Date?] = []
+    private(set) var total: Double = 0
+    private(set) var first: Date?
+    private(set) var last: Date?
+
+    init(_ rows: [(weight: Double, date: Date?)]) {
+        for r in rows where r.weight > 0 {
+            starts.append(total); dates.append(r.date); total += r.weight
+            if let d = r.date {
+                if first == nil || d < first! { first = d }
+                if last == nil || d > last! { last = d }
+            }
+        }
+    }
+
+    /// The date at `fraction` (0 at the top, 1 at the bottom) of the grid. A row without a date (a heading, a folded
+    /// part) takes the next row's, or the one before when it is the last.
+    func date(at fraction: Double) -> Date? {
+        guard !starts.isEmpty, total > 0 else { return nil }
+        let y = min(max(fraction, 0), 1) * total
+        var lo = 0, hi = starts.count - 1
+        while lo < hi { let mid = (lo + hi + 1) / 2; if starts[mid] <= y { lo = mid } else { hi = mid - 1 } }
+        if let d = dates[lo] { return d }
+        for i in lo..<dates.count { if let d = dates[i] { return d } }
+        for i in stride(from: lo, through: 0, by: -1) { if let d = dates[i] { return d } }
+        return nil
+    }
+
+    /// The label at `fraction`, or nil when there is nothing to tell apart (a library of one day, or no dates).
+    func label(at fraction: Double, now: Date = Date(), calendar: Calendar = .current, locale: Locale = .current) -> String? {
+        guard let f = first, let l = last, let d = date(at: fraction) else { return nil }
+        let grain = ScrubLabel.grain(from: f, to: l)
+        guard ScrubLabel.text(f, grain: grain, now: now, calendar: calendar, locale: locale)
+                != ScrubLabel.text(l, grain: grain, now: now, calendar: calendar, locale: locale) else { return nil }
+        return ScrubLabel.text(d, grain: grain, now: now, calendar: calendar, locale: locale)
+    }
+}
+
+/// Where the system's scroll bar thumb is, so the label can sit beside it. `offset` is the scrolled distance,
+/// `content` and `view` the heights of the grid and of what shows of it.
+enum ScrollThumb {
+    static func fraction(offset: Double, content: Double, view: Double) -> Double {
+        let range = content - view
+        return range > 0 ? min(max(offset / range, 0), 1) : 0
+    }
+    /// The thumb's centre from the top of the view, as the scroller sizes it (its length is the share of the grid
+    /// in view, never under a minimum).
+    static func center(offset: Double, content: Double, view: Double, minimum: Double = 28) -> Double {
+        guard content > view, view > 0 else { return view / 2 }
+        let length = max(minimum, view * view / content)
+        return fraction(offset: offset, content: content, view: view) * (view - length) + length / 2
     }
 }
 
@@ -1133,6 +1441,32 @@ enum SonyFocus {
 
 // MARK: - Cloud sync state
 
+/// Where cloud drives live on a Mac: ~/Library/CloudStorage/<provider> for File Provider apps (Nextcloud, Dropbox,
+/// Google Drive, OneDrive…), and ~/Library/Mobile Documents for iCloud Drive. Same rule as cloud_root() in the importer.
+enum CloudDrive {
+    /// The drive's top folder holding `path`, or nil outside any cloud drive.
+    static func root(_ path: String) -> String? {
+        let parts = (path as NSString).standardizingPath.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        for top in ["CloudStorage", "Mobile Documents"] {
+            if let i = parts.firstIndex(of: top), i > 0, parts[i - 1] == "Library", i + 1 < parts.count {
+                return "/" + parts[...(i + 1)].joined(separator: "/")
+            }
+        }
+        return nil
+    }
+
+    static func contains(_ path: String) -> Bool { root(path) != nil }
+
+    /// What the person calls the drive holding `path`: "Nextcloud" for CloudStorage/Nextcloud-host, "iCloud Drive"…
+    static func name(_ path: String) -> String? {
+        guard let r = root(path) else { return nil }
+        let top = (r as NSString).lastPathComponent
+        if ((r as NSString).deletingLastPathComponent as NSString).lastPathComponent == "Mobile Documents" { return "iCloud Drive" }
+        let provider = String(top.split(separator: "-", maxSplits: 1).first ?? Substring(top))
+        return ["GoogleDrive": "Google Drive"][provider] ?? (provider.isEmpty ? nil : provider)
+    }
+}
+
 enum CloudState: Equatable {
     case uploaded, uploading, waiting, local, missing
     case error(String)
@@ -1145,6 +1479,8 @@ enum CloudState: Equatable {
 struct SyncSummary: Equatable {
     var total = 0, uploaded = 0, pending = 0, errors = 0, local = 0
     var firstError: String?
+    /// The cloud drive's name, as the person knows it ("Nextcloud", "iCloud Drive"…), set from the folder.
+    var drive = "Nextcloud"
 
     init(_ states: [CloudState] = []) {
         for s in states {
@@ -1161,10 +1497,10 @@ struct SyncSummary: Equatable {
 
     var text: String {
         if total == 0 { return "No photos" }
-        if local == total { return "Not in Nextcloud" }
-        if errors > 0 { return "Nextcloud: \(errors) upload error\(errors == 1 ? "" : "s")" }
-        if pending > 0 { return "Nextcloud: uploading \(pending) of \(total)" }
-        return "Nextcloud: all uploaded"
+        if local == total { return "Not in a cloud drive" }
+        if errors > 0 { return "\(drive): \(errors) upload error\(errors == 1 ? "" : "s")" }
+        if pending > 0 { return "\(drive): uploading \(pending) of \(total)" }
+        return "\(drive): all uploaded"
     }
 
     /// The state as the Finder and iCloud Drive show it: an SF Symbol, a few words for under the folder's name,
@@ -1179,7 +1515,7 @@ struct SyncSummary: Equatable {
 
     var short: String {
         if total == 0 { return "No photos" }
-        if local == total { return "Not in Nextcloud" }
+        if local == total { return "Not in a cloud drive" }
         if errors > 0 { return "\(errors) upload error\(errors == 1 ? "" : "s")" }
         if pending > 0, let percent { return "\(uploaded.formatted()) of \(inCloud.formatted()) uploaded · \(percent)%" }
         return "Uploaded"
@@ -1201,13 +1537,13 @@ struct SyncSummary: Equatable {
 
     var detail: String {
         if total == 0 { return "No photos in this folder" }
-        if local == total { return "This folder isn't in Nextcloud: nothing here is uploaded" }
-        if errors > 0 { return "Nextcloud couldn't upload \(errors) file\(errors == 1 ? "" : "s")" + (firstError.map { ": \($0)" } ?? "") }
+        if local == total { return "This folder isn't in a cloud drive, so nothing here is uploaded" }
+        if errors > 0 { return "\(drive) couldn't upload \(errors) file\(errors == 1 ? "" : "s")" + (firstError.map { ": \($0)" } ?? "") }
         if pending > 0 {
-            return "Nextcloud has \(uploaded.formatted()) of \((total - local).formatted()) files and is still uploading \(pending.formatted()). "
+            return "\(drive) has \(uploaded.formatted()) of \((total - local).formatted()) files and is still uploading \(pending.formatted()). "
                 + "Those can't go to the Trash until it has them."
         }
-        return "Nextcloud has all \(total) files"
+        return "\(drive) has all \(total) files"
     }
 
     /// The photo's worst state: an error, then a pending upload, else its files' common state.

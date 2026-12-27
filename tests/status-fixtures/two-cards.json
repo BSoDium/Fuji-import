@@ -1,0 +1,32 @@
+{
+ "cards": {
+  "32 GB card": {
+   "name": "32 GB card",
+   "phase": "uploading",
+   "title": "Don't format your 32 GB card yet",
+   "detail": "Ejected, you can take it out. Every file is copied to this Mac and checked. 190 files still uploading to Nextcloud.",
+   "session": "32 GB card@1",
+   "updated": 1800000000.0,
+   "copied": 311,
+   "copy_total": 311,
+   "uploaded": 121,
+   "upload_total": 311,
+   "drive": "Nextcloud",
+   "note": "Ejected, you can take it out."
+  },
+  "64 GB card": {
+   "name": "64 GB card",
+   "phase": "copying",
+   "title": "Importing from your 64 GB card",
+   "detail": "48 files, 1.9 GB. Keep the card in until it's done.",
+   "session": "64 GB card@1",
+   "updated": 1800000100.0,
+   "copied": 5,
+   "copy_total": 48,
+   "uploaded": 0,
+   "upload_total": 48,
+   "drive": "Nextcloud",
+   "note": "Keep the card in until it's done."
+  }
+ }
+}

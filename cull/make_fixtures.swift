@@ -1,4 +1,4 @@
-// Fills a folder with made-up X-T4-style photos to try Fuji Cull on: JPEG+RAF pairs, a lone JPEG, a lone RAF and an
+// Fills a folder with made-up X-T4-style photos to try Fuji Keep on: JPEG+RAF pairs, a lone JPEG, a lone RAF and an
 // Affinity file beside a pair, and two bursts (frames 1013-1018 with one 3 s pause, 1021-1023) whose frames are
 // blurred by different amounts, so the sharpest one can be found, spread over three days. The RAFs are placeholders (a RAF header and filler), never real RAW data.
 //   swift make_fixtures.swift FOLDER [COUNT]

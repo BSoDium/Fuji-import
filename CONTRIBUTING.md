@@ -10,7 +10,7 @@ A report from a camera other than a Fujifilm X-T4 is especially welcome: that's 
 
 ## Changing the code
 
-- The importer is `fuji_import.py`: Python 3.9 standard library only, because it runs on the Python that comes with macOS. Fuji Cull is in `cull/` (Swift, built by `cull/build.sh` with the Command Line Tools, no Xcode project).
+- The importer is `fuji_import.py`: Python 3.9 standard library only, because it runs on the Python that comes with macOS. Fuji Keep is in `cull/` (Swift, built by `cull/build.sh` with the Command Line Tools, no Xcode project).
 - **Safety comes first.** A change must never let a card be called "safe to format" while a file on it might not be on the server, never write to a card, and never overwrite a file in the photo folder. When unsure, fail closed: say "please check" rather than "safe".
 - Add or update a test with each change, and run them:
   - `python3 tests/test_importer.py` (anywhere)

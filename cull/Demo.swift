@@ -1,5 +1,5 @@
-// The demo library: generated X-T4-style photos to see every screen of Fuji Cull without a card or a real folder.
-// Help ▸ Open Demo Library, or `open -a "Fuji Cull" --args --demo`. Everything lives in Fuji Cull's own folder
+// The demo library: generated X-T4-style photos to see every screen of Fuji Keep without a card or a real folder.
+// Help ▸ Open Demo Library, or `open -a "Fuji Keep" --args --demo`. Everything lives in Fuji Keep's own folder
 // (Application Support/FujiCull/Demo): its own photos, its own marks file, a pretend Trash folder and pretend
 // Nextcloud states. Nothing outside that folder is ever read, marked or moved.
 import AppKit
@@ -162,7 +162,7 @@ enum Demo {
         return out
     }
 
-    /// Makes the library from scratch (only ever Demo/, Fuji Cull's own folder), a few photos at a time on every
+    /// Makes the library from scratch (only ever Demo/, Fuji Keep's own folder), a few photos at a time on every
     /// core. `progress` is called now and then with how many photos are done.
     static func generate(count: Int = photoCount, progress: @escaping @Sendable (Int) -> Void) throws {
         let fm = FileManager.default
