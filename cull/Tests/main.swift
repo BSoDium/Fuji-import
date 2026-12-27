@@ -1282,7 +1282,8 @@ test("exif block: a nearly full camera file keeps its maker's note and the data 
         let b = try ExifTags.write(url, set: all)
         try ExifTags.restore(url, to: b, touched: Set(all.keys), turned: false)
     }
-    check(try Data(contentsOf: url).count == first.count, "twenty more rounds don't grow the file")
+    let bytes1 = try Data(contentsOf: url)
+    check(bytes1.count == first.count, "twenty more rounds don't grow the file")
 }
 
 test("exif block: no room means no change, and a damaged block is refused") {
@@ -1291,7 +1292,8 @@ test("exif block: no room means no change, and a damaged block is refused") {
     let original = try Data(contentsOf: url)
     do { try ExifTags.write(url, set: [.caption: .text(String(repeating: "long ", count: 400))]); check(false, "2 KB can't fit") }
     catch { check("\(error.localizedDescription)".contains("no room"), "\(error.localizedDescription)") }
-    check(try Data(contentsOf: url) == original, "the file is as it was")
+    let bytes2 = try Data(contentsOf: url)
+    check(bytes2 == original, "the file is as it was")
     var bad = cameraBlock(); bad[4] = 0xFF; bad[5] = 0xFF
     check((try? ExifBlock(bad)) == nil, "a directory outside the block")
     bad = cameraBlock(); bad[8 + 2 + 8] = 0xFF; bad[8 + 2 + 9] = 0xFF
@@ -1310,7 +1312,8 @@ test("exif block: a photo with no tags gets them, and undo gives back the very s
     let after = ExifTags.read(url)
     check(after?.orientation == 6 && set.allSatisfy { $0.value.matches(after?.values[$0.key]) }, "written")
     try ExifTags.restore(url, to: before, touched: Set(set.keys), turned: true)
-    check(try Data(contentsOf: url) == d, "byte for byte the file it was")
+    let bytes3 = try Data(contentsOf: url)
+    check(bytes3 == d, "byte for byte the file it was")
 }
 
 test("exif block: a second copy in XMP goes, the rest of the XMP stays") {
