@@ -6,6 +6,10 @@ on:
   pull_request:
     paths: ['cull/**', 'app/**', '.github/workflows/screenshots.yml']
   workflow_dispatch:
+    inputs:
+      only:
+        description: 'Fuji Keep shots to take, by name ("details edit-add"); empty for all'
+        default: ''
 
 permissions:
   contents: read
@@ -35,6 +39,8 @@ jobs:
           git worktree add "$RUNNER_TEMP/before" "${{ github.event.pull_request.base.sha }}"
           "$RUNNER_TEMP/before/cull/build.sh"
       - name: Screenshots, after
+        env:
+          ONLY: ${{ inputs.only }}
         run: cull/snapshots.sh "cull/build/Fuji Keep.app" "$RUNNER_TEMP/shots/after" new
       - name: Screenshots, before
         if: github.event_name == 'pull_request'

@@ -1212,30 +1212,14 @@ test("properties: every one is written, read back, removed and undone, the pictu
     check(pixels(url) == picture, "the picture is byte-for-byte what it was")
 }
 
-test("DIAG artist") {
-    let ways: [(String, (CGMutableImageMetadata, String) -> Void)] = [
-        ("matching", { CGImageMetadataSetValueMatchingImageProperty($0, kCGImagePropertyTIFFDictionary, kCGImagePropertyTIFFArtist, $1 as CFString) }),
-        ("tiff path", { CGImageMetadataSetValueWithPath($0, nil, "tiff:Artist" as CFString, $1 as CFString) }),
-        ("dc array", { CGImageMetadataSetValueWithPath($0, nil, "dc:creator" as CFString, [$1] as CFArray) }),
-        ("matching+tool", { CGImageMetadataSetValueMatchingImageProperty($0, kCGImagePropertyTIFFDictionary, kCGImagePropertyTIFFArtist, $1 as CFString)
-            CGImageMetadataSetValueWithPath($0, nil, "xmp:MetadataDate" as CFString, "2026-12-27T00:00:00" as CFString) }),
-        ("copyright", { CGImageMetadataSetValueMatchingImageProperty($0, kCGImagePropertyTIFFDictionary, kCGImagePropertyTIFFCopyright, $1 as CFString) }),
-        ("caption", { CGImageMetadataSetValueMatchingImageProperty($0, kCGImagePropertyTIFFDictionary, kCGImagePropertyTIFFImageDescription, $1 as CFString) }),
-        ("make", { CGImageMetadataSetValueMatchingImageProperty($0, kCGImagePropertyTIFFDictionary, kCGImagePropertyTIFFMake, $1 as CFString) }),
-        ("lens", { CGImageMetadataSetValueWithPath($0, nil, "exifEX:LensModel" as CFString, $1 as CFString) })]
-    for (name, way) in ways {
-        for text in ["Sam", "Élodie"] {
-            let a = tempDir("diag").appendingPathComponent("a.jpg"), b = a.deletingLastPathComponent().appendingPathComponent("b.jpg")
-            makeJPEG(a)
-            let src = CGImageSourceCreateWithURL(a as CFURL, nil)!, md = CGImageMetadataCreateMutable()
-            way(md, text)
-            let d = CGImageDestinationCreateWithURL(b as CFURL, "public.jpeg" as CFString, 1, nil)!
-            let ok = CGImageDestinationCopyImageSource(d, src, [kCGImageDestinationMetadata: md, kCGImageDestinationMergeMetadata: true] as CFDictionary, nil)
-            let r = CGImageSourceCreateWithURL(b as CFURL, nil)!
-            let p = CGImageSourceCopyPropertiesAtIndex(r, 0, nil) as? [CFString: Any] ?? [:]
-            let raw = (try? Data(contentsOf: b)) ?? Data()
-            print("DIAG \(name) \(text) ok=\(ok) tiff=\(p[kCGImagePropertyTIFFDictionary] ?? "-") exif=\((p[kCGImagePropertyExifDictionary] as? [CFString: Any])?[kCGImagePropertyExifLensModel] ?? "-") iptc=\(p[kCGImagePropertyIPTCDictionary] ?? "-") utf8=\(raw.range(of: Data(text.utf8)) != nil) xmp=\(raw.range(of: Data("ns.adobe.com/xap".utf8)) != nil)".replacingOccurrences(of: "\n", with: " "))
-        }
+test("properties: credit goes into a photo that has no tags at all") {
+    for (p, v) in [(PhotoProperty.artist, "Élodie"), (.copyright, "© Élodie"), (.caption, "Été")] {
+        let url = tempDir("bare").appendingPathComponent("IMG_0004.JPG")
+        makeJPEG(url)
+        let before = try ExifTags.write(url, set: [p: .text(v)])
+        check(ExifTags.read(url)?.values[p] == .text(v), "\(p) written")
+        try ExifTags.restore(url, to: before, touched: [p], turned: false)
+        check(ExifTags.read(url)?.values[p] == nil, "\(p) undone")
     }
 }
 

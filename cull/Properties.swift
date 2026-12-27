@@ -251,6 +251,8 @@ enum PhotoProperty: String, CaseIterable, Identifiable, Sendable {
             let t = (v as? String)?.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\0")))
             return t?.isEmpty == false ? .text(t!) : nil
         }
+        // A photo with no camera tags at all: ImageIO gives a name or a caption only under IPTC's words for them.
+        let iptc = p[kCGImagePropertyIPTCDictionary] as? [CFString: Any] ?? [:]
         func num(_ v: Any?) -> Double? {
             let n = (v as? NSNumber)?.doubleValue ?? (v as? String).flatMap(Double.init)
             return n?.isFinite == true ? n : nil
@@ -276,9 +278,9 @@ enum PhotoProperty: String, CaseIterable, Identifiable, Sendable {
         case .altitude:
             guard let m = num(gps[kCGImagePropertyGPSAltitude]) else { return nil }
             return .number(num(gps[kCGImagePropertyGPSAltitudeRef]) == 1 ? -abs(m) : m)
-        case .artist: return text(tiff[kCGImagePropertyTIFFArtist])
+        case .artist: return text(tiff[kCGImagePropertyTIFFArtist]) ?? text((iptc[kCGImagePropertyIPTCByline] as? [Any])?.first ?? iptc[kCGImagePropertyIPTCByline])
         case .copyright: return text(tiff[kCGImagePropertyTIFFCopyright])
-        case .caption: return text(tiff[kCGImagePropertyTIFFImageDescription])
+        case .caption: return text(tiff[kCGImagePropertyTIFFImageDescription]) ?? text(iptc[kCGImagePropertyIPTCCaptionAbstract])
         }
     }
 
