@@ -5989,6 +5989,7 @@ enum ScrollBench {
 enum PerfProbe {
     static let tiles: String? = ProcessInfo.processInfo.environment["FUJI_CULL_X_TILES"]
     static let hideToolbar = ProcessInfo.processInfo.environment["FUJI_CULL_X_TOOLBAR"] == "hide"
+    static let noScroll = ProcessInfo.processInfo.environment["FUJI_CULL_X_NOSCROLL"] == "1"
     static let noStatus = ProcessInfo.processInfo.environment["FUJI_CULL_X_STATUS"] == "hide"
 }
 
@@ -6071,7 +6072,7 @@ enum ResizeBench {
         func sweepAll() {
             sweep("busy") { settle(0) { sweep("idle") { done(report) } } }
         }
-        scrollStep(0)
+        if PerfProbe.noScroll { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { sweepAll() } } else { scrollStep(0) }
         }
         attempt(0)
     }
