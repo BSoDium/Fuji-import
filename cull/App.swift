@@ -358,6 +358,8 @@ final class CullModel: ObservableObject {
     /// A drag is drawing a selection rectangle over the grid: the tap that ends it isn't a click, and the grid
     /// doesn't scroll to the photo in focus while it changes under the pointer.
     var marqueeActive = false
+    /// Counts the taps tiles took, so a tap on the grid as a whole can tell whether a tile had it (see GridPane).
+    var tileTaps = 0
     @Published var loupe = false {
         didSet {
             if loupe { multi = []; anchor = nil }     // full screen shows one photo: marks go on that one
@@ -2790,14 +2792,17 @@ struct GridPane: View {
                         }
                     }
                     .simultaneousGesture(marqueeDrag)
-                    // A layer behind the tiles takes the taps no tile does: the gaps and the space beside the last row.
-                    // It needs no tile places, so it works wherever the grid scrolls and reflows.
-                    .background {
-                        Color.clear.contentShape(Rectangle()).onTapGesture {
-                            DragLog.write("tap on empty space")
-                            model.clickEmpty()
+                    // Every tap on the grid reaches this (the grid's shape takes the gaps too); one that a tile took
+                    // has counted itself in `tileTaps` by the end of the same event, so what is left is a tap on empty
+                    // space. Needs no tile places, so it works wherever the grid scrolls and reflows. (A layer
+                    // behind the tiles never got the tap: the grid's own shape claims it first.)
+                    .simultaneousGesture(TapGesture().onEnded {
+                        let taps = model.tileTaps
+                        DispatchQueue.main.async {
+                            DragLog.write("grid tap: tile took it \(model.tileTaps != taps)")
+                            if model.tileTaps == taps { model.clickEmpty() }
                         }
-                    }
+                    })
                     .onChange(of: dragging) { _, now in if !now { endMarquee() } }
                 }
                 .modifier(GridChips())
@@ -2928,8 +2933,8 @@ struct GridPane: View {
                 .task { model.requestSharpness(p) }
                 // Select on the first click at once, as the Finder does: a plain single-tap gesture
                 // next to a double-tap one waits out the double-click interval before it fires.
-                .onTapGesture(count: 2) { model.deselectAll(); model.selection = p.id; model.loupe = true }
-                .simultaneousGesture(TapGesture().onEnded { model.click(p.id) })
+                .onTapGesture(count: 2) { model.tileTaps &+= 1; model.deselectAll(); model.selection = p.id; model.loupe = true }
+                .simultaneousGesture(TapGesture().onEnded { model.tileTaps &+= 1; model.click(p.id) })
                 .simultaneousGesture(fileDrag(p.id))
                 .contextMenu { TileMenu(id: p.id) }
                 .modifier(ReportsFrame(id: p.id, store: tileFrames))
