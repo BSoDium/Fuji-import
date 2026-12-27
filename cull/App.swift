@@ -957,6 +957,7 @@ final class CullModel: ObservableObject {
         guard let s = session else { return }
         keepingCover { marks = s.marks }
         editIsLatest = false        // a mark since: ⌘Z takes that back first
+        if draftUndo { draftUndo = false }
         canUndo = s.canUndo
         saveMarks()
     }
@@ -1342,6 +1343,8 @@ final class CullModel: ObservableObject {
     let drafts = DetailDrafts()
     /// The keyboard is in the Details panel: ⌘Z, ⌘A, ⌘⌫ and the Edit menu act on its text.
     @Published var textEditing = false
+    /// The last thing done was a change in the Details panel that isn't saved yet, so ⌘Z takes that back.
+    @Published var draftUndo = false
     /// Bumped to hand the keyboard back to the photos, and to leave the field being edited.
     @Published var focusPhotos = 0
     @Published var endEditing = 0
@@ -1359,6 +1362,7 @@ final class CullModel: ObservableObject {
     func saveDetails(_ draft: PropertyDraft, recorded: SharedProperties) {
         guard !editBusy, !trashBusy, let edit = draft.edit(from: recorded), !(edit.set.isEmpty && edit.remove.isEmpty) else { return }
         drafts.began(draft)
+        draftUndo = false
         rememberNames(edit.set, recorded: recorded)
         runEdit(draft.ids, done: "saved", draft: draft) { tags in
             // A photo that has it all already isn't written, or uploaded, again.
@@ -1378,6 +1382,15 @@ final class CullModel: ObservableObject {
         if set[.lens] != nil { CameraList.lenses.remember(text(.lens)) }
     }
 
+    /// Edit ▸ Undo: the text being typed, then the change made in the Details panel, then marks and saved changes.
+    func undoCommand() {
+        if textEditing, TextEditing.canUndo { TextEditing.send("undo:"); return }
+        guard draftUndo else { if !textEditing { undo() }; return }
+        endEditing &+= 1
+        // After the field has let go, or its text would be put back.
+        DispatchQueue.main.async { self.drafts.undo(); self.draftUndo = self.drafts.canUndo }
+    }
+
     /// Selects the photos a draft is for, so the panel shows it.
     func show(_ draft: PropertyDraft) {
         let there = draft.ids.filter { photo($0) != nil }
@@ -1392,7 +1405,8 @@ final class CullModel: ObservableObject {
         runEdit(adjustTargets, done: "turned right, camera set to Kodak Charmera") { tags in
             TagPlan(orientation: Orientation.turned(tags.orientation ?? 1, clockwise: 1),
                     set: tags.hasCamera ? [:] : [.make: .text("Kodak"), .model: .text("Charmera"), .aperture: .number(2.8),
-                                                 .iso: .number(400), .taken: .date("2026:12:24 16:02:11")])
+                                                 .iso: .number(400), .taken: .date("2026:12:24 16:02:11"),
+                                                 .coordinates: .coordinates(latitude: 35.3606, longitude: 138.7274)])
         }
     }
 
@@ -4389,14 +4403,18 @@ struct InfoPanel: View {
         let draft = drafts[details.folder, details.ids]
         let changes = draft.changes(from: details.recorded).count
         let key = DetailDrafts.key(folder: details.folder, ids: details.ids)
-        if changes > 0, details.editable {
-            let what = changes == 1 ? "1 change" : "\(changes) changes"
-            SaveBar(line: draft.ids.count == 1 ? what : "\(what) to \(draft.ids.count.formatted()) photos",
+        if details.editable, changes > 0 || drafts.isEditing(details) {
+            let what = changes == 0 ? "No changes" : changes == 1 ? "1 change" : "\(changes) changes"
+            SaveBar(line: draft.ids.count == 1 || changes == 0 ? what : "\(what) to \(draft.ids.count.formatted()) photos",
                     problem: drafts.problem?.key == key ? drafts.problem?.text : nil,
-                    saving: drafts.saving == key, canSave: draft.edit(from: details.recorded) != nil && !model.editBusy) {
+                    saving: drafts.saving == key, canSave: changes > 0 && draft.edit(from: details.recorded) != nil && !model.editBusy) {
                 model.endEditing &+= 1
                 // After the field has let go, or its text would be put back.
-                DispatchQueue.main.async { drafts[details.folder, details.ids] = PropertyDraft(folder: details.folder, ids: details.ids) }
+                DispatchQueue.main.async {
+                    // ⌘Z brings back what was typed.
+                    if changes > 0 { drafts.remember(draft); model.draftUndo = true }
+                    drafts.discard(details)
+                }
             } onSave: {
                 model.endEditing &+= 1
                 DispatchQueue.main.async { model.saveDetails(drafts[details.folder, details.ids], recorded: details.recorded) }
@@ -4412,11 +4430,21 @@ struct InfoPanel: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 if let p = model.selected {
-                    Text(model.bulk ? "\(model.selectedPhotoIDs.count.formatted()) Photos" : p.stem)
-                        .font(model.bulk ? .title3.weight(.semibold) : .title3.weight(.semibold).monospaced())
-                        .textSelection(.enabled)
-                        .accessibilityAddTraits(.isHeader)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(model.bulk ? "\(model.selectedPhotoIDs.count.formatted()) Photos" : p.stem)
+                            .font(model.bulk ? .title3.weight(.semibold) : .title3.weight(.semibold).monospaced())
+                            .textSelection(.enabled).lineLimit(1).truncationMode(.middle)
+                            .accessibilityAddTraits(.isHeader)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if details.editable {
+                            // Keeps its place while editing: the bar at the foot has the way out.
+                            Button("Edit") { drafts.beginEditing(details) }
+                                .controlSize(.small).focusable(false)
+                                .help("Change, add or delete details")
+                                .opacity(drafts.isEditing(details) ? 0 : 1).disabled(drafts.isEditing(details))
+                                .accessibilityHidden(drafts.isEditing(details))
+                        }
+                    }
                     // Full screen: what you do with the photo comes first (mark it, how it is drawn, open it), the facts
                     // after. In the grid the facts come first and the same rows follow them.
                     if model.loupe {
@@ -5787,8 +5815,8 @@ struct FujiCullApp: App {
             }
             CommandGroup(replacing: .undoRedo) {
                 // In a text field the Edit menu is the text's own.
-                Button("Undo") { if model.textEditing { TextEditing.send("undo:") } else { model.undo() } }
-                    .keyboardShortcut("z").disabled(!model.canUndo && !model.textEditing)
+                Button("Undo") { model.undoCommand() }
+                    .keyboardShortcut("z").disabled(!model.canUndo && !model.textEditing && !model.draftUndo)
             }
             // Photos aren't cut, copied or pasted, but the text of a property is.
             CommandGroup(replacing: .pasteboard) {
@@ -6186,7 +6214,7 @@ enum SelfSnapshot {
             if env["FUJI_CULL_SNAPSHOT_INFO"] == "1" { NotificationCenter.default.post(name: details, object: nil) }
             // FUJI_CULL_SNAPSHOT_ADJUST=1 (demo only): the selected photo turned right and given a camera name.
             if env["FUJI_CULL_SNAPSHOT_ADJUST"] == "1" { CullModel.current?.snapshotEdit() }
-            // FUJI_CULL_SNAPSHOT_EDIT=add|focus|invalid|pending|save (demo only, with _INFO=1): the property editor in that state.
+            // FUJI_CULL_SNAPSHOT_EDIT=add|focus|invalid|pending|save|remove (demo only, with _INFO=1): the property editor in that state.
             if let how = env["FUJI_CULL_SNAPSHOT_EDIT"] {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2) { NotificationCenter.default.post(name: editor, object: how) }
             }

@@ -386,26 +386,38 @@ struct PropertyDraft: Equatable, Sendable {
     private(set) var texts: [PhotoProperty: String] = [:]
     /// Rows added with Add Property, listed even while empty.
     private(set) var added: Set<PhotoProperty> = []
+    /// Recorded properties to take out of the file. Their rows stay listed, struck through, until that is saved.
+    private(set) var removed: Set<PhotoProperty> = []
 
     init(folder: String, ids: [String]) { self.folder = folder; self.ids = ids }
 
-    var isEmpty: Bool { texts.isEmpty && added.isEmpty }
+    var isEmpty: Bool { added.isEmpty && !hasEdits }
+    /// More than a row added and left empty.
+    var hasEdits: Bool { !texts.isEmpty || !removed.isEmpty }
 
     mutating func add(_ p: PhotoProperty) { added.insert(p) }
 
+    /// Deletes a property: a row that was only added goes at once, a recorded value when it is saved.
+    mutating func remove(_ p: PhotoProperty, recorded: SharedProperties) {
+        revert(p)
+        if recorded.values[p] != nil { removed.insert(p) }
+    }
+
     /// Typing the recorded value back is no change.
     mutating func type(_ text: String, for p: PhotoProperty, recorded: SharedProperties) {
+        removed.remove(p)
         if recorded.values[p] != .several, text == recorded.text(p) { texts[p] = nil } else { texts[p] = text }
     }
 
-    mutating func revert(_ p: PhotoProperty) { texts[p] = nil; added.remove(p) }
+    mutating func revert(_ p: PhotoProperty) { texts[p] = nil; added.remove(p); removed.remove(p) }
 
     /// When a field is left: the text as Fuji Keep writes it ("2.8" becomes "ƒ/2.8"). An empty field over several
-    /// different values means they stay; to clear a property they have to share it or be replaced.
+    /// different values means they stay; an emptied field over one value deletes it.
     mutating func tidy(_ p: PhotoProperty, recorded: SharedProperties) {
         guard let t = texts[p] else { return }
         if blank(t) {
-            if recorded.values[p] == nil || recorded.values[p] == .several { texts[p] = nil } else { texts[p] = "" }
+            texts[p] = nil
+            if case .one? = recorded.values[p] { removed.insert(p) }
         } else if let v = p.parse(t) {
             type(p.display(v), for: p, recorded: recorded)
         }
@@ -419,6 +431,7 @@ struct PropertyDraft: Equatable, Sendable {
     /// The properties Save would change.
     func changes(from recorded: SharedProperties) -> [PhotoProperty] {
         PhotoProperty.allCases.filter { p in
+            if removed.contains(p) { return recorded.values[p] != nil }
             guard let t = texts[p] else { return false }
             if blank(t) { return recorded.values[p] != nil && recorded.values[p] != .several }
             return true
@@ -429,7 +442,7 @@ struct PropertyDraft: Equatable, Sendable {
     func edit(from recorded: SharedProperties) -> (set: [PhotoProperty: PropertyValue], remove: Set<PhotoProperty>)? {
         var set: [PhotoProperty: PropertyValue] = [:], remove: Set<PhotoProperty> = []
         for p in changes(from: recorded) {
-            if blank(texts[p] ?? "") { remove.insert(p); continue }
+            if removed.contains(p) || blank(texts[p] ?? "") { remove.insert(p); continue }
             guard let v = p.parse(texts[p] ?? "") else { return nil }
             set[p] = v
         }

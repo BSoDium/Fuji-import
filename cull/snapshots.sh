@@ -56,6 +56,7 @@ for look in light dark; do
     for state in add focus invalid save; do
         shot "edit-$state" "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_INFO=1 FUJI_CULL_SNAPSHOT_EDIT="$state"
     done
+    shot edit-remove "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_INFO=1 FUJI_CULL_SNAPSHOT_ADJUST=1 FUJI_CULL_SNAPSHOT_EDIT=remove
     shot edit-several "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT_INFO=1 FUJI_CULL_SNAPSHOT_BULK=select FUJI_CULL_SNAPSHOT_EDIT=pending
     # Narrow windows: the toolbar, filter bar and status bar when the width runs out (with and without Details).
     shot narrow "$look" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_BENCH_MARKS=0.5 FUJI_CULL_SNAPSHOT_WIDTH=820

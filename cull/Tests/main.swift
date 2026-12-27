@@ -1359,6 +1359,23 @@ test("draft: only real changes count, and a selection's differing values stay un
     check(m.edit(from: both)?.remove.isEmpty == true, "leaving a several-values field empty keeps them")
     m.type("200", for: .iso, recorded: both)
     check(m.edit(from: both)?.set == [.iso: .number(200)], "one value for all")
+    m.remove(.iso, recorded: both)
+    check(m.edit(from: both)?.remove == [.iso] && m.edit(from: both)?.set.isEmpty == true, "different values can be deleted too")
+}
+
+test("draft: deleting a property, and taking that back") {
+    let one = SharedProperties.of([[.make: .text("Kodak"), .aperture: .number(2.8)]])
+    var d = PropertyDraft(folder: "/f", ids: ["a"])
+    d.remove(.aperture, recorded: one)
+    check(d.hasEdits && d.changes(from: one) == [.aperture] && d.edit(from: one)?.remove == [.aperture], "deleted when saved")
+    d.revert(.aperture)
+    check(d.isEmpty, "taken back")
+    d.type("", for: .make, recorded: one); d.tidy(.make, recorded: one)
+    check(d.removed == [.make] && d.texts.isEmpty, "an emptied field, once left, is a deleted property")
+    d.type("Kodak", for: .make, recorded: one)
+    check(d.isEmpty, "typing it again keeps it")
+    d.add(.iso); d.type("200", for: .iso, recorded: one); d.remove(.iso, recorded: one)
+    check(d.isEmpty, "a row added by mistake goes, with what was typed in it")
 }
 
 test("adoptEdited: a mark survives Fuji Keep's own tag edit, and a foreign edit still clears it") {

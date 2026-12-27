@@ -1,6 +1,7 @@
-// Editing a photo's properties in the Details panel: a field per property, a "+" to add more, and one Save that writes
-// them all together. Each write makes the cloud drive upload the file again, so nothing is written while typing.
+// A photo's properties in the Details panel: plain text, and with Edit a field per property, a "+" to add more, and one
+// Save that writes them all together. Each write makes the cloud drive upload the file again, so nothing is written while typing.
 import AppKit
+import MapKit
 import SwiftUI
 
 /// The changes not saved yet. Kept per photo (or per selection), so looking at another photo loses nothing. An object
@@ -13,6 +14,11 @@ final class DetailDrafts: ObservableObject {
     @Published private(set) var saving: String?
     /// Why the last save left something unwritten.
     @Published private(set) var problem: (key: String, text: String)?
+
+    /// Photos and selections whose details are being edited, rather than only shown.
+    @Published private var editing: Set<String> = []
+    /// The draft of the photo shown before each change to it, newest last, for ⌘Z.
+    private var history: [PropertyDraft] = []
 
     nonisolated static func key(folder: String, ids: [String]) -> String { ([folder] + ids.sorted()).joined(separator: "\n") }
     private func key(_ d: PropertyDraft) -> String { Self.key(folder: d.folder, ids: d.ids) }
@@ -31,13 +37,41 @@ final class DetailDrafts: ObservableObject {
     /// Changes waiting elsewhere than on the photos shown.
     func others(than folder: String, ids: [String]) -> [PropertyDraft] {
         let here = Self.key(folder: folder, ids: ids)
-        return drafts.filter { $0.key != here && $0.value.folder == folder && !written.contains($0.key) && !$0.value.texts.isEmpty }
+        return drafts.filter { $0.key != here && $0.value.folder == folder && !written.contains($0.key) && $0.value.hasEdits }
             .sorted { $0.key < $1.key }.map(\.value)
     }
     /// Photos and selections with changes that quitting would lose.
-    var unsaved: Int { drafts.filter { !written.contains($0.key) && !$0.value.texts.isEmpty }.count }
+    var unsaved: Int { drafts.filter { !written.contains($0.key) && $0.value.hasEdits }.count }
 
-    func began(_ d: PropertyDraft) { saving = key(d); problem = nil }
+    func isEditing(_ d: EditableDetails) -> Bool { editing.contains(Self.key(folder: d.folder, ids: d.ids)) }
+    func beginEditing(_ d: EditableDetails) { editing.insert(Self.key(folder: d.folder, ids: d.ids)) }
+    /// Cancel: what was typed goes, and the details are plain text again.
+    func discard(_ d: EditableDetails) {
+        let k = Self.key(folder: d.folder, ids: d.ids)
+        drafts[k] = nil
+        editing.remove(k)
+        if problem?.key == k { problem = nil }
+    }
+    /// Another photo is shown: one left with nothing to save is no longer being edited.
+    func left(_ folder: String, _ ids: [String]) {
+        history = []
+        let k = Self.key(folder: folder, ids: ids)
+        guard drafts[k]?.hasEdits != true else { return }
+        if drafts[k] != nil { drafts[k] = nil }
+        if editing.contains(k) { editing.remove(k) }
+    }
+
+    /// Call with the draft as it is, before changing it.
+    func remember(_ d: PropertyDraft) { if history.last != d { history.append(d) } }
+    var canUndo: Bool { !history.isEmpty }
+    func undo() {
+        guard saving == nil, let d = history.popLast() else { return }
+        // A draft taken back by Cancel was being edited.
+        if d.hasEdits || !d.added.isEmpty { editing.insert(key(d)) }
+        self[d.folder, d.ids] = d
+    }
+
+    func began(_ d: PropertyDraft) { saving = key(d); problem = nil; history = [] }
     func ended(_ d: PropertyDraft, problem why: String?) {
         saving = nil
         if let why { problem = (key(d), why) } else { written.insert(key(d)) }
@@ -45,7 +79,7 @@ final class DetailDrafts: ObservableObject {
     /// The panel shows the files as they are now: a saved draft has done its work.
     func shown(folder: String, ids: [String]) {
         let k = Self.key(folder: folder, ids: ids)
-        if written.remove(k) != nil { drafts[k] = nil }
+        if written.remove(k) != nil { drafts[k] = nil; editing.remove(k) }
     }
 }
 
@@ -57,6 +91,8 @@ enum TextEditing {
         guard let editor = NSApp.keyWindow?.firstResponder as? NSTextView else { return false }
         return editor.isEditable
     }
+    /// Something typed in the field can be taken back.
+    static var canUndo: Bool { (NSApp.keyWindow?.firstResponder as? NSTextView)?.undoManager?.canUndo ?? false }
     /// A menu command that means something else in a text field.
     static func send(_ action: String) { NSApp.sendAction(Selector((action)), to: nil, from: nil) }
 }
@@ -92,14 +128,136 @@ enum FieldMetrics {
 /// A label and what is recorded, on the same two columns whether it can be edited or not.
 struct DetailLine<Value: View>: View {
     let label: String
+    /// Deletes the property; the button stands at the end of the label's column, so no value moves when editing starts.
+    var onRemove: (() -> Void)?
+    var removeHelp = ""
     @ViewBuilder let value: Value
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: FieldMetrics.gap) {
-            Text(label).foregroundStyle(.secondary).lineLimit(1)
-                .frame(width: FieldMetrics.labelWidth, alignment: .leading)
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                Text(label).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.85)
+                Spacer(minLength: 0)
+                if let onRemove { RemoveButton(label: label, help: removeHelp, action: onRemove) }
+            }
+            .frame(width: FieldMetrics.labelWidth)
             value.frame(maxWidth: .infinity, alignment: .leading)
         }
         .font(.subheadline)
+    }
+}
+
+private struct RemoveButton: View {
+    let label: String
+    let help: String
+    let action: () -> Void
+    @State private var hover = false
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "minus.circle").fontWeight(.medium)
+                .foregroundStyle(hover ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+                .frame(width: 14, height: FieldMetrics.height).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).focusable(false)
+        .onHover { hover = $0 }
+        .help(help)
+        .accessibilityLabel("Delete \(label)")
+    }
+}
+
+/// A property that Save will delete: still there, struck through, with the arrow that keeps it.
+struct RemovedRow: View {
+    let property: PhotoProperty
+    let value: String
+    let onRestore: () -> Void
+    var body: some View {
+        DetailLine(label: property.label) {
+            HStack(spacing: 6) {
+                Text(value).strikethrough().foregroundStyle(.secondary).lineLimit(1)
+                    .accessibilityLabel("\(value), will be deleted")
+                Spacer(minLength: 0)
+                Button(action: onRestore) {
+                    Image(systemName: "arrow.uturn.backward").fontWeight(.medium).foregroundStyle(.tint)
+                        .frame(height: FieldMetrics.height).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).focusable(false)
+                .help("Keep \(property.title)")
+                .accessibilityLabel("Keep \(property.title)")
+            }
+            .padding(.horizontal, FieldMetrics.inset)
+        }
+        .frame(minHeight: FieldMetrics.height)
+    }
+}
+
+/// Where the photo was taken, drawn by Apple Maps. A picture and not a live map: it never catches a scroll through the
+/// panel. Needs a connection; without one there is no map, and the coordinates above it say it all.
+struct LocationMap: View {
+    let latitude: Double
+    let longitude: Double
+    @Environment(\.colorScheme) private var scheme
+    @State private var image: NSImage?
+    @State private var failed = false
+    @State private var width: CGFloat = 0
+    private static let height: CGFloat = 120
+    private static let cache = NSCache<NSString, NSImage>()
+
+    private var center: CLLocationCoordinate2D { CLLocationCoordinate2D(latitude: latitude, longitude: longitude) }
+    private var key: String { String(format: "%.5f,%.5f,%.0f,%@", latitude, longitude, width, scheme == .dark ? "dark" : "light") }
+
+    var body: some View {
+        if !failed {
+            let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+            Button(action: open) {
+                Rectangle().fill(.quaternary.opacity(0.6))
+                    .frame(maxWidth: .infinity).frame(height: Self.height)
+                    .overlay { if let image { Image(nsImage: image).resizable().scaledToFill() } }
+                    .overlay {
+                        if image != nil {
+                            Circle().fill(.red).overlay(Circle().strokeBorder(.white, lineWidth: 2))
+                                .frame(width: 14, height: 14).shadow(color: .black.opacity(0.35), radius: 2, y: 1)
+                        }
+                    }
+                    .clipShape(shape)
+                    .overlay(shape.strokeBorder(.primary.opacity(0.1), lineWidth: 1))
+                    .contentShape(shape)
+            }
+            .buttonStyle(.plain).focusable(false)
+            .help("Open in Maps")
+            .accessibilityLabel("Map of where the photo was taken. Opens Maps.")
+            .background(GeometryReader { g in
+                Color.clear.onAppear { width = g.size.width }.onChange(of: g.size.width) { _, w in width = w }
+            })
+            .task(id: key) { await draw() }
+        }
+    }
+
+    private func draw() async {
+        guard width > 0 else { return }
+        if let known = Self.cache.object(forKey: key as NSString) { image = known; return }
+        // A new place, a resize or arrow keys held down: only what stays is asked for.
+        try? await Task.sleep(for: .milliseconds(250))
+        guard !Task.isCancelled else { return }
+        let o = MKMapSnapshotter.Options()
+        o.region = MKCoordinateRegion(center: center, latitudinalMeters: 1500, longitudinalMeters: 1500)
+        o.size = CGSize(width: width, height: Self.height)
+        o.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+        let wanted = key
+        do {
+            let drawn = try await MKMapSnapshotter(options: o).start().image
+            Self.cache.setObject(drawn, forKey: wanted as NSString)
+            if wanted == key { image = drawn }
+        } catch {
+            if !Task.isCancelled { failed = true }
+        }
+    }
+
+    private func open() {
+        var c = URLComponents(string: "https://maps.apple.com/")!
+        let at = String(format: "%.6f,%.6f", latitude, longitude)
+        c.queryItems = [URLQueryItem(name: "ll", value: at), URLQueryItem(name: "q", value: at)]
+        if let url = c.url, let maps = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Maps") {
+            NSWorkspace.shared.open([url], withApplicationAt: maps, configuration: NSWorkspace.OpenConfiguration())
+        }
     }
 }
 
@@ -107,9 +265,10 @@ struct DetailLine<Value: View>: View {
 struct ReadOnlyLine: View {
     let label: String
     let value: String
+    var dim = false
     var body: some View {
         DetailLine(label: label) {
-            Text(value).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            Text(value).foregroundStyle(dim ? .secondary : .primary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, FieldMetrics.inset)
         }
         .frame(minHeight: FieldMetrics.height)
@@ -128,6 +287,9 @@ struct PropertyRow: View {
     /// Names used before, to pick from.
     var names: [String] = []
     var field: FocusState<PhotoProperty?>.Binding
+    /// nil: nothing is recorded, so there is nothing to delete.
+    var onRemove: (() -> Void)?
+    var removeHelp = ""
     let onPick: (String) -> Void
     let onRevert: () -> Void
     let onSubmit: () -> Void
@@ -138,7 +300,7 @@ struct PropertyRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            DetailLine(label: property.label) { box }
+            DetailLine(label: property.label, onRemove: onRemove, removeHelp: removeHelp) { box }
             if complains {
                 Text(property.hint).font(.caption).foregroundStyle(.red)
                     .padding(.leading, FieldMetrics.labelWidth + FieldMetrics.gap + FieldMetrics.inset)
@@ -311,34 +473,67 @@ struct PropertyPicker: View {
     }
 }
 
-/// The system's search field, with the arrow keys handed to the list under it.
-struct SearchField: NSViewRepresentable {
+/// A search field with the arrow keys handed to the list under it. The magnifier is the plain SF Symbol: NSSearchField
+/// scales its own to whole pixels, which makes it wider than tall in a popover.
+struct SearchField: View {
     @Binding var text: String
     let prompt: String
     let onMove: (Int) -> Void
     let onSubmit: () -> Void
     let onCancel: () -> Void
 
-    func makeNSView(context: Context) -> NSSearchField {
-        let f = NSSearchField()
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "magnifyingglass").font(.system(size: 13)).foregroundStyle(.secondary)
+                .fixedSize().accessibilityHidden(true)
+            SearchText(text: $text, prompt: prompt, onMove: onMove, onSubmit: onSubmit, onCancel: onCancel)
+            if !text.isEmpty {
+                Button { text = "" } label: {
+                    Image(systemName: "xmark.circle.fill").font(.system(size: 13)).foregroundStyle(.secondary).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).focusable(false).accessibilityLabel("Clear")
+            }
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 28)
+        .background(Capsule().fill(.quaternary.opacity(0.6)))
+        .overlay(Capsule().strokeBorder(.primary.opacity(0.1), lineWidth: 1))
+    }
+}
+
+private struct SearchText: NSViewRepresentable {
+    @Binding var text: String
+    let prompt: String
+    let onMove: (Int) -> Void
+    let onSubmit: () -> Void
+    let onCancel: () -> Void
+
+    func makeNSView(context: Context) -> NSTextField {
+        let f = NSTextField()
+        f.isBordered = false
+        f.drawsBackground = false
+        f.focusRingType = .none
+        f.font = .systemFont(ofSize: NSFont.systemFontSize)
+        f.cell?.isScrollable = true
         f.placeholderString = prompt
+        f.setAccessibilitySubrole(.searchField)
         f.delegate = context.coordinator
         f.setContentHuggingPriority(.defaultLow, for: .horizontal)
         DispatchQueue.main.async { f.window?.makeFirstResponder(f) }
         return f
     }
-    func updateNSView(_ f: NSSearchField, context: Context) {
+    func updateNSView(_ f: NSTextField, context: Context) {
         context.coordinator.parent = self
         if f.stringValue != text { f.stringValue = text }
     }
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     @MainActor
-    final class Coordinator: NSObject, NSSearchFieldDelegate {
-        var parent: SearchField
-        init(_ parent: SearchField) { self.parent = parent }
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: SearchText
+        init(_ parent: SearchText) { self.parent = parent }
         func controlTextDidChange(_ n: Notification) {
-            if let f = n.object as? NSSearchField { parent.text = f.stringValue }
+            if let f = n.object as? NSTextField { parent.text = f.stringValue }
         }
         func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
             switch command {
@@ -353,13 +548,13 @@ struct SearchField: NSViewRepresentable {
     }
 }
 
-/// The bar at the foot of the panel while something isn't saved: how much, and the two things to do about it.
+/// The bar at the foot of the panel while details are edited: how much isn't saved, and the two ways out.
 struct SaveBar: View {
     let line: String
     var problem: String?
     let saving: Bool
     let canSave: Bool
-    let onRevert: () -> Void
+    let onCancel: () -> Void
     let onSave: () -> Void
 
     var body: some View {
@@ -372,7 +567,7 @@ struct SaveBar: View {
                     .lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
                 if saving { ProgressView().controlSize(.small) }
-                Button("Revert", action: onRevert).disabled(saving).focusable(false)
+                Button("Cancel", action: onCancel).disabled(saving).focusable(false)
                 Button("Save", action: onSave).buttonStyle(.borderedProminent)
                     .keyboardShortcut("s", modifiers: .command)
                     .disabled(saving || !canSave).focusable(false)
@@ -416,6 +611,8 @@ struct PropertyEditor: View {
     let readOnly: [DetailSection]
     @State private var picking = false
     @State private var beforeEdit = ""
+    /// The draft when the field was entered: what ⌘Z goes back to once it is left.
+    @State private var started: PropertyDraft?
     @State private var cameras: [String] = []
     @State private var lenses: [String] = []
     @FocusState private var field: PhotoProperty?
@@ -425,6 +622,18 @@ struct PropertyEditor: View {
         var d = draft
         change(&d)
         drafts[details.folder, details.ids] = d
+    }
+    /// A change made in one go, which ⌘Z takes back in one go.
+    private func step(_ change: (inout PropertyDraft) -> Void) {
+        drafts.remember(draft)
+        edit(change)
+        model.draftUndo = true
+    }
+
+    private var editing: Bool { details.editable && drafts.isEditing(details) }
+    /// Outside Edit, only the camera's names can be typed, and only where the photo has none.
+    private func isField(_ p: PhotoProperty) -> Bool {
+        editing || (details.editable && ((p.isDefault && details.recorded.values[p] == nil) || draft.texts[p] != nil || draft.added.contains(p)))
     }
 
     private func isListed(_ p: PhotoProperty) -> Bool {
@@ -441,7 +650,7 @@ struct PropertyEditor: View {
                     Divider().opacity(0.5)
                 }
             }
-            if details.editable {
+            if editing {
                 AddPropertyRow(choices: PhotoProperty.allCases.filter { !isListed($0) }, open: $picking, onAdd: add)
                     .padding(.vertical, -6)
                 Divider().opacity(0.5)
@@ -450,10 +659,10 @@ struct PropertyEditor: View {
         .onAppear(perform: loadNames)
         .onChange(of: field) { old, new in moved(from: old, to: new) }
         .onChange(of: picking) { _, _ in model.textEditing = field != nil || picking }
-        .onChange(of: details.ids) { _, _ in field = nil; picking = false }
+        .onChange(of: details.ids) { old, _ in field = nil; picking = false; started = nil; model.draftUndo = false; drafts.left(details.folder, old) }
         .onChange(of: drafts.saving) { _, now in if now == nil { loadNames() } }
         .onChange(of: model.endEditing) { _, _ in finish() }
-        .onDisappear { model.textEditing = false }
+        .onDisappear { model.textEditing = false; model.draftUndo = false; drafts.left(details.folder, details.ids) }
         .onReceive(NotificationCenter.default.publisher(for: SelfSnapshot.editor)) { n in snapshot(n.object as? String ?? "") }
     }
 
@@ -462,11 +671,34 @@ struct PropertyEditor: View {
             Text(g.rawValue).font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
                 .padding(.bottom, 1)
             ForEach(rows) { p in
-                if details.editable { row(p) } else { ReadOnlyLine(label: p.label, value: details.recorded.text(p)) }
+                if draft.removed.contains(p) {
+                    RemovedRow(property: p, value: shown(p)) { step { $0.revert(p) } }.disabled(drafts.saving != nil)
+                } else if isField(p) {
+                    row(p)
+                } else {
+                    ReadOnlyLine(label: p.label, value: shown(p), dim: details.recorded.values[p] == .several)
+                }
+                if p == .coordinates, let (lat, lon) = place {
+                    LocationMap(latitude: lat, longitude: lon).id("\(lat),\(lon)").padding(.vertical, 4)
+                }
             }
             ForEach(fixed) { r in ReadOnlyLine(label: r.label, value: r.value) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func shown(_ p: PhotoProperty) -> String {
+        details.recorded.values[p] == .several ? "Multiple values" : details.recorded.text(p)
+    }
+
+    /// Where the map goes: the place recorded or typed, once the field is left.
+    private var place: (Double, Double)? {
+        guard !draft.removed.contains(.coordinates) else { return nil }
+        var v: PropertyValue?
+        if let t = draft.texts[.coordinates], field != .coordinates { v = PhotoProperty.coordinates.parse(t) }
+        else if case .one(let r)? = details.recorded.values[.coordinates] { v = r }
+        if case let .coordinates(lat, lon)? = v { return (lat, lon) }
+        return nil
     }
 
     private func row(_ p: PhotoProperty) -> some View {
@@ -477,13 +709,15 @@ struct PropertyEditor: View {
             text: Binding(get: { d.texts[p] ?? recorded.text(p) },
                           set: { t in if t != (draft.texts[p] ?? recorded.text(p)) { edit { $0.type(t, for: p, recorded: recorded) } } }),
             placeholder: recorded.values[p] == .several && d.texts[p] == nil ? "Multiple values" : "None",
-            changed: d.texts[p] != nil || d.added.contains(p),
-            revertHelp: d.added.contains(p) ? "Take this row away" : "Back to \(was)",
+            changed: d.texts[p] != nil && !d.added.contains(p),
+            revertHelp: "Back to \(was)",
             invalid: d.isInvalid(p),
             names: p == .model ? cameras : p == .lens ? lenses : [],
             field: $field,
+            onRemove: editing && (recorded.values[p] != nil || d.added.contains(p)) ? { if field == p { finish() }; step { $0.remove(p, recorded: recorded) } } : nil,
+            removeHelp: d.added.contains(p) ? "Take this row away" : "Delete \(p.title) from the photo when you save",
             onPick: { pick($0, for: p) },
-            onRevert: { if field == p { finish() }; edit { $0.revert(p) } },
+            onRevert: { if field == p { finish() }; step { $0.revert(p) } },
             onSubmit: finish,
             onCancel: { cancel(p) })
         .disabled(drafts.saving != nil)
@@ -494,7 +728,7 @@ struct PropertyEditor: View {
     /// A camera is picked by its whole name ("Kodak Charmera"): it fills in both Make and Model.
     private func pick(_ name: String, for p: PhotoProperty) {
         let recorded = details.recorded
-        edit { d in
+        step { d in
             if p == .model {
                 let (make, model) = Orientation.split(camera: name)
                 d.type(make, for: .make, recorded: recorded)
@@ -507,13 +741,21 @@ struct PropertyEditor: View {
     }
 
     private func add(_ p: PhotoProperty) {
-        edit { $0.add(p) }
+        step { $0.add(p) }
         // Once the list has closed and the keyboard is back in this window.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { field = p }
     }
 
     private func moved(from old: PhotoProperty?, to new: PhotoProperty?) {
-        if let old { edit { $0.tidy(old, recorded: details.recorded) } }
+        if let old {
+            edit { $0.tidy(old, recorded: details.recorded) }
+            if let s = started, s.folder == draft.folder, s.ids == draft.ids, s.added == draft.added,
+               s.texts[old] != draft.texts[old] || s.removed != draft.removed, drafts.saving == nil {
+                drafts.remember(s)
+                model.draftUndo = true
+            }
+        }
+        started = new == nil ? nil : draft
         if let new { beforeEdit = draft.texts[new] ?? details.recorded.text(new) }
         model.textEditing = new != nil || picking
     }
@@ -535,7 +777,11 @@ struct PropertyEditor: View {
     private func snapshot(_ how: String) {
         guard model.isDemo else { return }
         let recorded = details.recorded
-        if how != "add" {
+        if ["add", "focus", "invalid", "remove"].contains(how) { drafts.beginEditing(details) }
+        if how == "remove" {
+            step { $0.remove(.iso, recorded: recorded) }
+            step { $0.add(.artist); $0.type("Ann", for: .artist, recorded: recorded) }
+        } else if how != "add" {
             edit { d in
                 d.type("Kodak", for: .make, recorded: recorded)
                 d.type("Charmera", for: .model, recorded: recorded)
