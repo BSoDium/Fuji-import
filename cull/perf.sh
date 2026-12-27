@@ -41,8 +41,9 @@ if [ "${PROFILE:-}" = 1 ]; then
     /usr/bin/python3 - "$WORK/sample.txt" <<'PY'
 import re, sys
 lines = open(sys.argv[1], errors="replace").read().split("\n")
-start = next((i for i, l in enumerate(lines) if "com.apple.main-thread" in l), None)
-if start is None: print("no main thread"); sys.exit()
+start = next((i for i, l in enumerate(lines) if "main-thread" in l or "Thread_" in l and "DispatchQueue_1" in l), None)
+if start is None:
+    print("no main thread; sample head:"); print("\n".join(lines[:40])); sys.exit()
 total = int(re.search(r"^\s*(\d+)", lines[start]).group(1))
 out = []
 for l in lines[start:start + 6000]:
