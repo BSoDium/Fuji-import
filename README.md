@@ -158,7 +158,7 @@ fuji-import-setup
 - **Update:** `brew upgrade` updates Fuji Keep. For Fuji Import, run `fuji-import-setup` again afterwards: it rebuilds the app and keeps your settings and history. A new release can take up to 6 hours to reach the tap.
 - **Remove:** run `fuji-import-remove` first (it removes the app and the background check), then `brew uninstall --cask fuji-import fuji-keep`. Homebrew alone doesn't remove what the installer built, and your photos and settings backup are never touched either way.
 
-What the casks run is in the [tap](https://github.com/BSoDium/homebrew-fuji); it's short.
+What the casks run is in the [tap](https://github.com/BSoDium/Homebrew-fuji); it's short.
 
 ### Steps without Homebrew
 
