@@ -773,6 +773,7 @@ struct ExifTags: Equatable {
     var orientation: Int?
     var make: String?
     var model: String?
+    var lens: String?
 
     var hasCamera: Bool { !(make ?? "").isEmpty || !(model ?? "").isEmpty }
 
@@ -780,12 +781,14 @@ struct ExifTags: Equatable {
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
               let p = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] else { return nil }
         let tiff = p[kCGImagePropertyTIFFDictionary] as? [CFString: Any] ?? [:]
+        let exif = p[kCGImagePropertyExifDictionary] as? [CFString: Any] ?? [:]
         func text(_ v: Any?) -> String? {
             let t = (v as? String)?.trimmingCharacters(in: .whitespaces)
             return t?.isEmpty == false ? t : nil
         }
         return ExifTags(orientation: (p[kCGImagePropertyOrientation] as? NSNumber)?.intValue,
-                        make: text(tiff[kCGImagePropertyTIFFMake]), model: text(tiff[kCGImagePropertyTIFFModel]))
+                        make: text(tiff[kCGImagePropertyTIFFMake]), model: text(tiff[kCGImagePropertyTIFFModel]),
+                        lens: text(exif[kCGImagePropertyExifLensModel]))
     }
 
     enum WriteError: Error, LocalizedError {
@@ -806,7 +809,7 @@ struct ExifTags: Equatable {
     /// where it was in the day it was taken. Returns the tags the file had before, for undo.
     @discardableResult
     static func write(_ url: URL, orientation: Int? = nil, make: String? = nil, model: String? = nil,
-                      remove: Set<String> = []) throws -> ExifTags {
+                      lens: String? = nil, remove: Set<String> = []) throws -> ExifTags {
         let fm = FileManager.default
         guard let before = read(url), let src = CGImageSourceCreateWithURL(url as CFURL, nil),
               let type = CGImageSourceGetType(src), (type as String) == "public.jpeg",
@@ -818,6 +821,7 @@ struct ExifTags: Equatable {
         if let o = orientation { set("tiff:Orientation", NSNumber(value: o)) }
         if let make { set("tiff:Make", make as CFString) }
         if let model { set("tiff:Model", model as CFString) }
+        if let lens { set("exif:LensModel", lens as CFString) }
         for tag in remove { set(tag, nil) }
         let tmp = url.deletingLastPathComponent().appendingPathComponent(".fuji-keep-\(UUID().uuidString).tmp")
         defer { try? fm.removeItem(at: tmp) }
@@ -836,6 +840,7 @@ struct ExifTags: Equatable {
         if let o = orientation, after.orientation != o { throw WriteError.checkFailed("orientation is \(after.orientation ?? 0), not \(o)") }
         if let make, after.make != make { throw WriteError.checkFailed("make is not \(make)") }
         if let model, after.model != model { throw WriteError.checkFailed("model is not \(model)") }
+        if let lens, after.lens != lens { throw WriteError.checkFailed("lens is not \(lens)") }
         let old = (try? fm.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
         let new = (try? fm.attributesOfItem(atPath: tmp.path)[.size] as? Int) ?? 0
         guard old > 0, new >= old - 4096, new <= old + 65_536 else { throw WriteError.checkFailed("file size \(old) became \(new)") }
@@ -852,7 +857,8 @@ extension ExifTags {
         var remove: Set<String> = []
         if before.make == nil { remove.insert("tiff:Make") }
         if before.model == nil { remove.insert("tiff:Model") }
-        try write(url, orientation: before.orientation ?? 1, make: before.make, model: before.model, remove: remove)
+        if before.lens == nil { remove.insert("exif:LensModel") }
+        try write(url, orientation: before.orientation ?? 1, make: before.make, model: before.model, lens: before.lens, remove: remove)
     }
 }
 
@@ -870,6 +876,7 @@ final class EditGenerations: @unchecked Sendable {
 struct CameraList {
     let url: URL
     static var standard: CameraList { CameraList(url: AppSupport.dir.appendingPathComponent("cameras.json")) }
+    static var lenses: CameraList { CameraList(url: AppSupport.dir.appendingPathComponent("lenses.json")) }
     func load() -> [String] {
         guard let d = try? Data(contentsOf: url), let a = try? JSONDecoder().decode([String].self, from: d) else { return [] }
         return a

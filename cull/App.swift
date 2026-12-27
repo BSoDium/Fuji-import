@@ -1334,43 +1334,64 @@ final class CullModel: ObservableObject {
     private var adjustTargets: [String] { bulk ? selectedPhotoIDs : (selected.map { [$0.id] } ?? []) }
 
     func turn(clockwise q: Int) {
-        runEdit(done: q > 0 ? "turned right" : "turned left") { tags in (Orientation.turned(tags.orientation ?? 1, clockwise: q), nil, nil) }
+        runEdit(done: q > 0 ? "turned right" : "turned left") { tags in (Orientation.turned(tags.orientation ?? 1, clockwise: q), nil, nil, nil) }
     }
 
-    func setCamera(_ name: String) {
+    /// Writes the camera name (Make and Model) and/or the lens into the selected JPEGs, replacing what was there.
+    func setCamera(_ name: String, lens: String) {
         let (make, model) = Orientation.split(camera: name)
-        CameraList.standard.remember(name)
-        runEdit(done: "camera set to \(name)") { tags in tags.hasCamera ? nil : (nil, make, model) }
+        if !name.isEmpty { CameraList.standard.remember(name) }
+        if !lens.isEmpty { CameraList.lenses.remember(lens) }
+        let (mk, md, ln) = (name.isEmpty ? nil : make, name.isEmpty ? nil : model, lens.isEmpty ? nil : lens)
+        let what = [name.isEmpty ? nil : "camera set to \(name)", lens.isEmpty ? nil : "lens set to \(lens)"].compactMap { $0 }.joined(separator: ", ")
+        runEdit(done: what) { _ in (nil, mk, md, ln) }
     }
 
     /// Snapshot runs only: the selected photo turned right and named, in one write.
     func snapshotEdit() {
         runEdit(done: "turned right, camera set to Kodak Charmera") { tags in
-            (Orientation.turned(tags.orientation ?? 1, clockwise: 1), tags.hasCamera ? nil : "Kodak", tags.hasCamera ? nil : "Charmera")
+            (Orientation.turned(tags.orientation ?? 1, clockwise: 1), tags.hasCamera ? nil : "Kodak", tags.hasCamera ? nil : "Charmera", nil)
         }
     }
 
     func promptCamera() {
         guard !trashBusy, !editBusy else { return }
-        let n = adjustTargets.count
+        let targets = adjustTargets
+        let n = targets.count
         guard n > 0 else { return }
+        // One photo: its own camera and lens to start from. Several: empty fields, and an empty field leaves that tag.
+        let now = n == 1 ? selected?.jpeg.flatMap { ExifTags.read($0) } : nil
         let alert = NSAlert()
-        alert.messageText = n == 1 ? "Which camera took this photo?" : "Which camera took these \(n) photos?"
-        alert.informativeText = "Writes the name into each JPEG's EXIF (Make and Model) and nothing else. Photos that already name a camera are skipped. RAW files aren't touched."
-        let box = NSComboBox(frame: NSRect(x: 0, y: 0, width: 280, height: 26))
-        box.addItems(withObjectValues: CameraList.standard.load())
-        box.placeholderString = "Kodak Charmera"
-        box.completes = true
-        alert.accessoryView = box
+        alert.messageText = n == 1 ? "Camera and lens of this photo" : "Camera and lens of these \(n) photos"
+        alert.informativeText = "Writes the names into each JPEG's EXIF (Make, Model, Lens) and nothing else, replacing what is there. An empty field is left as it is. RAW files aren't touched. ⌘Z puts the old names back."
+        func field(_ placeholder: String, _ values: [String], _ current: String?) -> NSComboBox {
+            let box = NSComboBox(frame: NSRect(x: 0, y: 0, width: 300, height: 26))
+            box.addItems(withObjectValues: values)
+            box.placeholderString = placeholder
+            box.completes = true
+            box.stringValue = current ?? ""
+            return box
+        }
+        let current = now.map { t in [t.make, t.model].compactMap { $0 }.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }.joined(separator: " ") }
+        let camera = field("Kodak Charmera", CameraList.standard.load(), current?.isEmpty == false ? current : nil)
+        let lens = field("Fixed lens, 6 mm f/2.8", CameraList.lenses.load(), now?.lens)
+        func label(_ t: String) -> NSTextField {
+            let l = NSTextField(labelWithString: t); l.font = .systemFont(ofSize: 11); l.textColor = .secondaryLabelColor; return l
+        }
+        let stack = NSStackView(views: [label("Camera"), camera, label("Lens"), lens])
+        stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 4
+        stack.frame = NSRect(x: 0, y: 0, width: 300, height: 100)
+        alert.accessoryView = stack
         alert.addButton(withTitle: n == 1 ? "Write to Photo" : "Write to \(n) Photos")
         alert.addButton(withTitle: "Cancel")
-        alert.window.initialFirstResponder = box
+        alert.window.initialFirstResponder = camera
         guard alert.runModal() == .alertFirstButtonReturn else { return }
-        let name = box.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !name.isEmpty { setCamera(name) }
+        let name = camera.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lensName = lens.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !name.isEmpty || !lensName.isEmpty { setCamera(name, lens: lensName) }
     }
 
-    private typealias TagPlan = @Sendable (ExifTags) -> (Int?, String?, String?)?
+    private typealias TagPlan = @Sendable (ExifTags) -> (Int?, String?, String?, String?)?
 
     /// Rewrites the tags of each target's JPEG (never a RAW) off the main thread, one by one. A file is only touched
     /// when it is fully uploaded and on this Mac and the importer isn't waiting on it, as for the Trash: an edit
@@ -1393,7 +1414,7 @@ final class CullModel: ObservableObject {
                 guard let tags = ExifTags.read(url) else { failed.append("\(p.stem): can't read it"); continue }
                 guard let t = plan(tags) else { unchanged += 1; continue }
                 do {
-                    let before = try ExifTags.write(url, orientation: t.0, make: t.1, model: t.2)
+                    let before = try ExifTags.write(url, orientation: t.0, make: t.1, model: t.2, lens: t.3)
                     EditGenerations.shared.bump(url)
                     written.append((p.id, url, before))
                 } catch { failed.append("\(p.stem): \(error.localizedDescription)") }
@@ -4064,6 +4085,8 @@ struct BurstStrip: View {
 struct DetailRow: Identifiable {
     let label: String
     let value: String
+    /// Clicking the value opens Camera and Lens… (camera and lens can be written into the JPEG).
+    var edit = false
     var id: String { label }
 }
 
@@ -4103,12 +4126,14 @@ enum Details {
             let model = (tiff[kCGImagePropertyTIFFModel] as? String ?? "").trimmingCharacters(in: .whitespaces)
             let camera = model.lowercased().hasPrefix(make.lowercased().prefix(4)) ? model : "\(make) \(model)"
             if !camera.trimmingCharacters(in: .whitespaces).isEmpty {
-                gear.append(.init(label: "Model", value: camera.capitalizedFujifilm))
+                gear.append(.init(label: "Model", value: camera.capitalizedFujifilm, edit: true))
             } else {
-                gear.append(.init(label: "Model", value: "Not recorded (⌥⌘C sets it)"))
+                gear.append(.init(label: "Model", value: "Not recorded", edit: true))
             }
             if let lens = exif[kCGImagePropertyExifLensModel] as? String ?? aux["LensModel"] as? String {
-                gear.append(.init(label: "Lens", value: lens))
+                gear.append(.init(label: "Lens", value: lens, edit: true))
+            } else {
+                gear.append(.init(label: "Lens", value: "Not recorded", edit: true))
             }
             if !gear.isEmpty { out.append(.init(title: "Camera", rows: gear)) }
 
@@ -4343,8 +4368,8 @@ struct InfoPanel: View {
             ActionRow(icon: .symbol("rotate.left"), title: "Turn Left", key: "⌘[",
                       tip: "Writes the turn into the JPEG's EXIF tag. The picture isn't re-encoded, the RAW isn't touched. ⌘Z undoes it.") { model.turn(clockwise: -1) }
                 .disabled(model.editBusy || p.jpeg == nil)
-            ActionRow(icon: .symbol("camera"), title: "Set Camera…", key: "⌥⌘C",
-                      tip: "Writes the camera's name (EXIF Make and Model) into JPEGs that name none. The RAW isn't touched.") { model.promptCamera() }
+            ActionRow(icon: .symbol("camera"), title: "Camera and Lens…", key: "⌥⌘C",
+                      tip: "Writes the camera and lens names (EXIF Make, Model, Lens) into the JPEG. The RAW isn't touched. ⌘Z undoes it.") { model.promptCamera() }
                 .disabled(model.editBusy || p.jpeg == nil)
             ActionRow(icon: .symbol("slider.horizontal.3"),
                       title: "To Edit", key: "E", checked: !model.bulk && model.toEdit.contains(p.id),
@@ -4389,6 +4414,21 @@ struct InfoPanel: View {
                                         Text(r.value).font(.subheadline).foregroundStyle(.secondary)
                                     }
                                     .frame(maxWidth: .infinity, alignment: .leading)
+                                } else if r.edit {
+                                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                                        Text(r.label).foregroundStyle(.secondary).fixedSize()
+                                        Spacer(minLength: 0)
+                                        Button { model.promptCamera() } label: {
+                                            HStack(spacing: 4) {
+                                                Text(r.value).multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true)
+                                                Image(systemName: "pencil").font(.caption2).foregroundStyle(.tertiary)
+                                            }
+                                        }
+                                        .buttonStyle(.plain).layoutPriority(1)
+                                        .help("Edit the camera and lens (⌥⌘C): written into the JPEG's EXIF")
+                                        .disabled(model.editBusy || p.jpeg == nil)
+                                    }
+                                    .font(.subheadline)
                                 } else {
                                     HStack(alignment: .firstTextBaseline, spacing: 12) {
                                         Text(r.label).foregroundStyle(.secondary).fixedSize()
@@ -5128,7 +5168,7 @@ enum KeyList {
                   ("Home  End", "First, last photo"),
                   ("Z", "Actual size (in full screen)"), ("⌘=  ⌘−  ⌘0", "Zoom in, out, to fit (full screen)"), ("F", "Focus point (in full screen)"), ("Tab", "Developed RAW (in full screen)"),
                   ("Esc", "Back to the grid")]),
-        ("Files", [("⌘]  ⌘[", "Turn right, left (written into the JPEG)"), ("⌥⌘C", "Set the camera name (written into the JPEG)"), ("A", "Open in Affinity"), ("⇧⌘R", "Show in Finder"), ("⌘⌫", "Move marked photos to the Trash"), ("⌘Z", "Undo")]),
+        ("Files", [("⌘]  ⌘[", "Turn right, left (written into the JPEG)"), ("⌥⌘C", "Camera and lens names (written into the JPEG)"), ("A", "Open in Affinity"), ("⇧⌘R", "Show in Finder"), ("⌘⌫", "Move marked photos to the Trash"), ("⌘Z", "Undo")]),
         ("Filters", [("⌘1 – ⌘5", "All, Unmarked, Kept, To Remove, To Edit")]),
     ]
 }
@@ -5804,7 +5844,7 @@ struct FujiCullApp: App {
                 Divider()
                 Button("Turn Right") { model.turn(clockwise: 1) }.keyboardShortcut("]").disabled(model.editBusy)
                 Button("Turn Left") { model.turn(clockwise: -1) }.keyboardShortcut("[").disabled(model.editBusy)
-                Button("Set Camera…") { model.promptCamera() }.keyboardShortcut("c", modifiers: [.command, .option]).disabled(model.editBusy)
+                Button("Camera and Lens…") { model.promptCamera() }.keyboardShortcut("c", modifiers: [.command, .option]).disabled(model.editBusy)
                 Divider()
                 Button(model.infoOpen ? "Hide Details" : "Show Details") { model.toggleDetails() }.keyboardShortcut("i")
                 Button("Show in Finder") { model.showInFinder() }.keyboardShortcut("r", modifiers: [.command, .shift])
