@@ -79,7 +79,7 @@ fi
 
 # Variants, to find what costs what: the same resize with the tiles plain or gone, the toolbar hidden, the status bar gone.
 if [ "${VARIANTS:-}" = 1 ]; then
-    for v in "X_NOSCROLL=1" "X_NOSCROLL=1 X_TILES=plain" "X_NOSCROLL=1 X_TILES=none"; do
+    for v in "X_NOSCROLL=1 X_INSPECTOR=off" "X_NOSCROLL=1 X_GRID=off" "X_NOSCROLL=1 X_GRID=off X_INSPECTOR=off"; do
         rm -rf "$WORK/home"; cp -Rp "$WORK/base" "$WORK/home"
         envs=""; for kv in $v; do envs="$envs FUJI_CULL_$kv"; done
         env $envs FUJI_CULL_HOME="$WORK/home" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT="$WORK/var" FUJI_CULL_SNAPSHOT_QUIT=1 \

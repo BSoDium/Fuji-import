@@ -5432,7 +5432,7 @@ struct ContentView: View {
                 // top and scroll to the selection a frame later, which showed as a flash of the wrong rows on the way back.
                 ZStack {
                     GridPane()
-                        .opacity(model.loupe ? 0 : 1)
+                        .opacity(PerfProbe.noGrid || model.loupe ? 0 : 1)
                         .allowsHitTesting(!model.loupe)
                         .accessibilityHidden(model.loupe)
                     if model.loupe { loupeLayout }
@@ -5448,9 +5448,7 @@ struct ContentView: View {
         }
         .background(Palette.grid)
         .frame(minWidth: 360)   // the grid column's own minimum; with the details panel open it scrolls rather than reflows
-        .inspector(isPresented: $model.showInfo) {
-            InfoPanel().inspectorColumnWidth(min: 240, ideal: 290, max: 380)
-        }
+        .modifier(PerfInspector(isPresented: $model.showInfo))
         .onReceive(Timer.publish(every: 15, on: .main, in: .common).autoconnect()) { _ in model.refreshCloud() }
         // The demo's pretend uploads move along every couple of seconds, so the title's progress can be watched.
         .onReceive(Timer.publish(every: 2, on: .main, in: .common).autoconnect()) { _ in
@@ -5990,7 +5988,18 @@ enum PerfProbe {
     static let tiles: String? = ProcessInfo.processInfo.environment["FUJI_CULL_X_TILES"]
     static let hideToolbar = ProcessInfo.processInfo.environment["FUJI_CULL_X_TOOLBAR"] == "hide"
     static let noScroll = ProcessInfo.processInfo.environment["FUJI_CULL_X_NOSCROLL"] == "1"
+    static let noGrid = ProcessInfo.processInfo.environment["FUJI_CULL_X_GRID"] == "off"
+    static let noInspector = ProcessInfo.processInfo.environment["FUJI_CULL_X_INSPECTOR"] == "off"
     static let noStatus = ProcessInfo.processInfo.environment["FUJI_CULL_X_STATUS"] == "hide"
+}
+
+/// The details panel as an inspector (with FUJI_CULL_X_INSPECTOR=off for the resize benchmark: without it).
+struct PerfInspector: ViewModifier {
+    @Binding var isPresented: Bool
+    func body(content: Content) -> some View {
+        if PerfProbe.noInspector { content }
+        else { content.inspector(isPresented: $isPresented) { InfoPanel().inspectorColumnWidth(min: 240, ideal: 290, max: 380) } }
+    }
 }
 
 /// For development: FUJI_CULL_RESIZE_BENCH=1 (with FUJI_CULL_SNAPSHOT, on the demo) first scrolls the grid through every
