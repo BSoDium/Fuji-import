@@ -173,6 +173,9 @@ struct ExifBlock {
             }
         }
         for edit in edits { put(edit, &moved) }
+        // A block made here gets the Exif directory with its version that the format asks for: macOS doesn't find a lone
+        // artist without it.
+        if directories[.main]!.at == nil, directories[.exif] == nil { directories[.exif] = Self.newExif }
         dropEmptyDirectories()
         guard !isEmpty else { return }
         // The pointers come and go with the directories they point at; their values are filled in last.
@@ -218,8 +221,7 @@ struct ExifBlock {
             return
         }
         if directories[d] == nil {
-            directories[d] = Directory(at: nil, entries: [], next: 0)
-            if d == .exif { insert(Entry(tag: Self.version, type: 7, count: 4, data: Array("0232".utf8), at: nil), in: d) }
+            directories[d] = d == .exif ? Self.newExif : Directory(at: nil, entries: [], next: 0)
             if d == .gps { insert(Entry(tag: 0, type: 1, count: 4, data: [2, 3, 0, 0], at: nil), in: d) }
         }
         var (type, count, data): (UInt16, Int, [UInt8])
@@ -243,6 +245,8 @@ struct ExifBlock {
         }
     }
 
+    private static let newExif = Directory(at: nil, entries: [Entry(tag: version, type: 7, count: 4, data: Array("0232".utf8), at: nil)], next: 0, grew: true)
+
     /// Tags are kept in ascending order, as the format asks.
     private mutating func insert(_ e: Entry, in d: ExifDirectory) {
         let i = directories[d]!.entries.firstIndex { $0.tag > e.tag } ?? directories[d]!.entries.count
@@ -250,9 +254,11 @@ struct ExifBlock {
         directories[d]!.grew = true
     }
 
-    /// A directory that holds nothing but its own version number goes, and the pointer to it.
+    /// A directory that holds nothing but its own version number goes, and the pointer to it. The Exif one stays as long as
+    /// the main one has tags.
     private mutating func dropEmptyDirectories() {
-        for (tag, d) in Self.pointers {
+        for (tag, d) in Self.pointers.reversed() {
+            if d == .exif, directories[.main]!.entries.contains(where: { $0.tag != tag }) { continue }
             guard let dir = directories[d], dir.entries.allSatisfy({ $0.tag == (d == .exif ? Self.version : 0) }) else { continue }
             for e in dir.entries { release(e) }
             if let at = dir.at { release(at..<(at + 6 + 12 * number(at, 2))) }
