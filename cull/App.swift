@@ -5986,9 +5986,24 @@ enum ScrollBench {
 enum ResizeBench {
     static func run(window: NSWindow, done: @escaping (String) -> Void) {
         func scrollViews(_ v: NSView) -> [NSScrollView] { ((v as? NSScrollView).map { [$0] } ?? []) + v.subviews.flatMap(scrollViews) }
-        guard let content = window.contentView,
-              let sv = scrollViews(content).max(by: { ($0.documentView?.frame.height ?? 0) < ($1.documentView?.frame.height ?? 0) })
-        else { done("resize bench: no scroll view\n"); return }
+        // The library may still be loading: look for the grid for up to 30 s.
+        func find() -> NSScrollView? {
+            guard let content = window.contentView else { return nil }
+            return scrollViews(content).filter { ($0.documentView?.frame.height ?? 0) > 500 }
+                .max(by: { ($0.documentView?.frame.height ?? 0) < ($1.documentView?.frame.height ?? 0) })
+        }
+        func attempt(_ n: Int) {
+            if let sv = find() { start(sv) }
+            else if n < 60 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { attempt(n + 1) } }
+            else {
+                let names = window.contentView.map { scrollViews($0).map { "\(Int($0.documentView?.frame.height ?? -1))" } } ?? []
+                done("resize bench: no scroll view (found \(names))\n")
+            }
+        }
+        func start(_ sv: NSScrollView) {
+        run2(sv)
+        }
+        func run2(_ sv: NSScrollView) {
         let height = sv.documentView?.frame.height ?? 0
         let page = max(200, sv.contentView.bounds.height * 0.8)
         // Down through everything, a page every few turns, so the lazy grid lays out each row once.
@@ -6031,6 +6046,8 @@ enum ResizeBench {
             go(0)
         }
         scrollStep(0)
+        }
+        attempt(0)
     }
 }
 
