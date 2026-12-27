@@ -284,7 +284,8 @@ struct ExifBlock {
     }
 
     private mutating func claim(_ at: Int, _ size: Int) -> Bool {
-        for i in at..<min(at + size, bytes.count) where !free[i] { return false }
+        // `at` can be one past the end, when the block has an odd length.
+        for i in at..<(at + size) where i < bytes.count && !free[i] { return false }
         guard at + size <= Self.limit else { return false }
         if at + size > bytes.count {
             let more = at + size - bytes.count

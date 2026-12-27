@@ -4,6 +4,8 @@ import CoreGraphics
 import Foundation
 import ImageIO
 
+setvbuf(stdout, nil, _IOLBF, 0)     // so a crash still shows which test it was in
+
 var failures = 0, passed = 0
 
 func check(_ ok: @autoclosure () -> Bool, _ what: String, file: String = #file, line: Int = #line) {
