@@ -23,7 +23,7 @@ Drag the files into a synced folder and the Finder says "done" long before your 
 
 Fuji Import is built around that gap. It copies the card, then keeps watching until the cloud drive itself reports every file as uploaded, and only then says "safe to format". Nothing is ever written to the card, and nothing in your photo folder is overwritten.
 
-It was written for a Fujifilm X-T4 and a Nextcloud folder. It reads upload state through macOS's File Provider, so any cloud drive that shows up in the Finder sidebar should work, and cards from [other cameras](docs/how-it-works.md#other-cameras) should too. Only Fujifilm and Nextcloud have been tried with the real thing.
+It was written for a Fujifilm X-T4 and a Nextcloud folder. It reads upload state through macOS's File Provider, so any cloud drive that shows up in the Finder sidebar should work, and cards from other cameras, Sony included, should too ([Supported cameras](#supported-cameras)). Only Fujifilm and Nextcloud have been tried with the real thing.
 
 ## What happens when you insert a card
 
@@ -214,6 +214,22 @@ This removes the "downloaded from the internet" mark that macOS puts on these fi
 
    Folder somewhere else? Type `xattr -dr com.apple.quarantine ` (with the space at the end), drag the folder or app from the Finder into the Terminal window, and press Return.
 3. Double-click the installer or the app as usual. It now opens without the warning.
+
+## Supported cameras
+
+**Tested with a real camera:** Fujifilm X-T4 only (photos, RAW+JPEG, video). That is the camera Fuji Import is made with.
+
+**Expected to work, not yet tried with a real camera:** every other Fujifilm, and cards from other makes, which were only tried as virtual cards laid out the way those cameras write them ([details](docs/how-it-works.md#other-cameras)):
+
+| Make | Fuji Import | Fuji Keep |
+|---|---|---|
+| Fujifilm (other models) | Photos (RAF, JPEG, HEIF) and video | RAW+JPEG pairs; focus point as on the X-T4 |
+| Sony | Photos (ARW, ARQ, JPEG, HEIF) in `DCIM/100MSDCF`, and video: XAVC clips in `PRIVATE/M4ROOT`, older MP4 in `MP_ROOT`, AVCHD clips. A card with only video is found too. Clip metadata files (`.XML`) stay on the card | ARW+JPEG pairs, an ARW alone from its preview. Focus point from Sony's own data, checked on sample files of eight Sony models, landscape photos only for now |
+| Canon, Nikon, Panasonic, OM System, Pentax, Leica, Ricoh, GoPro, DJI | Photos and video in `DCIM` | RAW+JPEG pairs; no focus point (F zooms on the sharpest area instead) |
+
+Whatever the camera, a file Fuji Import doesn't recognise is never skipped quietly: the card is then not called safe to format, and the message names the file.
+
+If you try another camera, please [say how it went](https://github.com/BSoDium/Fuji-import/issues/new/choose), even if all was well.
 
 ## Remove Fuji Import
 
