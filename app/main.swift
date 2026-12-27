@@ -621,6 +621,11 @@ if args.count > 1 && args[1] == "together" {         // development: what the on
     }
     exit(0)
 }
+if args.count > 1 && args[1] == "closes" {           // development: whether the progress window would close by itself
+    let now = (readStatus().values.map { $0.updated }.max() ?? 0) + 1
+    print(nothingLeftToWatch(readStatus().values.filter { $0.shown(now: now, preview: false) }) ? "closes" : "stays")
+    exit(0)
+}
 if args.count > 1 && args[1] == "activities" {      // development: what the live activity shows now
     if args.count > 2 && args[2] == "end" {
         Task { await LiveActivities.shared.endAll(); print(LiveActivities.shared.describe()); exit(0) }

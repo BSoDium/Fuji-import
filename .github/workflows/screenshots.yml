@@ -122,6 +122,14 @@ jobs:
           say copying-waiting-and-finished | tee /dev/stderr | grep -qx 'phase=copying title=Copying your 64 GB card done=627 total=1142 cards=2 lanes=copy:5/48,up:-,queued:1'
           # a card in line that nobody has touched for a while is not counted
           say copying-stale-waiting | tee /dev/stderr | grep -q 'done=- total=- cards=-'
+      - name: The progress window closes by itself when nothing is left to watch (made-up cards)
+        run: |
+          bin="$RUNNER_TEMP/Fuji Import.app/Contents/MacOS/Fuji Import"
+          closes() { FUJI_IMPORT_STATUS="tests/status-fixtures/$1.json" "$bin" closes; }
+          for f in safe uploaded cards-both-safe cards-safe-and-uploaded; do closes $f | grep -qx closes; done
+          for f in copying uploading problem problem-while-copying two-cards copying-waiting-and-finished uploading-card-in; do closes $f | grep -qx stays; done
+          # nothing shown at all (a card put back to "inserted", or every verdict aged out): closes, never an empty window
+          FUJI_IMPORT_STATUS=tests/status-fixtures/inserted.json "$bin" closes | grep -qx closes
       - name: Live activity in each state, drawn by itself (made-up cards)
         run: |
           swiftc -O -parse-as-library app/StageViews.swift app/widget/ActivityViews.swift app/widget/Preview.swift -o "$RUNNER_TEMP/activity-preview"
