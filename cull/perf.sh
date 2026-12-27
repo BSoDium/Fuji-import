@@ -37,5 +37,18 @@ if [ "${PROFILE:-}" = 1 ]; then
     echo "== sample (main thread, heaviest first)"
     cp "$WORK/sample.txt" "${SAMPLE_OUT:-/tmp/sample.txt}" 2>/dev/null
     grep -n "Call graph:\|Sort by top of stack" "$WORK/sample.txt" | head
-    sed -n '/^Sort by top of stack/,/^Binary Images/p' "$WORK/sample.txt" | head -60
+    # The main thread's call tree, the branches that hold at least 4% of its samples.
+    /usr/bin/python3 - "$WORK/sample.txt" <<'PY'
+import re, sys
+lines = open(sys.argv[1], errors="replace").read().split("\n")
+start = next((i for i, l in enumerate(lines) if "com.apple.main-thread" in l), None)
+if start is None: print("no main thread"); sys.exit()
+total = int(re.search(r"^\s*(\d+)", lines[start]).group(1))
+out = []
+for l in lines[start:start + 6000]:
+    if l.startswith("    Thread_") and out: break
+    m = re.match(r"^([ +!:|]*)(\d+) (.*)", l)
+    if m and int(m.group(2)) >= total * 0.04 and len(m.group(1)) < 60: out.append(re.sub(r"\s+\(in [^)]*\).*", "", l)[:190])
+print("main thread samples:", total); print("\n".join(out[:170]))
+PY
 fi
