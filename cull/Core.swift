@@ -596,14 +596,17 @@ enum Bulk {
     }
 
     /// The files a drag out of the grid carries: one per selected entry, in grid order. A pair gives its JPEG (what
-    /// other apps open), or its RAW with `preferRaw`; a lone RAW gives the RAW. A closed stack gives its cover only,
-    /// what the tile shows, not every frame hidden under it. Plain file references: nothing is moved or changed.
+    /// other apps open), or its RAW with `preferRaw`; a lone RAW gives the RAW. A closed stack is one thing and gives
+    /// all its frames, as dragging a stack out of Photos does (open it to take one frame). Plain file references:
+    /// nothing is moved or changed.
     static func dragFiles(selected: Set<String>, entries: [Stacks.Entry], preferRaw: Bool = false,
                           photo: (String) -> Photo?) -> [URL] {
         var out: [URL] = []
         for e in entries where e.photos.contains(where: selected.contains) {
-            guard let p = photo(e.id) else { continue }
-            if let u = preferRaw ? (p.raw ?? p.jpeg) : (p.jpeg ?? p.raw) { out.append(u) }
+            for id in e.photos {
+                guard let p = photo(id) else { continue }
+                if let u = preferRaw ? (p.raw ?? p.jpeg) : (p.jpeg ?? p.raw) { out.append(u) }
+            }
         }
         return out
     }

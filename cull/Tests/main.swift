@@ -1079,8 +1079,8 @@ test("Bulk.dragFiles") {
     check(names(["a"]) == ["a.JPG"], "a pair drags its JPEG")
     check(names(["a"], raw: true) == ["a.RAF"], "with the option key, its RAW")
     check(names(["b"]) == ["b.RAF"], "a lone RAW drags the RAW")
-    check(names(["c2"]) == ["c1.JPG"], "a closed stack drags its cover only, even when a hidden frame is the one selected")
-    check(names(["d", "a", "b", "c1"]) == ["a.JPG", "b.RAF", "c1.JPG", "d.JPG"], "several: grid order, one file each")
+    check(names(["c2"]) == ["c1.JPG", "c2.JPG"], "a closed stack drags all its frames, even when a hidden frame is the one selected")
+    check(names(["d", "a", "b", "c1"]) == ["a.JPG", "b.RAF", "c1.JPG", "c2.JPG", "d.JPG"], "several: grid order, one file each, a stack's frames together")
     check(names([]).isEmpty, "nothing selected, nothing dragged")
 }
 

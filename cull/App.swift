@@ -2790,10 +2790,14 @@ struct GridPane: View {
                         }
                     }
                     .simultaneousGesture(marqueeDrag)
-                    .simultaneousGesture(SpatialTapGesture(coordinateSpace: .named(TileFrames.space)).onEnded { v in
-                        // Only where no tile is (needs the tiles' places, macOS 15 and later).
-                        if !tileFrames.frames.isEmpty, !tileFrames.contains(v.location) { model.clickEmpty() }
-                    })
+                    // A layer behind the tiles takes the taps no tile does: the gaps and the space beside the last row.
+                    // It needs no tile places, so it works wherever the grid scrolls and reflows.
+                    .background {
+                        Color.clear.contentShape(Rectangle()).onTapGesture {
+                            DragLog.write("tap on empty space")
+                            model.clickEmpty()
+                        }
+                    }
                     .onChange(of: dragging) { _, now in if !now { endMarquee() } }
                 }
                 .modifier(GridChips())
@@ -2804,6 +2808,7 @@ struct GridPane: View {
                 // sideways offset, so after Fit Photos to Window the grid sat shifted right, half under the panel.
                 .id(sideways)
                 .onAppear {   // not again on each new scroll view
+                    FileDragSource.shared.watch()
                     if settledWidth == 0 || (!model.showInfo && !model.panelClosing) { settledWidth = geo.size.width }
                 }
                 .onChange(of: geo.size.width) { _, w in if !model.showInfo && !model.panelClosing { settledWidth = w } }
@@ -2960,7 +2965,10 @@ struct GridPane: View {
     private func fileDrag(_ id: String) -> some Gesture {
         DragGesture(minimumDistance: 8, coordinateSpace: .named(TileFrames.space))
             .onChanged { _ in
-                guard !FileDragSource.shared.live, !tileFrames.frames.isEmpty else { return }
+                guard !FileDragSource.shared.live, !tileFrames.frames.isEmpty else {
+                    DragLog.write("tile drag \(id): live \(FileDragSource.shared.live), frames \(tileFrames.frames.count)")
+                    return
+                }
                 let urls = model.dragOutFiles(from: id, preferRaw: NSEvent.modifierFlags.contains(.option))
                 FileDragSource.shared.begin(urls)
             }
@@ -3033,15 +3041,48 @@ final class TileFrames {
     }
 }
 
+/// A few lines about drags and clicks in the grid, written only while `defaults write <app id> debugDrag -bool YES`
+/// is set, to ~/Library/Application Support/FujiCull/drag-debug.log. For finding out why a gesture did nothing.
+enum DragLog {
+    static func write(_ s: @autoclosure () -> String) {
+        guard UserDefaults.standard.bool(forKey: "debugDrag"),
+              let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appendingPathComponent("FujiCull")
+        else { return }
+        let line = "\(Date().formatted(.iso8601)) \(s())\n"
+        let url = dir.appendingPathComponent("drag-debug.log")
+        if let h = try? FileHandle(forWritingTo: url) { h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close() }
+        else { try? Data(line.utf8).write(to: url) }
+    }
+}
+
 /// Starts the drag of files out of the grid, with AppKit: SwiftUI's own drag carries one item only. Copy only, so a
 /// drop onto a folder of the same disk copies instead of moving. The files are the photos' own: never touched.
 final class FileDragSource: NSObject, NSDraggingSource {
     static let shared = FileDragSource()
     private(set) var live = false
+    /// The latest left-button event of the app: a drag session needs the mouse event that starts it. SwiftUI may
+    /// call a gesture back after the event has been handled, when NSApp.currentEvent is already something else
+    /// (the drag then silently never started), so the events are noted as they arrive.
+    private var lastMouse: NSEvent?
+    private var monitor: Any?
+
+    /// Starts noting mouse events; called once when the grid appears.
+    func watch() {
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged]) { [weak self] e in
+            self?.lastMouse = e
+            return e
+        }
+    }
 
     func begin(_ urls: [URL]) {
-        guard !urls.isEmpty, let event = NSApp.currentEvent, event.type == .leftMouseDragged,
-              let view = event.window?.contentView else { return }
+        let current = NSApp.currentEvent.flatMap { $0.type == .leftMouseDragged ? $0 : nil }
+        guard !urls.isEmpty, let event = current ?? lastMouse, NSEvent.pressedMouseButtons & 1 != 0,
+              let view = event.window?.contentView else {
+            DragLog.write("begin refused: urls \(urls.count), event \(String(describing: (NSApp.currentEvent ?? lastMouse)?.type.rawValue)), pressed \(NSEvent.pressedMouseButtons)")
+            return
+        }
+        DragLog.write("begin: \(urls.count) files, from \(current == nil ? "noted" : "current") event")
         let at = view.convert(event.locationInWindow, from: nil)
         let items = urls.enumerated().map { i, url -> NSDraggingItem in
             let item = NSDraggingItem(pasteboardWriter: url as NSURL)
