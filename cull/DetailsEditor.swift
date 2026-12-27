@@ -695,12 +695,13 @@ struct PropertyEditor: View {
                 }
                 ForEach(fixed) { r in
                     FactRow(label: r.label, value: r.value, dim: editing)
-                        .overlay(alignment: .top) { separator(shown: !rows.isEmpty || r.id != fixed.first?.id) }
+                        .overlay(alignment: .top) { separator(shown: !rows.isEmpty) }
                 }
             }
-            // A box behind the rows, as System Settings groups its fields. It reaches past them, so they stay where they are.
+            // A box behind a group with something to edit, as System Settings has. It reaches past the rows, so they stay
+            // where they are.
             .background {
-                if editing {
+                if editing, !rows.isEmpty {
                     RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.quaternary.opacity(0.6))
                         .padding(.horizontal, -RowMetrics.boxInset).padding(.vertical, -RowMetrics.boxOverhang)
                         .transition(.opacity)
