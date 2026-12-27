@@ -23,7 +23,7 @@ let statusURL: URL = {
 /// One card's entry in status.json.
 struct CardStatus: Decodable, Equatable {
     var name: String
-    var phase: String               // inserted | copying | uploading | safe | problem
+    var phase: String               // inserted | waiting | copying | uploading | safe | uploaded | problem
     var title: String
     var detail: String
     var session: String
@@ -34,6 +34,11 @@ struct CardStatus: Decodable, Equatable {
     var uploadTotal: Int?
     var note: String?               // the part of detail the window shows; "" for none (older importer: nil, detail shown)
     var drive: String?              // the cloud drive's name, for the upload row
+    // Only for the one live activity that stands for several cards (Together.swift); never in status.json.
+    var allDone: Int? = nil
+    var allTotal: Int? = nil
+    var cards: Int? = nil
+    var lanes: ActivityLanes? = nil
 
     enum CodingKeys: String, CodingKey {
         case name, phase, title, detail, session, updated, copied, uploaded, note, drive
@@ -45,6 +50,9 @@ struct CardStatus: Decodable, Equatable {
     func shown(now: Double, preview: Bool) -> Bool {
         switch phase {
         case "copying", "uploading", "problem": return true
+        // In line behind another card. The importer touches it with every file it copies; one nobody has touched
+        // for a while was left by a run that ended.
+        case "waiting": return preview || now - updated < 180
         case "safe", "uploaded": return preview || now - updated < 3600
         default: return false
         }
@@ -81,7 +89,6 @@ extension CardStatus {
 struct ShownCard: Identifiable, Equatable {
     var status: CardStatus
     var finished = false            // everything ticked off, the verdict comes next
-    var keepsArrow = false          // the verdict to come is "uploaded", not "safe to format"
     var handover = false            // its first stage has ended with this update
     var id: String { status.session }
 
@@ -142,7 +149,7 @@ final class StatusModel: ObservableObject {
             holds[c.session] = until
             if until > Date() {
                 if before.finished { return before }
-                return ShownCard(status: before.status, finished: true, keepsArrow: c.phase == "uploaded", handover: copied)
+                return ShownCard(status: before.status, finished: true, handover: copied)
             }
         }
         holds[c.session] = nil
@@ -161,7 +168,7 @@ private struct StatusContent: View {
             }
             ForEach(model.cards) { card in
                 ImportCard(phase: card.status.phase, title: card.status.title, text: card.status.shownText, stages: card.stages,
-                           keepsArrow: card.keepsArrow, handover: card.handover)
+                           handover: card.handover)
                     .transition(.asymmetric(insertion: .move(edge: .top), removal: .move(edge: .top).combined(with: .opacity)))
             }
         }

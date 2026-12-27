@@ -46,5 +46,5 @@ PLIST
 sign() { codesign --force --timestamp=none -s "$1" --entitlements widget.entitlements "$APPEX"; }
 sign "${SIGN_IDENTITY:--}" 2>/dev/null || sign -
 # A process left over from the previous build is asked to draw with the new files and gets an empty view.
-pkill -x FujiImportActivity 2>/dev/null || true
+[ -n "${FUJI_NO_PKILL:-}" ] || pkill -x FujiImportActivity 2>/dev/null || true     # not for a throwaway demo: it must not touch the installed app's
 echo "live activity added"

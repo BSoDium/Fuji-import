@@ -20,6 +20,19 @@ private let states: [(String, ActivityLook)] = [
     ("problem", ActivityLook(phase: "problem", headline: "Check before formatting your 32 GB card", done: 0, total: 0,
                              drive: "Nextcloud", note: "2 files were moved, deleted or changed before the upload was confirmed. "
                                  + "Make sure your photos are on Nextcloud.")),
+    ("two-cards", ActivityLook(phase: "copying", headline: "Copying and uploading", done: 437, total: 718, drive: "Nextcloud", cards: 2,
+                               lanes: ActivityLanes(copy: .init(done: 27, total: 36, cards: 1, name: "64 GB card"),
+                                                    upload: .init(done: 14, total: 30, cards: 1, name: "32 GB card")))),
+    ("three-cards", ActivityLook(phase: "copying", headline: "Copying and uploading", done: 437, total: 1142, drive: "Nextcloud", cards: 3,
+                                 lanes: ActivityLanes(copy: .init(done: 27, total: 36, cards: 1, name: "64 GB card"),
+                                                      upload: .init(done: 14, total: 30, cards: 1, name: "32 GB card"),
+                                                      queued: 1, queuedFiles: 20, queuedName: "128 GB card"))),
+    ("copy-and-queue", ActivityLook(phase: "copying", headline: "Copying your 64 GB card", done: 27, total: 96, drive: "Nextcloud", cards: 2,
+                                    lanes: ActivityLanes(copy: .init(done: 27, total: 36, cards: 1, name: "64 GB card"),
+                                                         queued: 1, queuedFiles: 20, queuedName: "128 GB card"))),
+    ("two-copying", ActivityLook(phase: "copying", headline: "Copying 2 cards", done: 40, total: 120, drive: "Nextcloud", cards: 2,
+                                 lanes: ActivityLanes(copy: .init(done: 40, total: 120, cards: 2, name: "2 cards")))),
+    ("cards-safe", ActivityLook(phase: "safe", headline: "Your 2 cards are safe to format", done: 0, total: 0, drive: "Nextcloud", note: "")),
     ("old-build", ActivityLook(phase: "uploading", headline: "Don't format your 32 GB card yet", done: 121, total: 311)),
 ]
 
@@ -155,6 +168,9 @@ struct Preview {
             // Each state on its own, for comments on one picture.
             for (name, look) in states {
                 save(MenuBarPill(look: look), "activity-\(name)-menubar-\(a).png", dark: dark, scale: 3, in: out)
+                // The two parts alone, with nothing behind them, for composing a picture (docs/images/make.py).
+                save(Pill(look: look), "activity-\(name)-pill-bare.png", dark: dark, scale: 4, in: out)
+                save(Expanded(look: look), "activity-\(name)-panel-bare-\(a).png", dark: dark, scale: 3, in: out)
                 save(Expanded(look: look).padding(16).background(Color(nsColor: .underPageBackgroundColor)),
                      "activity-\(name)-expanded-\(a).png", dark: dark, scale: 2, in: out)
             }

@@ -9,7 +9,7 @@ APP="$1"; OUT="$2"; SECONDS_="$3"
 DATA="$(mktemp -d)"; touch "$DATA/auto-run"      # started as the LaunchAgent does: no settings window
 export FUJI_IMPORT_HOME="$DATA"
 pass=(--env "FUJI_IMPORT_HOME=$DATA" --env "FUJI_IMPORT_SCRIPT=$PWD/tests/status-demo.py")
-for v in FUJI_IMPORT_SLOW $(compgen -v DEMO_ || true); do
+for v in FUJI_IMPORT_SLOW FUJI_IMPORT_APPEARANCE $(compgen -v DEMO_ || true); do
   [ -n "${!v+x}" ] && pass+=(--env "$v=${!v}")
 done
 rm -f "$OUT"
