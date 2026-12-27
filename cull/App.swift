@@ -5949,6 +5949,62 @@ enum ScrollBench {
     }
 }
 
+/// For development: FUJI_CULL_RESIZE_BENCH=1 (with FUJI_CULL_SNAPSHOT, on the demo) first scrolls the grid through every
+/// row (so they are all laid out, as after a while of looking through a big folder), then drags the window's width
+/// back and forth between 900 and 1700 pt in 6 pt steps, and reports how long each step took until the window was
+/// laid out and drawn: what resizing, or the window opening at its saved size, feels like.
+@MainActor
+enum ResizeBench {
+    static func run(window: NSWindow, done: @escaping (String) -> Void) {
+        func scrollViews(_ v: NSView) -> [NSScrollView] { ((v as? NSScrollView).map { [$0] } ?? []) + v.subviews.flatMap(scrollViews) }
+        guard let content = window.contentView,
+              let sv = scrollViews(content).max(by: { ($0.documentView?.frame.height ?? 0) < ($1.documentView?.frame.height ?? 0) })
+        else { done("resize bench: no scroll view\n"); return }
+        let height = sv.documentView?.frame.height ?? 0
+        let page = max(200, sv.contentView.bounds.height * 0.8)
+        // Down through everything, a page every few turns, so the lazy grid lays out each row once.
+        func scrollStep(_ y: Double) {
+            if y > height {
+                sv.contentView.scroll(to: .zero); sv.reflectScrolledClipView(sv.contentView)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { sweep() }
+                return
+            }
+            sv.contentView.scroll(to: NSPoint(x: 0, y: y)); sv.reflectScrolledClipView(sv.contentView)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { scrollStep(y + page) }
+        }
+        func sweep() {
+            var times: [Double] = []
+            let lo = 900.0, hi = 1700.0, stepW = 6.0
+            var widths: [Double] = []
+            var w = hi
+            while w > lo { w -= stepW; widths.append(w) }
+            while w < hi { w += stepW; widths.append(w) }
+            widths += widths.prefix(66)   // down again a little
+            let before = window.frame
+            func go(_ i: Int) {
+                guard i < widths.count else {
+                    var f = before; f.size.width = hi; window.setFrame(f, display: true)
+                    let s = times.sorted()
+                    func pct(_ p: Double) -> Double { s.isEmpty ? 0 : s[min(s.count - 1, Int(Double(s.count) * p))] * 1000 }
+                    let over = s.filter { $0 > 1.0 / 30 }.count, over60 = s.filter { $0 > 1.0 / 55 }.count
+                    let mean = s.isEmpty ? 0 : s.reduce(0, +) / Double(s.count) * 1000
+                    done(String(format: "resize bench: %d steps, document %.0f pt, step p50 %.1f ms p95 %.1f ms worst %.0f ms mean %.1f ms (%.0f fps), %d over 18 ms, %d over 33 ms\n",
+                                s.count, height, pct(0.5), pct(0.95), (s.last ?? 0) * 1000, mean, mean > 0 ? 1000 / mean : 0, over60, over))
+                    return
+                }
+                let t0 = CACurrentMediaTime()
+                var f = before; f.size.width = widths[i]
+                window.setFrame(f, display: true)
+                window.displayIfNeeded()
+                // One more turn of the run loop: SwiftUI's own update after the resize.
+                DispatchQueue.main.async { times.append(CACurrentMediaTime() - t0); go(i + 1) }
+            }
+            go(0)
+        }
+        scrollStep(0)
+    }
+}
+
 /// For development: FUJI_CULL_MARK_BENCH=40 (with FUJI_CULL_SNAPSHOT, and FUJI_CULL_HOME or the demo) presses mark
 /// keys that many times, as fast as the app takes them, and reports how long each took until the window had been
 /// updated: what marking through a card feels like.
@@ -6123,6 +6179,12 @@ enum SelfSnapshot {
             if env["FUJI_CULL_ROUNDTRIP"] == "1", let model = CullModel.current {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                     RoundTrip.run(window: window, model: model) { r in report += r; done() }
+                }
+                return
+            }
+            if env["FUJI_CULL_RESIZE_BENCH"] == "1" {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    ResizeBench.run(window: window) { r in report += r; done() }
                 }
                 return
             }

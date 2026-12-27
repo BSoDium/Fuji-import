@@ -1,0 +1,25 @@
+#!/bin/bash
+# Timings of Fuji Keep on its demo library (generated photos; nothing real is read or moved), for CI or a Mac:
+#   cull/perf.sh "path/to/Fuji Keep.app" [runs]
+# Prints one line per run: the window resized back and forth across a grid that has been scrolled through whole.
+set -uo pipefail
+APP="$1"; RUNS="${2:-3}"
+BIN="$(find "$APP/Contents/MacOS" -type f | head -n 1)"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+[ "${CI:-}" = true ] && defaults write local.fuji-cull welcomeSeen -bool true
+
+wait_for() { for _ in $(seq 1 "$2"); do kill -0 "$1" 2>/dev/null || return; sleep 1; done; kill "$1" 2>/dev/null; wait "$1" 2>/dev/null; }
+
+mkdir -p "$WORK/base"
+FUJI_CULL_HOME="$WORK/base" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT="$WORK/warmup" FUJI_CULL_SNAPSHOT_QUIT=1 \
+    FUJI_CULL_SNAPSHOT_DELAY=60 "$BIN" >"$WORK/warmup.log" 2>&1 &
+wait_for $! 150
+
+for i in $(seq 1 "$RUNS"); do
+    rm -rf "$WORK/home"; cp -Rp "$WORK/base" "$WORK/home"
+    FUJI_CULL_HOME="$WORK/home" FUJI_CULL_SNAPSHOT="$WORK/run$i" FUJI_CULL_SNAPSHOT_QUIT=1 FUJI_CULL_SNAPSHOT_WIDTH=1700 \
+        FUJI_CULL_SNAPSHOT_HEIGHT=1000 FUJI_CULL_RESIZE_BENCH=1 "$BIN" >"$WORK/run$i.log" 2>&1 &
+    wait_for $! 170
+    grep -h "resize bench" "$WORK/run$i.txt" 2>/dev/null || { echo "(run $i: no report)"; tail -5 "$WORK/run$i.log"; }
+done
