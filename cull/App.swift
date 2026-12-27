@@ -6104,6 +6104,29 @@ enum ResizeBench {
     }
 }
 
+/// For development: FUJI_CULL_SELECT_BENCH=60 (with FUJI_CULL_SNAPSHOT and the demo) clicks that many photos on screen
+/// in turn, as fast as the app takes them, and reports how long each took until the window had been updated.
+@MainActor
+enum SelectBench {
+    static func run(model: CullModel, count: Int, done: @escaping (String) -> Void) {
+        final class Run: @unchecked Sendable { var total: [Double] = [] }
+        let r = Run()
+        let ids = Array(model.shownIDs.prefix(60))
+        guard !ids.isEmpty else { done("select bench: no photos\n"); return }
+        func step(_ i: Int) {
+            guard i < count else {
+                func pct(_ p: Double) -> Double { let s = r.total.sorted(); return s.isEmpty ? 0 : s[min(s.count - 1, Int(Double(s.count) * p))] * 1000 }
+                done(String(format: "select bench: %d clicks, until drawn p50 %.1f ms p95 %.1f ms worst %.1f ms\n", count, pct(0.5), pct(0.95), (r.total.max() ?? 0) * 1000))
+                return
+            }
+            let t0 = CACurrentMediaTime()
+            model.click(ids[(i * 7) % ids.count])
+            DispatchQueue.main.async { DispatchQueue.main.async { r.total.append(CACurrentMediaTime() - t0); step(i + 1) } }
+        }
+        step(0)
+    }
+}
+
 /// For development: FUJI_CULL_MARK_BENCH=40 (with FUJI_CULL_SNAPSHOT, and FUJI_CULL_HOME or the demo) presses mark
 /// keys that many times, as fast as the app takes them, and reports how long each took until the window had been
 /// updated: what marking through a card feels like.
@@ -6266,6 +6289,12 @@ enum SelfSnapshot {
             if let f = Double(env["FUJI_CULL_BENCH_MARKS"] ?? ""), let model = CullModel.current {
                 model.demoMarkRandom(f)
                 report += "marked \(model.count(.removing)) to remove, \(model.count(.picks)) picks; grid chips \(ChipStyle.grid(scrolling: false).rawValue)\n"
+            }
+            if let n = Int(env["FUJI_CULL_SELECT_BENCH"] ?? ""), let model = CullModel.current {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    SelectBench.run(model: model, count: n) { r in report += r; done() }
+                }
+                return
             }
             if let n = Int(env["FUJI_CULL_MARK_BENCH"] ?? ""), let model = CullModel.current {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
