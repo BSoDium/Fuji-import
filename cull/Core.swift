@@ -549,6 +549,30 @@ enum EditFollow {
 /// A selection of several grid entries, and what a mark or E does to all of it. Pure: the app's model applies it.
 /// What a key of the mark group means, apart from its modifiers: "." (Photos' Favorite) is Keep whatever Shift says,
 /// since on some layouts (AZERTY) a full stop needs Shift; only K and P (its old name) with Shift keep one frame of a burst.
+/// What K (and ⇧K) keep of a RAW+JPEG pair: both files, or only one of them. A photo with a single file is
+/// always just kept, whatever this says.
+enum KeepKind: String, CaseIterable, Identifiable {
+    case both, jpeg, raw
+    static let key = "keepKind"
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .both: return "JPEG and RAW (default)"
+        case .jpeg: return "JPEG only"
+        case .raw: return "RAW only"
+        }
+    }
+    var mark: Mark {
+        switch self {
+        case .both: return .pick
+        case .jpeg: return .jpegOnly
+        case .raw: return .rawOnly
+        }
+    }
+    /// The mark K gives `p`: the chosen one where the photo has both files, else a plain keep.
+    func mark(for p: Photo) -> Mark { p.hasPair ? mark : .pick }
+}
+
 enum KeepKey {
     enum Action: Equatable { case keep, keepOnlyThisFrame }
     static func action(characters: String, shift: Bool) -> Action? {
@@ -568,6 +592,22 @@ enum Bulk {
         guard !selected.isEmpty else { return [] }
         var out: [String] = []
         for e in entries where e.photos.contains(where: selected.contains) { out += e.photos }
+        return out
+    }
+
+    /// The files a drag out of the grid carries: one per selected entry, in grid order. A pair gives its JPEG (what
+    /// other apps open), or its RAW with `preferRaw`; a lone RAW gives the RAW. A closed stack is one thing and gives
+    /// all its frames, as dragging a stack out of Photos does (open it to take one frame). Plain file references:
+    /// nothing is moved or changed.
+    static func dragFiles(selected: Set<String>, entries: [Stacks.Entry], preferRaw: Bool = false,
+                          photo: (String) -> Photo?) -> [URL] {
+        var out: [URL] = []
+        for e in entries where e.photos.contains(where: selected.contains) {
+            for id in e.photos {
+                guard let p = photo(id) else { continue }
+                if let u = preferRaw ? (p.raw ?? p.jpeg) : (p.jpeg ?? p.raw) { out.append(u) }
+            }
+        }
         return out
     }
 
@@ -618,9 +658,11 @@ enum Bulk {
         var left: [String] = []
     }
 
-    static func keepOne(_ keep: String, in frames: [String], marks: [String: Mark], toEdit: Set<String> = []) -> KeepOne {
+    /// `as` is what the kept frame becomes: Keep Both (⇧K), or only its JPEG (⇧J) or only its RAW (⇧R).
+    static func keepOne(_ keep: String, in frames: [String], marks: [String: Mark], toEdit: Set<String> = [],
+                        as keepMark: Mark = .pick) -> KeepOne {
         var r = KeepOne()
-        if marks[keep] != .pick { r.changes.append(Plan.Change(id: keep, mark: .pick)) }
+        if marks[keep] != keepMark { r.changes.append(Plan.Change(id: keep, mark: keepMark)) }
         for id in frames where id != keep {
             switch marks[id] {
             case .pick?, .jpegOnly?, .rawOnly?: r.left.append(id)
@@ -637,19 +679,26 @@ enum Bulk {
     /// What a mark key does to the selection's photos. As for one photo, the same key again clears it: when every
     /// photo that can take the mark already has it, the mark comes off them all. Otherwise every photo that can take
     /// it gets it, and those that can't (keeping one half of a lone file) are left as they are and listed.
-    static func plan(_ mark: Mark?, photos: [Photo], marks: [String: Mark]) -> Plan {
+    /// `loneAs`: what a photo that can't take the mark gets instead of being left out (K with "JPEG only" chosen
+    /// gives a lone file a plain keep).
+    static func plan(_ mark: Mark?, photos: [Photo], marks: [String: Mark], loneAs: Mark? = nil) -> Plan {
         var plan = Plan()
         guard let m = mark else {
             plan.changes = photos.filter { marks[$0.id] != nil }.map { Plan.Change(id: $0.id, mark: nil) }
             return plan
         }
-        let able = photos.filter { Session.valid(m, for: $0) }
-        plan.skipped = photos.filter { !Session.valid(m, for: $0) }.map(\.id)
-        if !able.isEmpty, able.allSatisfy({ marks[$0.id] == m }) {
+        let targets: [(photo: Photo, mark: Mark)] = photos.compactMap { p in
+            if Session.valid(m, for: p) { return (p, m) }
+            if let l = loneAs, Session.valid(l, for: p) { return (p, l) }
+            return nil
+        }
+        let covered = Set(targets.map { $0.photo.id })
+        plan.skipped = photos.filter { !covered.contains($0.id) }.map(\.id)
+        if !targets.isEmpty, targets.allSatisfy({ marks[$0.photo.id] == $0.mark }) {
             plan.clears = true
-            plan.changes = able.map { Plan.Change(id: $0.id, mark: nil) }
+            plan.changes = targets.map { Plan.Change(id: $0.photo.id, mark: nil) }
         } else {
-            plan.changes = able.filter { marks[$0.id] != m }.map { Plan.Change(id: $0.id, mark: m) }
+            plan.changes = targets.filter { marks[$0.photo.id] != $0.mark }.map { Plan.Change(id: $0.photo.id, mark: $0.mark) }
         }
         return plan
     }
@@ -876,6 +925,40 @@ enum Sharpness {
         return tiles[min(tiles.count - 1, Int(Double(tiles.count - 1) * percentile))]
     }
 
+    /// The sharpness of one part of the picture: `region` is normalised 0...1 (top-left origin), the face or the
+    /// camera's focus area. Frames of a burst are compared where the subject is, so a sharp background can't make a
+    /// frame whose subject is soft look sharp. Tiles are smaller (a face is a small part of the frame) and the whole
+    /// region counts, with a lower percentile than the whole-frame score. Falls back to the whole frame when the
+    /// region is too small to hold a tile.
+    static func score(gray: [UInt8], width w: Int, height h: Int, region: CGRect) -> Double {
+        let x0 = max(0, Int((region.minX * Double(w)).rounded(.down))), y0 = max(0, Int((region.minY * Double(h)).rounded(.down)))
+        let x1 = min(w, Int((region.maxX * Double(w)).rounded(.up))), y1 = min(h, Int((region.maxY * Double(h)).rounded(.up)))
+        let rw = x1 - x0, rh = y1 - y0
+        guard rw >= 24, rh >= 24, gray.count >= w * h else { return score(gray: gray, width: w, height: h) }
+        var crop = [UInt8](repeating: 0, count: rw * rh)
+        for y in 0..<rh { for x in 0..<rw { crop[y * rw + x] = gray[(y0 + y) * w + x0 + x] } }
+        return score(gray: crop, width: rw, height: rh, tile: 16, percentile: 0.75)
+    }
+
+    /// The part of the picture to judge: the face nearest the camera's focus area (the largest face when the camera
+    /// recorded none), else the focus area itself grown to a window the size of a head, else nil (whole frame).
+    /// Rectangles are normalised, top-left origin.
+    static func region(faces: [CGRect], focus: FocusArea?) -> CGRect? {
+        func clamp(_ r: CGRect) -> CGRect { r.intersection(CGRect(x: 0, y: 0, width: 1, height: 1)) }
+        if !faces.isEmpty {
+            let face: CGRect
+            if let f = focus {
+                face = faces.min { hypot($0.midX - f.center.x, $0.midY - f.center.y) < hypot($1.midX - f.center.x, $1.midY - f.center.y) }!
+            } else {
+                face = faces.max { $0.width * $0.height < $1.width * $1.height }!
+            }
+            return clamp(face.insetBy(dx: -face.width * 0.1, dy: -face.height * 0.1))
+        }
+        guard let f = focus else { return nil }
+        let side = max(0.12, (f.size.map { max($0.width, $0.height) } ?? 0) * 2.5)
+        return clamp(CGRect(x: f.center.x - side / 2, y: f.center.y - side / 2, width: side, height: side))
+    }
+
     /// Where the picture holds the most fine detail: the centre of the best tile, normalised to 0...1 (top-left
     /// origin). The fallback for F when the camera didn't record its focus point. nil for a flat picture.
     static func sharpestSpot(gray: [UInt8], width w: Int, height h: Int, tile: Int = 48) -> CGPoint? {
@@ -930,6 +1013,18 @@ enum Sharpness {
     enum Hint: Equatable { case sharpest, soft }
 
     /// Within each burst of two or more whose scores are all known: the sharpest frame, and frames well below it.
+    /// The scores one burst is judged by. `whole` is every frame's whole-frame score; `subject` the score of the face
+    /// or focus area where one was found. A burst is judged on the subject only when every frame has a subject score:
+    /// frames of one burst are never compared across the two methods (a face frame's score and another frame's whole
+    /// frame score mean different things). Frames of a burst not yet all measured keep their whole-frame score.
+    static func effective(whole: [String: Double], subject: [String: Double], bursts: [[String]]) -> [String: Double] {
+        var out = whole
+        for burst in bursts where burst.count >= 2 && burst.allSatisfy({ subject[$0] != nil && whole[$0] != nil }) {
+            for id in burst { out[id] = subject[id] }
+        }
+        return out
+    }
+
     static func hints(photos: [Photo], scores: [String: Double], softBelow: Double = 0.55,
                       gap: TimeInterval = Stacks.defaultGap) -> [String: Hint] {
         hints(bursts: bursts(photos, gap: gap), scores: scores, softBelow: softBelow)
