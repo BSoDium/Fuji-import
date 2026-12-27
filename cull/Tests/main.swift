@@ -1161,6 +1161,7 @@ test("properties: the text shown reads back as the same value") {
         (.taken, .date("2026:12:24 16:02:11")), (.taken, .date("2026:03:29 02:30:00")), (.coordinates, .coordinates(latitude: -33.8568, longitude: 151.2153)),
         (.altitude, .number(-12)), (.artist, .text("Élodie"))]
     check((PhotoProperty.dateText("2026:12:24 16:02:11") ?? "").count <= 23, "the date fits its field: \(PhotoProperty.dateText("2026:12:24 16:02:11") ?? "nil")")
+    for (p, v) in samples { check(p.parse(p.typed(v))?.matches(v) == true && (p.unit.after.isEmpty || !p.typed(v).hasSuffix(p.unit.after)), "\(p) without its unit: \(p.typed(v))") }
     for (p, v) in samples { check(p.parse(p.display(v))?.matches(v) == true, "\(p): \(p.display(v))") }
 }
 
@@ -1343,7 +1344,7 @@ test("draft: only real changes count, and a selection's differing values stay un
     d.type("Kodak", for: .make, recorded: one)
     check(d.isEmpty, "the recorded text is no change")
     d.type("4", for: .aperture, recorded: one); d.tidy(.aperture, recorded: one)
-    check(d.texts[.aperture] == "ƒ/4" && d.changes(from: one) == [.aperture], "tidied when the field is left")
+    check(d.texts[.aperture] == "4" && d.changes(from: one) == [.aperture], "tidied when the field is left")
     d.type("2.8", for: .aperture, recorded: one); d.tidy(.aperture, recorded: one)
     check(d.isEmpty, "the same value typed another way is no change")
     d.type("", for: .make, recorded: one)

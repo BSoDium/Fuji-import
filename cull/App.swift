@@ -4404,8 +4404,7 @@ struct InfoPanel: View {
         let changes = draft.changes(from: details.recorded).count
         let key = DetailDrafts.key(folder: details.folder, ids: details.ids)
         if details.editable, changes > 0 || drafts.isEditing(details) {
-            let what = changes == 0 ? "No changes" : changes == 1 ? "1 change" : "\(changes) changes"
-            SaveBar(line: draft.ids.count == 1 || changes == 0 ? what : "\(what) to \(draft.ids.count.formatted()) photos",
+            SaveBar(changes: changes, photos: draft.ids.count,
                     problem: drafts.problem?.key == key ? drafts.problem?.text : nil,
                     saving: drafts.saving == key, canSave: changes > 0 && draft.edit(from: details.recorded) != nil && !model.editBusy) {
                 model.endEditing &+= 1
@@ -4430,21 +4429,11 @@ struct InfoPanel: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 if let p = model.selected {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(model.bulk ? "\(model.selectedPhotoIDs.count.formatted()) Photos" : p.stem)
-                            .font(model.bulk ? .title3.weight(.semibold) : .title3.weight(.semibold).monospaced())
-                            .textSelection(.enabled).lineLimit(1).truncationMode(.middle)
-                            .accessibilityAddTraits(.isHeader)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        if details.editable {
-                            // Keeps its place while editing: the bar at the foot has the way out.
-                            Button("Edit") { drafts.beginEditing(details) }
-                                .controlSize(.small).focusable(false)
-                                .help("Change, add or delete details")
-                                .opacity(drafts.isEditing(details) ? 0 : 1).disabled(drafts.isEditing(details))
-                                .accessibilityHidden(drafts.isEditing(details))
-                        }
-                    }
+                    Text(model.bulk ? "\(model.selectedPhotoIDs.count.formatted()) Photos" : p.stem)
+                        .font(model.bulk ? .title3.weight(.semibold) : .title3.weight(.semibold).monospaced())
+                        .textSelection(.enabled)
+                        .accessibilityAddTraits(.isHeader)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     // Full screen: what you do with the photo comes first (mark it, how it is drawn, open it), the facts
                     // after. In the grid the facts come first and the same rows follow them.
                     if model.loupe {
@@ -4474,7 +4463,10 @@ struct InfoPanel: View {
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) { saveBar }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            saveBar.transition(.move(edge: .bottom).combined(with: .opacity))
+                .animation(.smooth(duration: 0.2), value: drafts.isEditing(details))
+        }
         .background(ClickOutside(active: model.textEditing) { model.endEditing &+= 1 })
         .task(id: "\(model.selection ?? "")#\(model.cloudRevision)#\(model.editRevision)#\(model.bulk ? model.multi.hashValue : 0)") {
             guard let p = model.selected else { sections = []; details = EditableDetails(); return }

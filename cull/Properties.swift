@@ -150,6 +150,44 @@ enum PhotoProperty: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    /// What stands before and after the number: part of the row, not of what is typed.
+    var unit: (before: String, after: String) {
+        switch self {
+        case .aperture: return ("ƒ/", "")
+        case .shutter: return ("", "s")
+        case .bias: return ("", "EV")
+        case .focal, .focal35: return ("", "mm")
+        case .altitude: return ("", "m")
+        default: return ("", "")
+        }
+    }
+
+    /// The value as its field holds it: `display` without the unit.
+    func typed(_ v: PropertyValue) -> String {
+        var s = display(v)
+        if s.hasPrefix(unit.before) { s.removeFirst(unit.before.count) }
+        if !unit.after.isEmpty, s.hasSuffix(" " + unit.after) { s.removeLast(unit.after.count + 1) }
+        return s
+    }
+
+    /// Shown in a field with nothing in it yet.
+    var example: String {
+        switch self {
+        case .aperture: return "2.8"
+        case .shutter: return "1/250"
+        case .iso: return "400"
+        case .bias: return "−0.7"
+        case .focal: return "35"
+        case .focal35: return "53"
+        case .taken: return PhotoProperty.dateText("2026:12:24 16:02:11") ?? ""
+        case .coordinates: return "48.8584, 2.2945"
+        case .altitude: return "35"
+        case .artist: return "Name"
+        case .copyright: return "© Name"
+        case .make, .model, .lens, .caption: return "None"
+        }
+    }
+
     /// What was typed, as a value to write. nil: it can't be one (see `hint`). Units and a decimal comma are fine.
     func parse(_ typed: String) -> PropertyValue? {
         let t = typed.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -374,7 +412,7 @@ struct SharedProperties: Equatable, Sendable {
 
     /// The text its field starts from.
     func text(_ p: PhotoProperty) -> String {
-        if case .one(let v)? = values[p] { return p.display(v) }
+        if case .one(let v)? = values[p] { return p.typed(v) }
         return ""
     }
 }
@@ -411,7 +449,7 @@ struct PropertyDraft: Equatable, Sendable {
 
     mutating func revert(_ p: PhotoProperty) { texts[p] = nil; added.remove(p); removed.remove(p) }
 
-    /// When a field is left: the text as Fuji Keep writes it ("2.8" becomes "ƒ/2.8"). An empty field over several
+    /// When a field is left: the text as Fuji Keep writes it ("f/2.80" becomes "2.8"). An empty field over several
     /// different values means they stay; an emptied field over one value deletes it.
     mutating func tidy(_ p: PhotoProperty, recorded: SharedProperties) {
         guard let t = texts[p] else { return }
@@ -419,7 +457,7 @@ struct PropertyDraft: Equatable, Sendable {
             texts[p] = nil
             if case .one? = recorded.values[p] { removed.insert(p) }
         } else if let v = p.parse(t) {
-            type(p.display(v), for: p, recorded: recorded)
+            type(p.typed(v), for: p, recorded: recorded)
         }
     }
 
