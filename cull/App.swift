@@ -2846,6 +2846,9 @@ struct GridPane: View {
         HStack(alignment: .top, spacing: gap) {
             ForEach(entries) { entry in tileView(entry).frame(width: tileWidth) }
         }
+        // One report per row, not per tile: a resize moves every tile on screen, and a closure per tile each frame was
+        // most of what made it stutter. The tiles' own places follow from the row's.
+        .modifier(ReportsRow(ids: entries.map(\.id), tileWidth: tileWidth, gap: gap, store: tileFrames))
     }
 
     @ViewBuilder private func tileView(_ entry: Stacks.Entry) -> some View {
@@ -2868,14 +2871,13 @@ struct GridPane: View {
                         }
                     }
                 }
-                .matchedGeometryEffect(id: p.id, in: pile)
+                .modifier(PileMatch(id: p.id, entry: entry, pile: pile))
                 .task { model.requestSharpness(p) }
                 // Select on the first click at once, as the Finder does: a plain single-tap gesture
                 // next to a double-tap one waits out the double-click interval before it fires.
                 .onTapGesture(count: 2) { model.deselectAll(); model.selection = p.id; model.loupe = true }
                 .simultaneousGesture(TapGesture().onEnded { model.click(p.id) })
                 .contextMenu { TileMenu(id: p.id) }
-                .modifier(ReportsFrame(id: p.id, store: tileFrames))
         }
     }
 
@@ -2942,25 +2944,52 @@ struct GridPane: View {
 /// here as they are laid out (a lazy grid lays out what is on screen and a little around it), and leave as they go.
 final class TileFrames {
     static let space = "cull.grid"
-    var frames: [String: CGRect] = [:]
+    /// The rows on screen: where each is, in the grid's coordinates, with the photos in it, left to right.
+    var rows: [Int: (rect: CGRect, ids: [String], tileWidth: CGFloat, gap: CGFloat)] = [:]
 
     /// The tiles the rectangle touches, top to bottom.
     func hit(_ r: CGRect) -> [String] {
-        frames.filter { $0.value.intersects(r) }.sorted { ($0.value.minY, $0.value.minX) < ($1.value.minY, $1.value.minX) }.map(\.key)
+        var found: [(y: CGFloat, x: CGFloat, id: String)] = []
+        for (_, row) in rows where row.rect.intersects(r) {
+            for (i, id) in row.ids.enumerated() {
+                let x = row.rect.minX + CGFloat(i) * (row.tileWidth + row.gap)
+                if CGRect(x: x, y: row.rect.minY, width: row.tileWidth, height: row.rect.height).intersects(r) { found.append((row.rect.minY, x, id)) }
+            }
+        }
+        return found.sorted { ($0.y, $0.x) < ($1.y, $1.x) }.map(\.id)
     }
 }
 
-/// A tile tells TileFrames where it is (macOS 15 and later; without it the drag selects nothing, clicks still do).
-struct ReportsFrame: ViewModifier {
-    let id: String
+/// A row tells TileFrames where it is (macOS 15 and later; without it the drag selects nothing, clicks still do).
+struct ReportsRow: ViewModifier {
+    let ids: [String]
+    let tileWidth: CGFloat
+    let gap: CGFloat
     let store: TileFrames
     func body(content: Content) -> some View {
-        if #available(macOS 15, *) {
+        if #available(macOS 15, *), let first = ids.first {
+            let key = first.hashValue
             content
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(TileFrames.space)) } action: { store.frames[id] = $0 }
-                .onDisappear { store.frames[id] = nil }
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(TileFrames.space)) } action: {
+                    store.rows[key] = ($0, ids, tileWidth, gap)
+                }
+                .onDisappear { store.rows[key] = nil }
         } else {
             content
+        }
+    }
+}
+
+/// Only photos that are, or hold, a burst take part in the pile animation of opening and closing a stack: every
+/// other tile in the namespace made each layout pass slower for no gain.
+struct PileMatch: ViewModifier {
+    let id: String
+    let entry: Stacks.Entry
+    let pile: Namespace.ID
+    func body(content: Content) -> some View {
+        switch entry {
+        case .photo: content
+        case .stack, .frame: content.matchedGeometryEffect(id: id, in: pile)
         }
     }
 }
