@@ -50,6 +50,14 @@ for l in lines[start:start + 6000]:
     if l.startswith("    Thread_") and out: break
     m = re.match(r"^([ +!:|]*)(\d+) (.*)", l)
     if m and int(m.group(2)) >= total * 0.04 and len(m.group(1)) < 60: out.append(re.sub(r"\s+\(in [^)]*\).*", "", l)[:190])
-print("main thread samples:", total); print("\n".join(out[:170]))
+print("main thread samples:", total); print("\n".join(out[:90]))
+# What the app's own code costs on the main thread: the biggest inclusive counts of symbols in the Fuji Keep binary.
+mine = {}
+for l in lines[start:start + 30000]:
+    if l.startswith("    Thread_") and l is not lines[start]: break
+    m = re.match(r"^[ +!:|]*(\d+) (.*) \(in Fuji Keep\)", l)
+    if m: mine[m.group(2)] = max(mine.get(m.group(2), 0), int(m.group(1)))
+print("--- app symbols on the main thread, biggest inclusive counts")
+for k, v in sorted(mine.items(), key=lambda kv: -kv[1])[:45]: print(v, k[:170])
 PY
 fi
