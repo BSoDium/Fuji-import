@@ -1300,6 +1300,9 @@ final class CullModel: ObservableObject {
         }
     }
 
+    /// Whether scores are still being measured or waiting to be handed to the grid (the resize benchmark waits it out).
+    var isMeasuring: Bool { !measuring.isEmpty || !measured.isEmpty || flushScheduled }
+
     private func scheduleFlush() {
         guard !flushScheduled else { return }
         flushScheduled = true
@@ -6010,13 +6013,14 @@ enum ResizeBench {
         func scrollStep(_ y: Double) {
             if y > height {
                 sv.contentView.scroll(to: .zero); sv.reflectScrolledClipView(sv.contentView)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { sweep() }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { sweepAll() }
                 return
             }
             sv.contentView.scroll(to: NSPoint(x: 0, y: y)); sv.reflectScrolledClipView(sv.contentView)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { scrollStep(y + page) }
         }
-        func sweep() {
+        var report = ""
+        func sweep(_ label: String, then next: @escaping () -> Void) {
             var times: [Double] = []
             let lo = 900.0, hi = 1700.0, stepW = 6.0
             var widths: [Double] = []
@@ -6032,8 +6036,9 @@ enum ResizeBench {
                     func pct(_ p: Double) -> Double { s.isEmpty ? 0 : s[min(s.count - 1, Int(Double(s.count) * p))] * 1000 }
                     let over = s.filter { $0 > 1.0 / 30 }.count, over60 = s.filter { $0 > 1.0 / 55 }.count
                     let mean = s.isEmpty ? 0 : s.reduce(0, +) / Double(s.count) * 1000
-                    done(String(format: "resize bench: %d steps, document %.0f pt, step p50 %.1f ms p95 %.1f ms worst %.0f ms mean %.1f ms (%.0f fps), %d over 18 ms, %d over 33 ms\n",
-                                s.count, height, pct(0.5), pct(0.95), (s.last ?? 0) * 1000, mean, mean > 0 ? 1000 / mean : 0, over60, over))
+                    report += String(format: "resize bench %@: %d steps, document %.0f pt, step p50 %.1f ms p95 %.1f ms worst %.0f ms mean %.1f ms (%.0f fps), %d over 18 ms, %d over 33 ms\n",
+                                     label, s.count, height, pct(0.5), pct(0.95), (s.last ?? 0) * 1000, mean, mean > 0 ? 1000 / mean : 0, over60, over)
+                    next()
                     return
                 }
                 let t0 = CACurrentMediaTime()
@@ -6044,6 +6049,15 @@ enum ResizeBench {
                 DispatchQueue.main.async { times.append(CACurrentMediaTime() - t0); go(i + 1) }
             }
             go(0)
+        }
+        // First while scores and thumbnails are still being made (as when a folder has just been opened), then
+        // once they are all done (as when looking through it).
+        func settle(_ n: Int, then next: @escaping () -> Void) {
+            if (CullModel.current?.isMeasuring ?? false) && n < 120 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { settle(n + 1, then: next) } }
+            else { DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: next) }
+        }
+        func sweepAll() {
+            sweep("busy") { settle(0) { sweep("idle") { done(report) } } }
         }
         scrollStep(0)
         }
