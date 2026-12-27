@@ -173,8 +173,7 @@ struct ExifBlock {
             }
         }
         for edit in edits { put(edit, &moved) }
-        // A block made here gets the Exif directory with its version that the format asks for: macOS doesn't find a lone
-        // artist without it.
+        // A block made here gets the Exif directory with its version that the format asks for.
         if directories[.main]!.at == nil, directories[.exif] == nil { directories[.exif] = Self.newExif }
         dropEmptyDirectories()
         guard !isEmpty else { return }
@@ -395,6 +394,12 @@ struct JPEGFile {
     }
 
     private var exifIndex: Int? { segments.firstIndex { $0.marker == 0xE1 && $0.body.starts(with: Self.exifMark) } }
+
+    /// The photographer's name as written in the file.
+    var artist: String? {
+        let e = (try? exif())??.directories[.main]?.entries.first { $0.tag == 0x013B && $0.type == 2 }
+        return e.flatMap { String(bytes: $0.data.prefix { $0 != 0 }, encoding: .utf8) }
+    }
 
     func exif() throws -> ExifBlock? { try exifIndex.map { try ExifBlock(Array(segments[$0].body.dropFirst(6))) } }
 

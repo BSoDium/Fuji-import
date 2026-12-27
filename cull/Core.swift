@@ -782,7 +782,13 @@ struct ExifTags: Equatable {
     static func read(_ url: URL) -> ExifTags? {
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
               let p = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] else { return nil }
-        return ExifTags(p)
+        var tags = ExifTags(p)
+        // ImageIO leaves out an artist that is the photo's only camera tag, so that one is looked up in the file.
+        if tags.values[.artist] == nil, p[kCGImagePropertyTIFFDictionary] == nil,
+           let name = (try? JPEGFile(Data(contentsOf: url, options: .alwaysMapped)))?.artist?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+            tags.values[.artist] = .text(name)
+        }
+        return tags
     }
 
     init(_ p: [CFString: Any]) {
