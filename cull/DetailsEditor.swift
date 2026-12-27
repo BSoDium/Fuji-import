@@ -372,111 +372,6 @@ struct LocationMap: View {
     }
 }
 
-/// A value that can't be edited: plain text, set where a field's text is.
-struct ReadOnlyLine: View {
-    let label: String
-    let value: String
-    var dim = false
-    var body: some View {
-        DetailLine(label: label) {
-            Text(value).foregroundStyle(dim ? .secondary : .primary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, FieldMetrics.inset)
-        }
-        .frame(minHeight: FieldMetrics.height)
-    }
-}
-
-/// One property as a field. A changed value has an arrow that takes just that change back.
-struct PropertyRow: View {
-    let property: PhotoProperty
-    @Binding var text: String
-    let placeholder: String
-    /// The row differs from the file; what the arrow goes back to.
-    let changed: Bool
-    let revertHelp: String
-    let invalid: Bool
-    /// Names used before, to pick from.
-    var names: [String] = []
-    var field: FocusState<PhotoProperty?>.Binding
-    /// nil: nothing is recorded, so there is nothing to delete.
-    var onRemove: (() -> Void)?
-    var removeHelp = ""
-    let onPick: (String) -> Void
-    let onRevert: () -> Void
-    let onSubmit: () -> Void
-    let onCancel: () -> Void
-
-    private var focused: Bool { field.wrappedValue == property }
-    private var complains: Bool { invalid && !focused }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            DetailLine(label: property.label, onRemove: onRemove, removeHelp: removeHelp) { box }
-            if complains {
-                Text(property.hint).font(.caption).foregroundStyle(.red)
-                    .padding(.leading, FieldMetrics.labelWidth + FieldMetrics.gap + FieldMetrics.inset)
-            }
-        }
-    }
-
-    private var box: some View {
-        let shape = RoundedRectangle(cornerRadius: FieldMetrics.radius, style: .continuous)
-        return HStack(spacing: 6) {
-            // The placeholder is drawn here: the plain style gives its own the colour of a value.
-            TextField(property.title, text: $text, prompt: Text(verbatim: ""))
-                .textFieldStyle(.plain).labelsHidden().lineLimit(1)
-                .overlay(alignment: .leading) {
-                    if text.isEmpty {
-                        Text(placeholder).foregroundStyle(Color(nsColor: .placeholderTextColor)).lineLimit(1)
-                            .allowsHitTesting(false).accessibilityHidden(true)
-                    }
-                }
-                .accessibilityValue(text.isEmpty ? placeholder : text)
-                .focused(field, equals: property)
-                .onSubmit(onSubmit)
-                .onKeyPress(.escape) { onCancel(); return .handled }
-                .help(text)
-            if changed { revert }
-            if !names.isEmpty { menu }
-        }
-        .padding(.horizontal, FieldMetrics.inset)
-        .frame(height: FieldMetrics.height)
-        .background(shape.fill(focused ? AnyShapeStyle(Color(nsColor: .textBackgroundColor)) : AnyShapeStyle(HierarchicalShapeStyle.quaternary.opacity(0.6))))
-        .overlay { if complains { shape.strokeBorder(.red, lineWidth: 1) } }
-        // The system's focus ring, which a plain field doesn't draw.
-        .overlay {
-            if focused {
-                RoundedRectangle(cornerRadius: FieldMetrics.radius + 3, style: .continuous)
-                    .strokeBorder(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 3).padding(-3)
-            }
-        }
-        .contentShape(shape)
-        .onTapGesture { field.wrappedValue = property }
-    }
-
-    private var revert: some View {
-        Button(action: onRevert) {
-            Image(systemName: "arrow.uturn.backward").fontWeight(.medium).foregroundStyle(.tint)
-                .frame(height: FieldMetrics.height).contentShape(Rectangle())
-        }
-        .buttonStyle(.plain).focusable(false)
-        .help(revertHelp)
-        .accessibilityLabel("Undo change to \(property.title)")
-    }
-
-    private var menu: some View {
-        Menu {
-            ForEach(names, id: \.self) { n in Button(n) { onPick(n) } }
-        } label: {
-            Image(systemName: "chevron.up.chevron.down").fontWeight(.medium)
-        }
-        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-        .foregroundStyle(.secondary)
-        .help("Names used before")
-        .accessibilityLabel("\(property.title) names used before")
-    }
-}
-
 /// The row under the properties: Edit Properties, and while editing Add Property in its place. Laid out as the action rows.
 struct EditPropertiesRow: View {
     let editing: Bool
@@ -563,6 +458,271 @@ struct PropertyPicker: View {
     private var height: CGFloat {
         let groups = Set(found.map(\.group)).count
         return min(440, CGFloat(found.count) * 24 + CGFloat(groups) * 16 + CGFloat(max(0, groups - 1)) * 8 + 10)
+    }
+
+    private func row(_ p: PhotoProperty) -> some View {
+        let on = p == current
+        return Button { onAdd(p) } label: {
+            Text(p.title).font(.body).lineLimit(1)
+                .foregroundStyle(on ? Color(nsColor: .alternateSelectedControlTextColor) : .primary)
+                .padding(.horizontal, 8)
+                .frame(maxWidth: .infinity, minHeight: 24, maxHeight: 24, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(on ? Color.accentColor : .clear))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).focusable(false)
+        .onHover { if $0 { current = p } }
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    private func move(_ by: Int) {
+        let all = found
+        guard !all.isEmpty else { return }
+        let i = current.flatMap { all.firstIndex(of: $0) } ?? 0
+        current = all[max(0, min(all.count - 1, i + by))]
+    }
+}
+
+/// A search field with the arrow keys handed to the list under it. The magnifier is the plain SF Symbol: NSSearchField
+/// scales its own to whole pixels, which makes it wider than tall in a popover.
+struct SearchField: View {
+    @Binding var text: String
+    let prompt: String
+    let onMove: (Int) -> Void
+    let onSubmit: () -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "magnifyingglass").font(.system(size: 13)).foregroundStyle(.secondary)
+                .fixedSize().accessibilityHidden(true)
+            SearchText(text: $text, prompt: prompt, onMove: onMove, onSubmit: onSubmit, onCancel: onCancel)
+            if !text.isEmpty {
+                Button { text = "" } label: {
+                    Image(systemName: "xmark.circle.fill").font(.system(size: 13)).foregroundStyle(.secondary).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).focusable(false).accessibilityLabel("Clear")
+            }
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 28)
+        .background(Capsule().fill(.quaternary.opacity(0.6)))
+        .overlay(Capsule().strokeBorder(.primary.opacity(0.1), lineWidth: 1))
+    }
+}
+
+private struct SearchText: NSViewRepresentable {
+    @Binding var text: String
+    let prompt: String
+    let onMove: (Int) -> Void
+    let onSubmit: () -> Void
+    let onCancel: () -> Void
+
+    func makeNSView(context: Context) -> NSTextField {
+        let f = NSTextField()
+        f.isBordered = false
+        f.drawsBackground = false
+        f.focusRingType = .none
+        f.font = .systemFont(ofSize: NSFont.systemFontSize)
+        f.cell?.isScrollable = true
+        f.placeholderString = prompt
+        f.setAccessibilitySubrole(.searchField)
+        f.delegate = context.coordinator
+        f.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        DispatchQueue.main.async { f.window?.makeFirstResponder(f) }
+        return f
+    }
+    func updateNSView(_ f: NSTextField, context: Context) {
+        context.coordinator.parent = self
+        if f.stringValue != text { f.stringValue = text }
+    }
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    @MainActor
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: SearchText
+        init(_ parent: SearchText) { self.parent = parent }
+        func controlTextDidChange(_ n: Notification) {
+            if let f = n.object as? NSTextField { parent.text = f.stringValue }
+        }
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
+            switch command {
+            case #selector(NSResponder.moveUp(_:)): parent.onMove(-1)
+            case #selector(NSResponder.moveDown(_:)): parent.onMove(1)
+            case #selector(NSResponder.insertNewline(_:)): parent.onSubmit()
+            case #selector(NSResponder.cancelOperation(_:)): parent.onCancel()
+            default: return false
+            }
+            return true
+        }
+    }
+}
+
+/// At the foot of the panel while details are edited: the two ways out, as wide as each other. Save says how much it writes.
+struct SaveBar: View {
+    let changes: Int
+    let photos: Int
+    var problem: String?
+    let saving: Bool
+    let canSave: Bool
+    let onCancel: () -> Void
+    let onSave: () -> Void
+
+    private var title: String {
+        saving ? "Saving…" : changes == 0 ? "Save" : changes == 1 ? "Save 1 Change" : "Save \(changes) Changes"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let problem {
+                Text(problem).font(.subheadline).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            } else if photos > 1 {
+                Text("Changes go to all \(photos.formatted()) photos.").font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
+            }
+            HStack(spacing: 8) {
+                Button(action: onCancel) { Text("Cancel").frame(maxWidth: .infinity) }
+                    .disabled(saving).focusable(false)
+                Button(action: onSave) { Text(title).monospacedDigit().lineLimit(1).frame(maxWidth: .infinity) }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut("s", modifiers: .command)
+                    .disabled(saving || !canSave).focusable(false)
+                    .help("Write the changes into the JPEG (⌘S). The picture isn't re-encoded, and ⌘Z undoes it.")
+            }
+            .controlSize(.large)
+        }
+        .panelBar()
+    }
+}
+
+/// On a photo with no changes of its own, while others have some: where they are.
+struct UnsavedElsewhereBar: View {
+    let line: String
+    let onShow: () -> Void
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(line).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+            Spacer(minLength: 0)
+            Button("Show", action: onShow).focusable(false)
+        }
+        .panelBar()
+    }
+}
+
+private extension View {
+    func panelBar() -> some View {
+        padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.bar)
+            .overlay(alignment: .top) { Divider().opacity(0.5) }
+    }
+}
+
+/// The properties of the selected photos, by group. The rows that can't be edited (size, focus point) sit in the group
+/// they belong to.
+struct PropertyEditor: View {
+    @EnvironmentObject var model: CullModel
+    @ObservedObject var drafts: DetailDrafts
+    let details: EditableDetails
+    let readOnly: [DetailSection]
+    @State private var picking = false
+    @State private var beforeEdit = ""
+    /// The draft when the field was entered: what ⌘Z goes back to once it is left.
+    @State private var started: PropertyDraft?
+    @State private var cameras: [String] = []
+    @State private var lenses: [String] = []
+    @FocusState private var field: PhotoProperty?
+
+    private var draft: PropertyDraft { drafts[details.folder, details.ids] }
+    private func edit(_ change: (inout PropertyDraft) -> Void) {
+        var d = draft
+        change(&d)
+        drafts[details.folder, details.ids] = d
+    }
+    /// A change made in one go, which ⌘Z takes back in one go.
+    private func step(_ change: (inout PropertyDraft) -> Void) {
+        drafts.remember(draft)
+        edit(change)
+        model.draftUndo = true
+    }
+
+    private var editing: Bool { details.editable && drafts.isEditing(details) }
+    /// Outside Edit, only the camera's names can be typed, and only where the photo has none.
+    private func isField(_ p: PhotoProperty) -> Bool {
+        editing || (details.editable && ((p.isDefault && details.recorded.values[p] == nil) || draft.texts[p] != nil || draft.added.contains(p)))
+    }
+
+    private func isListed(_ p: PhotoProperty) -> Bool {
+        details.recorded.values[p] != nil || (details.editable && (p.isDefault || draft.added.contains(p) || draft.texts[p] != nil))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            ForEach(PhotoProperty.Group.allCases) { g in
+                let rows = PhotoProperty.allCases.filter { $0.group == g && isListed($0) }
+                let fixed = readOnly.first { $0.title == g.rawValue }?.rows ?? []
+                if !rows.isEmpty || !fixed.isEmpty {
+                    section(g, rows, fixed)
+                    Divider().opacity(0.5)
+                }
+            }
+            if details.editable {
+                EditPropertiesRow(editing: editing, choices: PhotoProperty.allCases.filter { !isListed($0) }, open: $picking,
+                                  onEdit: { drafts.beginEditing(details) }, onAdd: add)
+                    .padding(.vertical, -7)
+                Divider().opacity(0.5)
+            }
+        }
+        .animation(.smooth(duration: 0.2), value: editing)
+        .onAppear(perform: loadNames)
+        .onChange(of: field) { old, new in moved(from: old, to: new) }
+        .onChange(of: picking) { _, _ in model.textEditing = field != nil || picking }
+        .onChange(of: details.ids) { old, _ in field = nil; picking = false; started = nil; model.draftUndo = false; drafts.left(details.folder, old) }
+        .onChange(of: drafts.saving) { _, now in if now == nil { loadNames() } }
+        .onChange(of: model.endEditing) { _, _ in finish() }
+        .onDisappear { model.textEditing = false; model.draftUndo = false; drafts.left(details.folder, details.ids) }
+        .onReceive(NotificationCenter.default.publisher(for: SelfSnapshot.editor)) { n in snapshot(n.object as? String ?? "") }
+    }
+
+    private func section(_ g: PhotoProperty.Group, _ rows: [PhotoProperty], _ fixed: [DetailRow]) -> some View {
+        VStack(alignment: .leading, spacing: RowMetrics.spacing) {
+            Text(g.rawValue).font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
+            VStack(alignment: .leading, spacing: RowMetrics.spacing) {
+                ForEach(rows) { p in
+                    row(p).overlay(alignment: .top) { separator(shown: p != rows.first) }
+                    if p == .coordinates, let (lat, lon) = place {
+                        LocationMap(latitude: lat, longitude: lon).id("\(lat),\(lon)")
+                    }
+                }
+                ForEach(fixed) { r in
+                    FactRow(label: r.label, value: r.value, dim: editing)
+                        .overlay(alignment: .top) { separator(shown: !rows.isEmpty || r.id != fixed.first?.id) }
+                }
+            }
+            // A box behind the rows, as System Settings groups its fields. It reaches past them, so they stay where they are.
+            .background {
+                if editing {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.quaternary.opacity(0.6))
+                        .padding(.horizontal, -RowMetrics.boxInset).padding(.vertical, -RowMetrics.boxOverhang)
+                        .transition(.opacity)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Between two rows, in the middle of the space that is there anyway.
+    @ViewBuilder private func separator(shown: Bool) -> some View {
+        if editing, shown { Divider().opacity(0.6).offset(y: -RowMetrics.spacing / 2 - 0.5).transition(.opacity) }
+    }
+
+    /// Where the map goes: the place recorded or typed, once the field is left.
+    private var place: (Double, Double)? {
+        guard !draft.removed.contains(.coordinates) else { return nil }
+        var v: PropertyValue?
+        if let t = draft.texts[.coordinates], field != .coordinates { v = PhotoProperty.coordinates.parse(t) }
+        else if case .one(let r)? = details.recorded.values[.coordinates] { v = r }
+        if case let .coordinates(lat, lon)? = v { return (lat, lon) }
+        return nil
     }
 
     private func row(_ p: PhotoProperty) -> some View {
