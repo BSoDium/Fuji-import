@@ -76,3 +76,15 @@ while i < len(nodes):
     i += 1
 PY
 fi
+
+# Variants, to find what costs what: the same resize with the tiles plain or gone, the toolbar hidden, the status bar gone.
+if [ "${VARIANTS:-}" = 1 ]; then
+    for v in "X_TILES=plain" "X_TILES=none" "X_TOOLBAR=hide" "X_STATUS=hide" "X_TILES=none X_TOOLBAR=hide X_STATUS=hide"; do
+        rm -rf "$WORK/home"; cp -Rp "$WORK/base" "$WORK/home"
+        envs=""; for kv in $v; do envs="$envs FUJI_CULL_$kv"; done
+        env $envs FUJI_CULL_HOME="$WORK/home" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT="$WORK/var" FUJI_CULL_SNAPSHOT_QUIT=1 \
+            FUJI_CULL_SNAPSHOT_WIDTH=1700 FUJI_CULL_SNAPSHOT_HEIGHT=1000 FUJI_CULL_RESIZE_BENCH=1 "$BIN" >"$WORK/var.log" 2>&1 &
+        wait_for $! 170
+        echo "[$v]"; grep -h "resize bench" "$WORK/var.txt" 2>/dev/null || echo "(no report)"
+    done
+fi

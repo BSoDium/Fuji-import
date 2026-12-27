@@ -2855,7 +2855,11 @@ struct GridPane: View {
     }
 
     @ViewBuilder private func tileView(_ entry: Stacks.Entry) -> some View {
-        if let p = model.photo(entry.id) {
+        if let v = PerfProbe.tiles {
+            // Development only (FUJI_CULL_X_TILES, for the resize benchmark): what the grid costs without its tiles.
+            if v == "plain" { Color.gray.opacity(0.3).aspectRatio(3 / 2, contentMode: .fit).padding(.bottom, 26) }
+            else { Color.clear.frame(height: 150) }
+        } else if let p = model.photo(entry.id) {
             Tile(photo: p, mark: model.marks[p.id], selected: model.isSelected(p.id),
                  uploading: entry.photos.contains { id in model.photo(id).map(model.isUploading) ?? false },
                  hint: model.hints[p.id],
@@ -5440,7 +5444,7 @@ struct ContentView: View {
                 ContentUnavailableView(emptyTitle, systemImage: model.filter.symbol, description: Text(emptyHint))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            StatusBar(shownLine: shownLine, showsCounts: countStyle == .footer)
+            if !PerfProbe.noStatus { StatusBar(shownLine: shownLine, showsCounts: countStyle == .footer) }
         }
         .background(Palette.grid)
         .frame(minWidth: 360)   // the grid column's own minimum; with the details panel open it scrolls rather than reflows
@@ -5981,6 +5985,13 @@ enum ScrollBench {
     }
 }
 
+/// Development switches for finding what makes the window slow to resize (read once; unset in normal use).
+enum PerfProbe {
+    static let tiles: String? = ProcessInfo.processInfo.environment["FUJI_CULL_X_TILES"]
+    static let hideToolbar = ProcessInfo.processInfo.environment["FUJI_CULL_X_TOOLBAR"] == "hide"
+    static let noStatus = ProcessInfo.processInfo.environment["FUJI_CULL_X_STATUS"] == "hide"
+}
+
 /// For development: FUJI_CULL_RESIZE_BENCH=1 (with FUJI_CULL_SNAPSHOT, on the demo) first scrolls the grid through every
 /// row (so they are all laid out, as after a while of looking through a big folder), then drags the window's width
 /// back and forth between 900 and 1700 pt in 6 pt steps, and reports how long each step took until the window was
@@ -6020,6 +6031,7 @@ enum ResizeBench {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { scrollStep(y + page) }
         }
         var report = ""
+        if PerfProbe.hideToolbar { window.toolbar?.isVisible = false }
         func sweep(_ label: String, then next: @escaping () -> Void) {
             var times: [Double] = []
             let lo = 900.0, hi = 1700.0, stepW = 6.0
