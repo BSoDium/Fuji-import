@@ -956,9 +956,15 @@ enum Sharpness {
 /// the re-blur ratio of Crete et al.: blur the window once more and see how much of its edge strength survives. A
 /// sharp edge loses a lot, an edge that is already soft hardly changes. It needs no other frame to compare with.
 enum SoftSubject {
+    /// Tuned on 30 real X-T4 JPEGs decoded at 1600 px: at this sigma the clearly soft frames score 0.71 and more,
+    /// the slightly soft 0.54 to 0.57 and the sharp ones 0.42 and less. A frame counts as soft from `threshold`, so
+    /// the filter keeps clear misses and leaves the borderline ones to the eye.
+    static let sigma = 2.0
+    static let threshold = 0.65
+
     /// 0 = sharp ... 1 = soft; nil if the window holds too few edges to judge (sky, a blank wall, no AF point).
     static func blur(gray: [UInt8], width w: Int, height h: Int, center: CGPoint?, half: Double = 0.08,
-                     sigma: Double = 1.3, minGradient: Double = 8, minEdgePixels: Int = 200) -> Double? {
+                     sigma: Double = SoftSubject.sigma, minGradient: Double = 8, minEdgePixels: Int = 200) -> Double? {
         guard let center, w >= 16, h >= 16, gray.count >= w * h else { return nil }
         let r = max(8, Int(half * Double(w)))
         let pad = Int((3 * sigma).rounded(.up)) + 1
