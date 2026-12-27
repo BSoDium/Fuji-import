@@ -17,9 +17,25 @@ FUJI_CULL_HOME="$WORK/base" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT="$WORK/warmup" F
 wait_for $! 150
 
 for i in $(seq 1 "$RUNS"); do
+    [ "$RUNS" -gt 0 ] || break
     rm -rf "$WORK/home"; cp -Rp "$WORK/base" "$WORK/home"
     FUJI_CULL_HOME="$WORK/home" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT="$WORK/run$i" FUJI_CULL_SNAPSHOT_QUIT=1 FUJI_CULL_SNAPSHOT_WIDTH=1700 \
         FUJI_CULL_SNAPSHOT_HEIGHT=1000 FUJI_CULL_RESIZE_BENCH=1 "$BIN" >"$WORK/run$i.log" 2>&1 &
     wait_for $! 170
     grep -h "resize bench" "$WORK/run$i.txt" 2>/dev/null || { echo "(run $i: no report)"; tail -5 "$WORK/run$i.log"; }
 done
+
+# One more run, sampled by the system's profiler while the window is being resized (CI only; prints the busiest stacks).
+if [ "${PROFILE:-}" = 1 ]; then
+    rm -rf "$WORK/home"; cp -Rp "$WORK/base" "$WORK/home"
+    FUJI_CULL_HOME="$WORK/home" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT="$WORK/prof" FUJI_CULL_SNAPSHOT_QUIT=1 \
+        FUJI_CULL_SNAPSHOT_WIDTH=1700 FUJI_CULL_SNAPSHOT_HEIGHT=1000 FUJI_CULL_RESIZE_BENCH=1 "$BIN" >"$WORK/prof.log" 2>&1 &
+    pid=$!
+    sleep 13
+    /usr/bin/sample "$pid" 8 -file "$WORK/sample.txt" >/dev/null 2>&1
+    wait_for "$pid" 150
+    echo "== sample (main thread, heaviest first)"
+    cp "$WORK/sample.txt" "${SAMPLE_OUT:-/tmp/sample.txt}" 2>/dev/null
+    grep -n "Call graph:\|Sort by top of stack" "$WORK/sample.txt" | head
+    sed -n '/^Sort by top of stack/,/^Binary Images/p' "$WORK/sample.txt" | head -60
+fi
