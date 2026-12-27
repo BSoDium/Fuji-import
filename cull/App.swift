@@ -6229,7 +6229,7 @@ enum SelfSnapshot {
                 guard i < shots.count, let tb = window.toolbar else { finish(); return }
                 tb.displayMode = shots[i].0
                 UserDefaults.standard.set(shots[i].1.rawValue, forKey: "filterStyle")
-                DispatchQueue.main.asyncAfter(deadline: .now() + (env["FUJI_CULL_SNAPSHOT_EDIT"] == nil ? 1 : 4)) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + (env["FUJI_CULL_SNAPSHOT_EDIT"] ?? env["FUJI_CULL_SNAPSHOT_ADJUST"] == nil ? 1 : 4)) {
                     let file = "\(base)-counts-in-\(shots[i].1.rawValue)-\(name(shots[i].0)).png"
                     report += write(window, to: file) ? "wrote \(file) (\(lastMethod))\n" : "could not draw \(file)\n"
                     shoot(i + 1)

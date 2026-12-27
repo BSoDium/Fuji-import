@@ -1262,6 +1262,35 @@ test("adoptEdited: a mark survives Fuji Keep's own tag edit, and a foreign edit 
     check(s.marks["img_0002"] == nil, "a different file clears it")
 }
 
+// FUJI_KEEP_TEST_PHOTO=/path/to/a.JPG: the same on a copy of a camera's own JPEG, for its maker's note (which generated
+// photos don't have). The photo itself is only read, to make the copy.
+if let path = ProcessInfo.processInfo.environment["FUJI_KEEP_TEST_PHOTO"] {
+    test("a copy of \((path as NSString).lastPathComponent): every property written and undone") {
+        let url = tempDir("photo").appendingPathComponent("COPY.JPG")
+        try fm.copyItem(at: URL(fileURLWithPath: path), to: url)
+        func all() -> [CFString: Any] {
+            let src = CGImageSourceCreateWithURL(url as CFURL, nil)!
+            return CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] ?? [:]
+        }
+        func notes() -> [String: NSObject] {
+            Dictionary(uniqueKeysWithValues: all().filter { ($0.key as String).hasPrefix("{Maker") }.map { ($0.key as String, $0.value as! NSObject) })
+        }
+        let picture = pixels(url), note = notes(), start = ExifTags.read(url)
+        print("     maker's notes: \(note.keys.sorted()), properties: \(start?.values.count ?? 0)")
+        let new: [PhotoProperty: PropertyValue] = [.make: .text("Kodak"), .model: .text("Charmera"), .lens: .text("Test"), .aperture: .number(5.6),
+            .shutter: .number(1.0 / 30), .iso: .number(800), .bias: .number(-0.7), .focal: .number(18.3), .focal35: .number(28),
+            .taken: .date("2025:01:02 03:04:05"), .coordinates: .coordinates(latitude: 48.8584, longitude: 2.2945), .altitude: .number(35.5),
+            .artist: .text("Élodie"), .copyright: .text("©"), .caption: .text("Test")]
+        let before = try ExifTags.write(url, orientation: 6, set: new)
+        check(new.allSatisfy { $0.value.matches(ExifTags.read(url)?.values[$0.key]) }, "all written in one go")
+        check(notes() == note && pixels(url) == picture, "maker's note and picture as they were")
+        try ExifTags.restore(url, to: before, touched: Set(new.keys), turned: true)
+        let back = ExifTags.read(url)
+        check(PhotoProperty.allCases.allSatisfy { p in start?.values[p].map { $0.matches(back?.values[p]) } ?? (back?.values[p] == nil) }, "all undone")
+        check(notes() == note && pixels(url) == picture, "and still as they were")
+    }
+}
+
 try? fm.removeItem(at: runRoot)
 print("\n\(passed) checks passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

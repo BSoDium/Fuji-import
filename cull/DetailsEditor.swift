@@ -149,8 +149,16 @@ struct PropertyRow: View {
     private var box: some View {
         let shape = RoundedRectangle(cornerRadius: FieldMetrics.radius, style: .continuous)
         return HStack(spacing: 6) {
-            TextField(property.title, text: $text, prompt: Text(placeholder).foregroundStyle(.tertiary))
+            // The placeholder is drawn here: the plain style gives its own the colour of a value.
+            TextField(property.title, text: $text, prompt: Text(verbatim: ""))
                 .textFieldStyle(.plain).labelsHidden().lineLimit(1)
+                .overlay(alignment: .leading) {
+                    if text.isEmpty {
+                        Text(placeholder).foregroundStyle(Color(nsColor: .placeholderTextColor)).lineLimit(1)
+                            .allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
+                .accessibilityValue(text.isEmpty ? placeholder : text)
                 .focused(field, equals: property)
                 .onSubmit(onSubmit)
                 .onKeyPress(.escape) { onCancel(); return .handled }
@@ -277,7 +285,7 @@ struct PropertyPicker: View {
     /// As tall as what was found, up to a list that still fits beside a small window.
     private var height: CGFloat {
         let groups = Set(found.map(\.group)).count
-        return min(340, CGFloat(found.count) * 24 + CGFloat(groups) * 16 + CGFloat(max(0, groups - 1)) * 8 + 10)
+        return min(440, CGFloat(found.count) * 24 + CGFloat(groups) * 16 + CGFloat(max(0, groups - 1)) * 8 + 10)
     }
 
     private func row(_ p: PhotoProperty) -> some View {
@@ -424,28 +432,29 @@ struct PropertyEditor: View {
     }
 
     var body: some View {
-        ForEach(PhotoProperty.Group.allCases) { g in
-            let rows = PhotoProperty.allCases.filter { $0.group == g && isListed($0) }
-            let fixed = readOnly.first { $0.title == g.rawValue }?.rows ?? []
-            if !rows.isEmpty || !fixed.isEmpty {
-                section(g, rows, fixed)
+        VStack(alignment: .leading, spacing: 18) {
+            ForEach(PhotoProperty.Group.allCases) { g in
+                let rows = PhotoProperty.allCases.filter { $0.group == g && isListed($0) }
+                let fixed = readOnly.first { $0.title == g.rawValue }?.rows ?? []
+                if !rows.isEmpty || !fixed.isEmpty {
+                    section(g, rows, fixed)
+                    Divider().opacity(0.5)
+                }
+            }
+            if details.editable {
+                AddPropertyRow(choices: PhotoProperty.allCases.filter { !isListed($0) }, open: $picking, onAdd: add)
+                    .padding(.vertical, -6)
                 Divider().opacity(0.5)
             }
         }
-        if details.editable {
-            AddPropertyRow(choices: PhotoProperty.allCases.filter { !isListed($0) }, open: $picking, onAdd: add)
-                .padding(.vertical, -6)
-            Divider().opacity(0.5)
-        }
-        Color.clear.frame(height: 0).padding(.top, -18)      // carries the handlers without a gap of its own
-            .onAppear(perform: loadNames)
-            .onChange(of: field) { old, new in moved(from: old, to: new) }
-            .onChange(of: picking) { _, _ in model.textEditing = field != nil || picking }
-            .onChange(of: details.ids) { _, _ in field = nil; picking = false }
-            .onChange(of: drafts.saving) { _, now in if now == nil { loadNames() } }
-            .onChange(of: model.endEditing) { _, _ in finish() }
-            .onDisappear { model.textEditing = false }
-            .onReceive(NotificationCenter.default.publisher(for: SelfSnapshot.editor)) { n in snapshot(n.object as? String ?? "") }
+        .onAppear(perform: loadNames)
+        .onChange(of: field) { old, new in moved(from: old, to: new) }
+        .onChange(of: picking) { _, _ in model.textEditing = field != nil || picking }
+        .onChange(of: details.ids) { _, _ in field = nil; picking = false }
+        .onChange(of: drafts.saving) { _, now in if now == nil { loadNames() } }
+        .onChange(of: model.endEditing) { _, _ in finish() }
+        .onDisappear { model.textEditing = false }
+        .onReceive(NotificationCenter.default.publisher(for: SelfSnapshot.editor)) { n in snapshot(n.object as? String ?? "") }
     }
 
     private func section(_ g: PhotoProperty.Group, _ rows: [PhotoProperty], _ fixed: [DetailRow]) -> some View {
