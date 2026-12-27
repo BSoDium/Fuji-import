@@ -1203,10 +1203,6 @@ test("properties: every one is written, read back, removed and undone, the pictu
             check(first[p]!.matches(ExifTags.read(url)?.values[p]), "\(p) put back")
         } catch {
             check(false, "\(p) not removed: \(error.localizedDescription)")
-            if let src = CGImageSourceCreateWithURL(url as CFURL, nil), let md = CGImageSourceCopyMetadataAtIndex(src, 0, nil),
-               let tags = CGImageMetadataCopyTags(md) as? [CGImageMetadataTag] {
-                print("     the file has " + tags.map { "\(CGImageMetadataTagCopyPrefix($0) ?? "" as CFString):\(CGImageMetadataTagCopyName($0) ?? "" as CFString)" }.joined(separator: " "))
-            }
         }
     }
     check(pixels(url) == picture, "the picture is byte-for-byte what it was")
@@ -1221,6 +1217,114 @@ test("properties: credit goes into a photo that has no tags at all") {
         try ExifTags.restore(url, to: before, touched: [p], turned: false)
         check(ExifTags.read(url)?.values[p] == nil, "\(p) undone")
     }
+}
+
+/// An Exif block laid out as an X-T4 writes it: nearly full, a maker's note, a long blank copyright line, a thumbnail and,
+/// after it, data that no tag points at.
+func cameraBlock(size: Int = 65_460) -> [UInt8] {
+    var b = [UInt8](repeating: 0, count: size)
+    func put(_ at: Int, _ n: Int, _ bytes: Int) { for i in 0..<bytes { b[at + i] = UInt8(truncatingIfNeeded: n >> (8 * i)) } }
+    func text(_ at: Int, _ s: String) { for (i, c) in s.utf8.enumerated() { b[at + i] = c } }
+    func table(_ at: Int, _ entries: [(Int, Int, Int, Int)], next: Int = 0) {
+        put(at, entries.count, 2)
+        for (i, e) in entries.enumerated() {
+            let p = at + 2 + 12 * i
+            put(p, e.0, 2); put(p + 2, e.1, 2); put(p + 4, e.2, 4); put(p + 8, e.3, 4)
+        }
+        put(at + 2 + 12 * entries.count, next, 4)
+    }
+    text(0, "II*"); put(4, 8, 4)
+    table(8, [(0x010F, 2, 9, 200), (0x0110, 2, 5, 210), (0x0112, 3, 1, 1), (0x8298, 2, 512, 300), (0x8769, 4, 1, 900)], next: 2400)
+    text(200, "FUJIFILM"); text(210, "X-T4"); for i in 300..<811 { b[i] = 0x20 }
+    table(900, [(0x829A, 5, 1, 1000), (0x829D, 5, 1, 1008), (0x8827, 3, 1, 160), (0x9003, 2, 20, 1016), (0x927C, 7, 1180, 1200)])
+    put(1000, 1, 4); put(1004, 250, 4); put(1008, 28, 4); put(1012, 10, 4); text(1016, "2026:12:24 16:02:11")
+    for i in 1200..<2380 { b[i] = UInt8(truncatingIfNeeded: i &* 31 | 1) }; text(1200, "FUJIFILM")
+    table(2400, [(0x0201, 4, 1, 2500), (0x0202, 4, 1, 3000)])
+    for i in 2500..<size { b[i] = UInt8(truncatingIfNeeded: (i &* 7919) >> 3) }
+    return b
+}
+
+func cameraJPEG(_ url: URL) throws {
+    makeJPEG(url)
+    let plain = try Data(contentsOf: url), body = Array("Exif\0\0".utf8) + cameraBlock(), n = body.count + 2
+    var d = Data([0xFF, 0xD8, 0xFF, 0xE1, UInt8(n >> 8), UInt8(n & 0xFF)])
+    d.append(contentsOf: body)
+    // What makeJPEG wrote, without tags of its own.
+    var p = 2
+    while plain[p + 1] == 0xE1 || plain[p + 1] == 0xE0 { p += 2 + Int(plain[p + 2]) << 8 + Int(plain[p + 3]) }
+    d.append(plain.subdata(in: p..<plain.count))
+    try d.write(to: url)
+}
+
+test("exif block: a nearly full camera file keeps its maker's note and the data no tag points at") {
+    let url = tempDir("camera").appendingPathComponent("DSCF0001.JPG")
+    try cameraJPEG(url)
+    let original = try Data(contentsOf: url), picture = pixels(url)
+    check(ExifTags.read(url)?.model == "X-T4" && ExifTags.read(url)?.values[.aperture] == .number(2.8), "read: \(String(describing: ExifTags.read(url)))")
+    let blob = original.subdata(in: (12 + 5500)..<(12 + 65_460)), note = original.subdata(in: (12 + 1200)..<(12 + 2380))
+    let all: [PhotoProperty: PropertyValue] = [
+        .make: .text("Kodak"), .model: .text("Charmera, a much longer name"), .lens: .text("Fixed 6 mm"), .aperture: .number(5.6), .shutter: .number(2),
+        .iso: .number(800), .bias: .number(-0.7), .focal: .number(18.3), .focal35: .number(28), .taken: .date("2025:01:02 03:04:05"),
+        .coordinates: .coordinates(latitude: -33.8568, longitude: 151.2153), .altitude: .number(35.5), .artist: .text("Élodie"),
+        .copyright: .text("© Élodie"), .caption: .text("Test")]
+    let before = try ExifTags.write(url, orientation: 6, set: all)
+    let after = ExifTags.read(url)
+    check(after?.orientation == 6 && all.allSatisfy { $0.value.matches(after?.values[$0.key]) }, "every property written at once: \(String(describing: after))")
+    let now = try Data(contentsOf: url)
+    check(now.subdata(in: (12 + 5500)..<(12 + 65_460)) == blob && now.subdata(in: (12 + 1200)..<(12 + 2380)) == note, "same bytes at the same place")
+    check(pixels(url) == picture && now.count - original.count <= 67, "same picture, \(now.count - original.count) bytes more")
+    try ExifTags.restore(url, to: before, touched: Set(all.keys), turned: true)
+    let back = ExifTags.read(url)
+    check(PhotoProperty.allCases.allSatisfy { p in before.values[p].map { $0.matches(back?.values[p]) } ?? (back?.values[p] == nil) } && back?.orientation == 1, "undone")
+    let first = try Data(contentsOf: url)
+    check(first.subdata(in: (12 + 5500)..<(12 + 65_460)) == blob, "still the same bytes")
+    for _ in 0..<20 {       // room is reused, not used up
+        let b = try ExifTags.write(url, set: all)
+        try ExifTags.restore(url, to: b, touched: Set(all.keys), turned: false)
+    }
+    check(try Data(contentsOf: url).count == first.count, "twenty more rounds don't grow the file")
+}
+
+test("exif block: no room means no change, and a damaged block is refused") {
+    let url = tempDir("full").appendingPathComponent("DSCF0002.JPG")
+    try cameraJPEG(url)
+    let original = try Data(contentsOf: url)
+    do { try ExifTags.write(url, set: [.caption: .text(String(repeating: "long ", count: 400))]); check(false, "2 KB can't fit") }
+    catch { check("\(error.localizedDescription)".contains("no room"), "\(error.localizedDescription)") }
+    check(try Data(contentsOf: url) == original, "the file is as it was")
+    var bad = cameraBlock(); bad[4] = 0xFF; bad[5] = 0xFF
+    check((try? ExifBlock(bad)) == nil, "a directory outside the block")
+    bad = cameraBlock(); bad[8 + 2 + 8] = 0xFF; bad[8 + 2 + 9] = 0xFF
+    check((try? ExifBlock(bad)) == nil, "a value outside the block")
+    check((try? JPEGFile(Data([0xFF, 0xD8, 0xFF, 0xE1, 0xFF, 0xFF, 0]))) == nil && (try? JPEGFile(Data())) == nil, "a cut file")
+}
+
+test("exif block: a photo with no tags gets them, and undo gives back the very same file") {
+    let url = tempDir("none").appendingPathComponent("PICT0000.JPG")
+    try cameraJPEG(url)
+    var d = try Data(contentsOf: url)
+    d.removeSubrange(2..<(4 + Int(d[4]) << 8 + Int(d[5])))      // as the Kodak Charmera writes: no Exif at all
+    try d.write(to: url)
+    let set: [PhotoProperty: PropertyValue] = [.make: .text("Kodak"), .model: .text("Charmera"), .focal: .number(6), .coordinates: .coordinates(latitude: 48.8584, longitude: 2.2945)]
+    let before = try ExifTags.write(url, orientation: 6, set: set)
+    let after = ExifTags.read(url)
+    check(after?.orientation == 6 && set.allSatisfy { $0.value.matches(after?.values[$0.key]) }, "written")
+    try ExifTags.restore(url, to: before, touched: Set(set.keys), turned: true)
+    check(try Data(contentsOf: url) == d, "byte for byte the file it was")
+}
+
+test("exif block: a second copy in XMP goes, the rest of the XMP stays") {
+    let url = tempDir("xmp").appendingPathComponent("IMG_0005.JPG")
+    try cameraJPEG(url)
+    let xmp = "http://ns.adobe.com/xap/1.0/\0<?xpacket begin=\"\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?><x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description rdf:about=\"\" xmlns:tiff=\"http://ns.adobe.com/tiff/1.0/\" xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\" tiff:Make=\"Old\" xmp:Rating=\"3\"><tiff:Model>Older</tiff:Model></rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end=\"w\"?>"
+    var d = try Data(contentsOf: url)
+    let n = xmp.utf8.count + 2, at = 4 + Int(d[4]) << 8 + Int(d[5])
+    d.insert(contentsOf: [0xFF, 0xE1, UInt8(n >> 8), UInt8(n & 0xFF)] + Array(xmp.utf8), at: at)
+    try d.write(to: url)
+    try ExifTags.write(url, set: [.make: .text("Kodak"), .model: .text("Charmera")])
+    let now = try Data(contentsOf: url)
+    check(ExifTags.read(url)?.make == "Kodak" && ExifTags.read(url)?.model == "Charmera", "the new names are read")
+    check(now.range(of: Data("tiff:Make=".utf8)) == nil && now.range(of: Data("Older".utf8)) == nil && now.range(of: Data("xmp:Rating=\"3\"".utf8)) != nil, "only those names went")
 }
 
 test("draft: only real changes count, and a selection's differing values stay until replaced") {

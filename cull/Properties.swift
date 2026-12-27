@@ -1,6 +1,6 @@
 // The photo properties Fuji Keep can edit: what each is called, how it is read from a JPEG, shown, typed and written.
 // Only standard EXIF, TIFF and GPS tags that every reader knows. The maker's own note (Fujifilm's, for example) is not
-// here: rewriting it can break it, so it is copied as it is.
+// here: rewriting it can break it, so it is copied as it is (see ExifBlock.swift).
 import Foundation
 import ImageIO
 
@@ -284,92 +284,68 @@ enum PhotoProperty: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// Where ImageIO keeps the property among a file's metadata: what is cleared to take it away.
-    private var paths: [String] {
+    /// The tags to change in the file for a value, or to take away for nil. `has` says whether the file has a tag, for
+    /// the second one some settings are also kept in: kept in step, never added.
+    func edits(_ v: PropertyValue?, has: (ExifDirectory, UInt16) -> Bool) -> [ExifEdit] {
+        func edit(_ d: ExifDirectory, _ tag: UInt16, _ value: ExifValue?) -> ExifEdit { ExifEdit(directory: d, tag: tag, value: value) }
+        func also(_ d: ExifDirectory, _ tag: UInt16, _ value: ExifValue?) -> [ExifEdit] { has(d, tag) ? [edit(d, tag, value)] : [] }
+        var text: String?, n: Double?
+        switch v {
+        case .text(let s)?, .date(let s)?: text = s
+        case .number(let x)?: n = x
+        default: break
+        }
+        let string = text.map { ExifValue.text($0) }, whole = n.map { ExifValue.short(Int($0)) }
+        switch self {
+        case .make: return [edit(.main, 0x010F, string)]
+        case .model: return [edit(.main, 0x0110, string)]
+        case .caption: return [edit(.main, 0x010E, string)]
+        case .artist: return [edit(.main, 0x013B, string)]
+        case .copyright: return [edit(.main, 0x8298, string)]
+        case .lens: return [edit(.exif, 0xA434, string)]
+        case .taken: return [edit(.exif, 0x9003, string)]
+        // The same setting on EXIF's logarithmic scale comes second.
+        case .aperture: return [edit(.exif, 0x829D, n.map { .fractions([$0]) })] + also(.exif, 0x9202, n.map { .fractions([max(0, 2 * log2($0))]) })
+        case .shutter: return [edit(.exif, 0x829A, n.map { .fractions([$0]) })] + also(.exif, 0x9201, n.map { .signedFraction(-log2($0)) })
+        case .iso:
+            let long = n.map { ExifValue.long(Int($0)) }
+            return [edit(.exif, 0x8827, whole)] + also(.exif, 0x8831, long) + also(.exif, 0x8832, long)
+        case .bias: return [edit(.exif, 0x9204, n.map { .signedFraction($0) })]
+        case .focal: return [edit(.exif, 0x920A, n.map { .fractions([$0]) })]
+        case .focal35: return [edit(.exif, 0xA405, whole)]
+        case .coordinates:
+            var lat: Double?, lon: Double?
+            if case let .coordinates(a, b)? = v { lat = a; lon = b }
+            // Degrees, minutes and seconds, the seconds to a ten-thousandth: about 3 mm on the ground.
+            func dms(_ x: Double) -> ExifValue {
+                let total = (abs(x) * 36_000_000).rounded()
+                return .fractions([(total / 36_000_000).rounded(.down), (total / 600_000).rounded(.down).truncatingRemainder(dividingBy: 60),
+                                   total.truncatingRemainder(dividingBy: 600_000) / 10_000])
+            }
+            return [edit(.gps, 1, lat.map { .text($0 < 0 ? "S" : "N") }), edit(.gps, 2, lat.map(dms)),
+                    edit(.gps, 3, lon.map { .text($0 < 0 ? "W" : "E") }), edit(.gps, 4, lon.map(dms))]
+        case .altitude: return [edit(.gps, 5, n.map { .bytes([$0 < 0 ? 1 : 0]) }), edit(.gps, 6, n.map { .fractions([abs($0)]) })]
+        }
+    }
+
+    /// Its names in XMP, where other apps keep a second copy.
+    var xmpNames: [String] {
         switch self {
         case .make: return ["tiff:Make"]
         case .model: return ["tiff:Model"]
-        case .lens: return ["exifEX:LensModel"]
+        case .lens: return ["exifEX:LensModel", "aux:Lens"]
         case .aperture: return ["exif:FNumber", "exif:ApertureValue"]
         case .shutter: return ["exif:ExposureTime", "exif:ShutterSpeedValue"]
-        case .iso: return ["exif:ISOSpeedRatings", "exifEX:PhotographicSensitivity"]
+        case .iso: return ["exif:ISOSpeedRatings", "exifEX:PhotographicSensitivity", "exifEX:RecommendedExposureIndex"]
         case .bias: return ["exif:ExposureBiasValue"]
         case .focal: return ["exif:FocalLength"]
-        case .focal35: return ["exif:FocalLengthIn35mmFilm", "exif:FocalLenIn35mmFilm"]
+        case .focal35: return ["exif:FocalLengthIn35mmFilm"]
         case .taken: return ["exif:DateTimeOriginal", "photoshop:DateCreated"]
         case .coordinates: return ["exif:GPSLatitude", "exif:GPSLongitude"]
         case .altitude: return ["exif:GPSAltitude", "exif:GPSAltitudeRef"]
-        case .artist: return ["dc:creator"]
-        case .copyright: return ["dc:rights"]
-        case .caption: return ["dc:description"]
-        }
-    }
-
-    /// The names ImageIO itself gives the property in this file (it keeps some under others than EXIF's).
-    private func found(in source: CGImageMetadata?) -> [String] {
-        let key: CFString
-        switch self {
-        case .iso: key = kCGImagePropertyExifISOSpeedRatings
-        case .focal35: key = kCGImagePropertyExifFocalLenIn35mmFilm
-        case .taken: key = kCGImagePropertyExifDateTimeOriginal
-        default: return []
-        }
-        guard let source, let tag = CGImageMetadataCopyTagMatchingImageProperty(source, kCGImagePropertyExifDictionary, key),
-              let prefix = CGImageMetadataTagCopyPrefix(tag), let name = CGImageMetadataTagCopyName(tag) else { return [] }
-        return ["\(prefix):\(name)"]
-    }
-
-    /// EXIF keeps numbers as fractions, and ImageIO cuts a plain 2.8 down to 2: given as "2800/1000" it keeps it.
-    private static func fraction(_ n: Double) -> CFString {
-        if n > 0, n < 1, abs((1 / n).rounded() - 1 / n) < 0.001 / n { return "1/\(Int((1 / n).rounded()))" as CFString }
-        let scale = abs(n) < 1 ? 1_000_000 : 1000
-        return "\(Int((n * Double(scale)).rounded()))/\(scale)" as CFString
-    }
-
-    /// Adds the property to the changes for a file: a value to write, or nil to take it away. `current` and `source`
-    /// are what the file has, for the second tag some properties are also kept in.
-    func put(_ v: PropertyValue?, into md: CGMutableImageMetadata, current p: [CFString: Any], source: CGImageMetadata?) {
-        guard let v else {
-            for path in Set(paths + found(in: source)) { CGImageMetadataSetValueWithPath(md, nil, path as CFString, kCFNull as CFTypeRef) }
-            return
-        }
-        func set(_ dict: CFString, _ key: CFString, _ value: Any) {
-            CGImageMetadataSetValueMatchingImageProperty(md, dict, key, value as AnyObject)
-        }
-        func set(_ path: String, _ n: Double) { CGImageMetadataSetValueWithPath(md, nil, path as CFString, PhotoProperty.fraction(n)) }
-        let (tiff, exif, gps) = (kCGImagePropertyTIFFDictionary, kCGImagePropertyExifDictionary, kCGImagePropertyGPSDictionary)
-        let has = p[exif] as? [CFString: Any] ?? [:]
-        switch (self, v) {
-        case (.make, .text(let s)): set(tiff, kCGImagePropertyTIFFMake, s)
-        case (.model, .text(let s)): set(tiff, kCGImagePropertyTIFFModel, s)
-        case (.lens, .text(let s)): CGImageMetadataSetValueWithPath(md, nil, "exifEX:LensModel" as CFString, s as CFString)
-        case (.artist, .text(let s)): set(tiff, kCGImagePropertyTIFFArtist, s)
-        case (.copyright, .text(let s)): set(tiff, kCGImagePropertyTIFFCopyright, s)
-        case (.caption, .text(let s)): set(tiff, kCGImagePropertyTIFFImageDescription, s)
-        case (.aperture, .number(let n)):
-            set("exif:FNumber", n)
-            // The same setting on EXIF's logarithmic scale: kept in step when the file has it.
-            if has[kCGImagePropertyExifApertureValue] != nil { set("exif:ApertureValue", 2 * log2(n)) }
-        case (.shutter, .number(let n)):
-            set("exif:ExposureTime", n)
-            if has[kCGImagePropertyExifShutterSpeedValue] != nil { set("exif:ShutterSpeedValue", -log2(n)) }
-        case (.iso, .number(let n)):
-            // Newer EXIF renamed the tag; ImageIO reads that name first when a file has both.
-            set(exif, kCGImagePropertyExifISOSpeedRatings, [Int(n)])
-            CGImageMetadataSetValueWithPath(md, nil, "exifEX:PhotographicSensitivity" as CFString, "\(Int(n))" as CFString)
-        case (.bias, .number(let n)): set("exif:ExposureBiasValue", n)
-        case (.focal, .number(let n)): set("exif:FocalLength", n)
-        case (.focal35, .number(let n)): set(exif, kCGImagePropertyExifFocalLenIn35mmFilm, Int(n))
-        case (.taken, .date(let d)): set(exif, kCGImagePropertyExifDateTimeOriginal, d)
-        case let (.coordinates, .coordinates(lat, lon)):
-            set(gps, kCGImagePropertyGPSLatitudeRef, lat < 0 ? "S" : "N")
-            set(gps, kCGImagePropertyGPSLatitude, abs(lat))
-            set(gps, kCGImagePropertyGPSLongitudeRef, lon < 0 ? "W" : "E")
-            set(gps, kCGImagePropertyGPSLongitude, abs(lon))
-        case (.altitude, .number(let n)):
-            set(gps, kCGImagePropertyGPSAltitudeRef, n < 0 ? 1 : 0)
-            set("exif:GPSAltitude", abs(n))
-        default: break      // a value of another kind: never made by parse or read, and the check after writing refuses it
+        case .artist: return ["dc:creator", "tiff:Artist"]
+        case .copyright: return ["dc:rights", "tiff:Copyright"]
+        case .caption: return ["dc:description", "tiff:ImageDescription"]
         }
     }
 }

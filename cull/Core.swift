@@ -801,38 +801,39 @@ struct ExifTags: Equatable {
         }
     }
 
-    /// Writes the tags that are given (`remove` takes properties away, the rest stay) into a JPEG without decoding or
-    /// re-encoding its picture (ImageIO copies the image data and merges the tags). The new file is made next to the
-    /// original, read back and checked (same size in pixels, the tags as asked, every other property and the maker's
-    /// note as they were, a file of about the same size), and only then swapped in atomically. The modification time
-    /// is kept, so the photo stays where it was in the day it was taken. Returns the tags the file had before, for undo.
+    /// Writes the tags that are given (`remove` takes properties away, the rest stay) into a JPEG, changing those tags
+    /// and nothing else in it (see ExifBlock.swift). The new file is made next to the original, read back and checked (the
+    /// tags as asked, every other property the same, and byte for byte the same picture, maker's note and other data), and
+    /// only then swapped in atomically. The modification time is kept, so the photo stays where it was in the day it was
+    /// taken. Returns the tags the file had before, for undo.
     @discardableResult
     static func write(_ url: URL, orientation: Int? = nil, set: [PhotoProperty: PropertyValue] = [:],
                       remove: Set<PhotoProperty> = []) throws -> ExifTags {
         let fm = FileManager.default
-        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let type = CGImageSourceGetType(src), (type as String) == "public.jpeg",
-              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] else { throw WriteError.unreadable }
-        let before = ExifTags(props)
-        let md = CGImageMetadataCreateMutable(), source = CGImageSourceCopyMetadataAtIndex(src, 0, nil)
-        if let o = orientation { CGImageMetadataSetValueWithPath(md, nil, "tiff:Orientation" as CFString, NSNumber(value: o)) }
-        for (p, v) in set { p.put(v, into: md, current: props, source: source) }
-        for p in remove where set[p] == nil { p.put(nil, into: md, current: props, source: source) }
+        guard let before = read(url), let old = try? JPEGFile(Data(contentsOf: url)) else { throw WriteError.unreadable }
+        let had: ExifBlock?
+        do { had = try old.exif() } catch { throw WriteError.unreadable }
+        var edits: [ExifEdit] = [], names: [String] = []
+        if let o = orientation {
+            edits.append(ExifEdit(directory: .main, tag: 0x0112, value: o == 0 ? nil : .short(o)))
+            names.append("tiff:Orientation")
+        }
+        for p in PhotoProperty.allCases where set[p] != nil || remove.contains(p) {
+            edits += p.edits(set[p]) { d, tag in had?.directories[d]?.entries.contains { $0.tag == tag } ?? false }
+            names += p.xmpNames
+        }
+        var changed = old
+        do { try changed.apply(edits, xmpNames: names) } catch ExifError.full {
+            throw WriteError.notWritten("there is no room left for more in this photo's details")
+        }
         let tmp = url.deletingLastPathComponent().appendingPathComponent(".fuji-keep-\(UUID().uuidString).tmp")
         defer { try? fm.removeItem(at: tmp) }
-        guard let dest = CGImageDestinationCreateWithURL(tmp as CFURL, type, 1, nil) else { throw WriteError.notWritten("no destination") }
-        let opts: [CFString: Any] = [kCGImageDestinationMetadata: md, kCGImageDestinationMergeMetadata: true]
-        var err: Unmanaged<CFError>?
-        guard CGImageDestinationCopyImageSource(dest, src, opts as CFDictionary, &err) else {
-            throw WriteError.notWritten(err?.takeRetainedValue().localizedDescription ?? "ImageIO refused")
+        try changed.data.write(to: tmp)
+        guard let copy = try? JPEGFile(Data(contentsOf: tmp)), copy.keeps(old, except: edits) else {
+            throw WriteError.checkFailed("something else in the file changed")
         }
-        guard let csrc = CGImageSourceCreateWithURL(tmp as CFURL, nil),
-              let cprops = CGImageSourceCopyPropertiesAtIndex(csrc, 0, nil) as? [CFString: Any] else { throw WriteError.checkFailed("unreadable") }
-        let after = ExifTags(cprops)
-        guard cprops[kCGImagePropertyPixelWidth] as? Int == props[kCGImagePropertyPixelWidth] as? Int,
-              cprops[kCGImagePropertyPixelHeight] as? Int == props[kCGImagePropertyPixelHeight] as? Int
-        else { throw WriteError.checkFailed("size in pixels changed") }
-        let turned = orientation ?? before.orientation ?? 1
+        guard let after = read(tmp) else { throw WriteError.checkFailed("unreadable") }
+        let turned = max(1, orientation ?? before.orientation ?? 1)
         guard (after.orientation ?? 1) == turned else { throw WriteError.checkFailed("orientation is \(after.orientation ?? 1), not \(turned)") }
         for p in PhotoProperty.allCases {
             let want = set[p] ?? (remove.contains(p) ? nil : before.values[p]), got = after.values[p]
@@ -840,12 +841,9 @@ struct ExifTags: Equatable {
                 throw WriteError.checkFailed("\(p.title.lowercased()) is \(got.map(p.display) ?? "missing"), not \(want.map(p.display) ?? "removed")")
             }
         }
-        for (key, note) in props where (key as String).hasPrefix("{Maker") {
-            guard let copy = cprops[key], (note as AnyObject).isEqual(copy) else { throw WriteError.checkFailed("the maker's note changed") }
-        }
-        let old = (try? fm.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
+        let size = (try? fm.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
         let new = (try? fm.attributesOfItem(atPath: tmp.path)[.size] as? Int) ?? 0
-        guard old > 0, new >= old - 4096, new <= old + 65_536 else { throw WriteError.checkFailed("file size \(old) became \(new)") }
+        guard size > 0, abs(new - size) <= 65_600 else { throw WriteError.checkFailed("file size \(size) became \(new)") }
         let attrs = try fm.attributesOfItem(atPath: url.path)
         if let m = attrs[.modificationDate] { try fm.setAttributes([.modificationDate: m], ofItemAtPath: tmp.path) }
         _ = try fm.replaceItemAt(url, withItemAt: tmp, backupItemName: nil, options: [])
@@ -855,7 +853,8 @@ struct ExifTags: Equatable {
     /// Puts back what `write` returned, for the properties that write touched (one the file had none of is taken away
     /// again); anything else in the file stays as it is now.
     static func restore(_ url: URL, to before: ExifTags, touched: Set<PhotoProperty>, turned: Bool) throws {
-        try write(url, orientation: turned ? before.orientation ?? 1 : nil, set: before.values.filter { touched.contains($0.key) },
+        // 0: it had no orientation, so none is left behind.
+        try write(url, orientation: turned ? before.orientation ?? 0 : nil, set: before.values.filter { touched.contains($0.key) },
                   remove: touched.filter { before.values[$0] == nil })
     }
 }
