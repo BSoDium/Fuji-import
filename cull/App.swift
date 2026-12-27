@@ -1309,6 +1309,8 @@ final class CullModel: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
             guard let self else { return }
             self.flushScheduled = false
+            // Not while the window is being dragged: the grid redrawing for scores made it slower still. Next turn.
+            if NSApp.windows.contains(where: \.inLiveResize) { self.scheduleFlush(); return }
             let batch = self.measured
             self.measured = [:]
             guard !batch.isEmpty else { return }
@@ -2691,6 +2693,8 @@ struct GridPane: View {
     /// True while the drag is under way; SwiftUI resets it when the drag ends or is cancelled (the window loses
     /// focus mid-drag), which onEnded alone doesn't see.
     @GestureState private var dragging = false
+    /// True while the window's edge is being dragged (see tileWidth in body).
+    @State private var liveResize = false
     /// Where the grid is scrolled to, for the label beside the scroll bar.
     @State private var scrub = ScrubState()
 
@@ -2698,7 +2702,11 @@ struct GridPane: View {
         GeometryReader { geo in
             let width = (model.showInfo || model.panelClosing) ? max(geo.size.width, settledWidth) : geo.size.width
             let cols = max(1, Int((width - 2 * gap + gap) / (tile + gap)))
-            let tileWidth = max(100, floor((width - 2 * gap - CGFloat(cols - 1) * gap) / CGFloat(cols)))
+            let exactTile = max(100, floor((width - 2 * gap - CGFloat(cols - 1) * gap) / CGFloat(cols)))
+            // While the window is dragged the tiles change size in steps of 12 pt, not by every point: a tile whose width
+            // didn't change is not laid out again, and laying them all out for each point was most of the cost of a resize.
+            // The photos, columns and scrolling follow the window exactly; the tiles settle to the exact size on release.
+            let tileWidth = liveResize ? max(100, floor(exactTile / 12) * 12) : exactTile
             let sections = model.sections(cols: cols)
             let leads = Self.leads(sections)
             ScrollViewReader { proxy in
@@ -2793,6 +2801,8 @@ struct GridPane: View {
                 }
                 .onAppear { model.columns = cols; if let a = anchor(in: sections) { proxy.scrollTo(a, anchor: .center) } }
                 .onChange(of: cols) { _, c in model.columns = c }
+                .onReceive(NotificationCenter.default.publisher(for: NSWindow.willStartLiveResizeNotification)) { _ in liveResize = true }
+                .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEndLiveResizeNotification)) { _ in liveResize = false }
             }
         }
         // Over the grid's own frame, so it is placed against the window's edge, whatever the scroll view lays out inside.
@@ -2855,11 +2865,7 @@ struct GridPane: View {
     }
 
     @ViewBuilder private func tileView(_ entry: Stacks.Entry) -> some View {
-        if let v = PerfProbe.tiles {
-            // Development only (FUJI_CULL_X_TILES, for the resize benchmark): what the grid costs without its tiles.
-            if v == "plain" { Color.gray.opacity(0.3).aspectRatio(3 / 2, contentMode: .fit).padding(.bottom, 26) }
-            else { Color.clear.frame(height: 150) }
-        } else if let p = model.photo(entry.id) {
+        if let p = model.photo(entry.id) {
             Tile(photo: p, mark: model.marks[p.id], selected: model.isSelected(p.id),
                  uploading: entry.photos.contains { id in model.photo(id).map(model.isUploading) ?? false },
                  hint: model.hints[p.id],
@@ -5432,7 +5438,7 @@ struct ContentView: View {
                 // top and scroll to the selection a frame later, which showed as a flash of the wrong rows on the way back.
                 ZStack {
                     GridPane()
-                        .opacity(PerfProbe.noGrid || model.loupe ? 0 : 1)
+                        .opacity(model.loupe ? 0 : 1)
                         .allowsHitTesting(!model.loupe)
                         .accessibilityHidden(model.loupe)
                     if model.loupe { loupeLayout }
@@ -5444,11 +5450,13 @@ struct ContentView: View {
                 ContentUnavailableView(emptyTitle, systemImage: model.filter.symbol, description: Text(emptyHint))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            if !PerfProbe.noStatus { StatusBar(shownLine: shownLine, showsCounts: countStyle == .footer) }
+            StatusBar(shownLine: shownLine, showsCounts: countStyle == .footer)
         }
         .background(Palette.grid)
         .frame(minWidth: 360)   // the grid column's own minimum; with the details panel open it scrolls rather than reflows
-        .modifier(PerfInspector(isPresented: $model.showInfo))
+        .inspector(isPresented: $model.showInfo) {
+            InfoPanel().inspectorColumnWidth(min: 240, ideal: 290, max: 380)
+        }
         .onReceive(Timer.publish(every: 15, on: .main, in: .common).autoconnect()) { _ in model.refreshCloud() }
         // The demo's pretend uploads move along every couple of seconds, so the title's progress can be watched.
         .onReceive(Timer.publish(every: 2, on: .main, in: .common).autoconnect()) { _ in
@@ -5983,25 +5991,6 @@ enum ScrollBench {
     }
 }
 
-/// Development switches for finding what makes the window slow to resize (read once; unset in normal use).
-enum PerfProbe {
-    static let tiles: String? = ProcessInfo.processInfo.environment["FUJI_CULL_X_TILES"]
-    static let hideToolbar = ProcessInfo.processInfo.environment["FUJI_CULL_X_TOOLBAR"] == "hide"
-    static let noScroll = ProcessInfo.processInfo.environment["FUJI_CULL_X_NOSCROLL"] == "1"
-    static let noGrid = ProcessInfo.processInfo.environment["FUJI_CULL_X_GRID"] == "off"
-    static let noInspector = ProcessInfo.processInfo.environment["FUJI_CULL_X_INSPECTOR"] == "off"
-    static let noStatus = ProcessInfo.processInfo.environment["FUJI_CULL_X_STATUS"] == "hide"
-}
-
-/// The details panel as an inspector (with FUJI_CULL_X_INSPECTOR=off for the resize benchmark: without it).
-struct PerfInspector: ViewModifier {
-    @Binding var isPresented: Bool
-    func body(content: Content) -> some View {
-        if PerfProbe.noInspector { content }
-        else { content.inspector(isPresented: $isPresented) { InfoPanel().inspectorColumnWidth(min: 240, ideal: 290, max: 380) } }
-    }
-}
-
 /// For development: FUJI_CULL_RESIZE_BENCH=1 (with FUJI_CULL_SNAPSHOT, on the demo) first scrolls the grid through every
 /// row (so they are all laid out, as after a while of looking through a big folder), then drags the window's width
 /// back and forth between 900 and 1700 pt in 6 pt steps, and reports how long each step took until the window was
@@ -6041,7 +6030,6 @@ enum ResizeBench {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { scrollStep(y + page) }
         }
         var report = ""
-        if PerfProbe.hideToolbar { window.toolbar?.isVisible = false }
         func sweep(_ label: String, then next: @escaping () -> Void) {
             var times: [Double] = []
             let lo = 900.0, hi = 1700.0, stepW = 6.0
@@ -6051,8 +6039,11 @@ enum ResizeBench {
             while w < hi { w += stepW; widths.append(w) }
             widths += widths.prefix(66)   // down again a little
             let before = window.frame
+            // As a drag of the window's edge does: the grid is told, and steps its tiles.
+            NotificationCenter.default.post(name: NSWindow.willStartLiveResizeNotification, object: window)
             func go(_ i: Int) {
                 guard i < widths.count else {
+                    NotificationCenter.default.post(name: NSWindow.didEndLiveResizeNotification, object: window)
                     var f = before; f.size.width = hi; window.setFrame(f, display: true)
                     let s = times.sorted()
                     func pct(_ p: Double) -> Double { s.isEmpty ? 0 : s[min(s.count - 1, Int(Double(s.count) * p))] * 1000 }
@@ -6081,7 +6072,7 @@ enum ResizeBench {
         func sweepAll() {
             sweep("busy") { settle(0) { sweep("idle") { done(report) } } }
         }
-        if PerfProbe.noScroll { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { sweepAll() } } else { scrollStep(0) }
+        scrollStep(0)
         }
         attempt(0)
     }
