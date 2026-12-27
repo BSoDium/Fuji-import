@@ -139,7 +139,6 @@ struct PreviewImage: View {
     @State private var waited = false
 
     var body: some View {
-        let _ = BodyCount.hit("PreviewImage")
         // Already decoded (scrolling back): drawn at once rather than a frame later from the task.
         let shown = image ?? url.flatMap { Previews.shared.cached($0, maxPixels: maxPixels) }
         ZStack {
@@ -2121,7 +2120,6 @@ struct HalvesBadges: View {
     let photo: Photo
     let mark: Mark?
     var body: some View {
-        let _ = BodyCount.hit("HalvesBadges")
         HStack(spacing: 3) {
             if photo.jpeg != nil { Badge(text: "JPEG", on: !(mark == .reject || mark == .rawOnly)) }
             if photo.raw != nil { Badge(text: "RAW", on: !(mark == .reject || mark == .jpegOnly)) }
@@ -2339,7 +2337,6 @@ struct GlassChip: View {
     @State private var hovering = false
 
     var body: some View {
-        let _ = BodyCount.hit("GlassChip")
         HStack(spacing: 4) {
             Image(systemName: symbol)
             Text(text).lineLimit(1)
@@ -2364,7 +2361,6 @@ struct GlassChip: View {
 struct SharpnessBadge: View {
     let hint: Sharpness.Hint
     var body: some View {
-        let _ = BodyCount.hit("SharpnessBadge")
         GlassChip(text: hint == .sharpest ? "Sharpest" : "Soft?", symbol: hint == .sharpest ? "scope" : "questionmark.circle.fill",
                   tint: hint == .sharpest ? .green : .orange, stain: hint == .sharpest ? .standard : .warm)
             .help(hint == .sharpest ? "The sharpest frame of this burst (a guess from fine detail in the JPEG)"
@@ -2376,7 +2372,6 @@ struct MarkLabel: View {
     let mark: Mark
     let photo: Photo
     var body: some View {
-        let _ = BodyCount.hit("MarkLabel")
         let (icon, color): (String, Color) = {
             switch mark {
             case .pick: return ("star.fill", .yellow)
@@ -2405,7 +2400,6 @@ struct StackChip: View {
     let summary: Stacks.Summary
     let action: () -> Void
     var body: some View {
-        let _ = BodyCount.hit("StackChip")
         HStack(spacing: 4) {
             // A stack never hides that frames in it are marked: their marks are counted on the cover.
             if summary.removing > 0 {
@@ -2468,7 +2462,6 @@ struct Tile: View, Equatable {
     }
 
     var body: some View {
-        let _ = BodyCount.hit("Tile")
         card
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(spoken)
@@ -2754,21 +2747,14 @@ struct GridPane: View {
     /// True while the drag is under way; SwiftUI resets it when the drag ends or is cancelled (the window loses
     /// focus mid-drag), which onEnded alone doesn't see.
     @GestureState private var dragging = false
-    /// True while the window's edge is being dragged (see tileWidth in body).
-    @State private var liveResize = false
     /// Where the grid is scrolled to, for the label beside the scroll bar.
     @State private var scrub = ScrubState()
 
     var body: some View {
-        let _ = BodyCount.hit("GridPane")
         GeometryReader { geo in
             let width = (model.showInfo || model.panelClosing) ? max(geo.size.width, settledWidth) : geo.size.width
             let cols = max(1, Int((width - 2 * gap + gap) / (tile + gap)))
-            let exactTile = max(100, floor((width - 2 * gap - CGFloat(cols - 1) * gap) / CGFloat(cols)))
-            // While the window is dragged the tiles change size in steps of 12 pt, not by every point: a tile whose width
-            // didn't change is not laid out again, and laying them all out for each point was most of the cost of a resize.
-            // The photos, columns and scrolling follow the window exactly; the tiles settle to the exact size on release.
-            let tileWidth = liveResize ? max(100, floor(exactTile / 12) * 12) : exactTile
+            let tileWidth = max(100, floor((width - 2 * gap - CGFloat(cols - 1) * gap) / CGFloat(cols)))
             let sections = model.sections(cols: cols)
             let leads = Self.leads(sections)
             ScrollViewReader { proxy in
@@ -2878,8 +2864,6 @@ struct GridPane: View {
                 }
                 .onAppear { model.columns = cols; if let a = anchor(in: sections) { proxy.scrollTo(a, anchor: .center) } }
                 .onChange(of: cols) { _, c in model.columns = c }
-                .onReceive(NotificationCenter.default.publisher(for: NSWindow.willStartLiveResizeNotification)) { _ in liveResize = true }
-                .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEndLiveResizeNotification)) { _ in liveResize = false }
             }
         }
         // Over the grid's own frame, so it is placed against the window's edge, whatever the scroll view lays out inside.
@@ -3227,7 +3211,6 @@ struct DayHeader: View {
     let count: Int
 
     var body: some View {
-        let _ = BodyCount.hit("DayHeader")
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(title).font(.title3.weight(.semibold)).foregroundStyle(.primary)
             Text("\(count.formatted()) photo\(count == 1 ? "" : "s")").font(.callout).foregroundStyle(.secondary)
@@ -3495,7 +3478,6 @@ struct StackGroup<Content: View>: View {
     @ViewBuilder let content: Content
 
     var body: some View {
-        let _ = BodyCount.hit("StackGroup")
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Image(systemName: "square.stack.3d.down.right.fill")
@@ -4467,7 +4449,6 @@ struct InfoPanel: View {
     }
 
     var body: some View {
-        let _ = BodyCount.hit("InfoPanel")
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 if let p = model.selected {
@@ -4602,7 +4583,6 @@ struct TrashToolbarButton: View {
     @EnvironmentObject var model: CullModel
 
     var body: some View {
-        let _ = BodyCount.hit("TrashToolbarButton")
         let n = model.count(.removing)
         let title = n == 0 ? "Move to Trash" : "Move \(n.formatted()) to Trash"
         let tip = n == 0 ? "Mark photos with X, J or R, then move them to the Trash here (⌘⌫)"
@@ -4645,7 +4625,6 @@ struct DetailsToolbarToggle: View {
     @EnvironmentObject var model: CullModel
 
     var body: some View {
-        let _ = BodyCount.hit("DetailsToolbarToggle")
         let open = Binding<Bool>(get: { model.infoOpen }, set: { v in if v != model.infoOpen { model.toggleDetails() } })
         Toggle(isOn: open) { Label("Details", systemImage: "info.circle") }
             .toggleStyle(.button)
@@ -4693,7 +4672,6 @@ struct StatusBar: View {
     var showsCounts = false
 
     var body: some View {
-        let _ = BodyCount.hit("StatusBar")
         HStack(spacing: 16) {
             if showsCounts { FilterCounts().fixedSize() }
             if let sel = model.selectionLine {
@@ -5426,7 +5404,6 @@ enum CountStyle: String { case bar, footer, segments, sidebar }
 /// the toolbar's Sort and View menus, where the Finder keeps its own view options.
 struct FilterBar: View {
     var body: some View {
-        let _ = BodyCount.hit("FilterBar")
         HStack(spacing: 0) {
             FilterTabs()
             Spacer(minLength: 0)
@@ -5571,7 +5548,6 @@ struct ContentView: View {
     private var countStyle: CountStyle { CountStyle(rawValue: countStyleRaw) ?? .bar }
 
     var body: some View {
-        let _ = BodyCount.hit("ContentView")
         Group {
             if countStyle == .sidebar {
                 NavigationSplitView {
@@ -6218,12 +6194,6 @@ enum ScrollBench {
     }
 }
 
-/// Probe: how many times each view's body ran (the resize benchmark prints them).
-enum BodyCount {
-    nonisolated(unsafe) static var counts: [String: Int] = [:]
-    static func hit(_ n: String) { counts[n, default: 0] += 1 }
-}
-
 /// For development: FUJI_CULL_RESIZE_BENCH=1 (with FUJI_CULL_SNAPSHOT, on the demo) first scrolls the grid through every
 /// row (so they are all laid out, as after a while of looking through a big folder), then drags the window's width
 /// back and forth between 900 and 1700 pt in 6 pt steps, and reports how long each step took until the window was
@@ -6272,12 +6242,8 @@ enum ResizeBench {
             while w < hi { w += stepW; widths.append(w) }
             widths += widths.prefix(66)   // down again a little
             let before = window.frame
-            BodyCount.counts = [:]
-            // As a drag of the window's edge does: the grid is told, and steps its tiles.
-            NotificationCenter.default.post(name: NSWindow.willStartLiveResizeNotification, object: window)
             func go(_ i: Int) {
                 guard i < widths.count else {
-                    NotificationCenter.default.post(name: NSWindow.didEndLiveResizeNotification, object: window)
                     var f = before; f.size.width = hi; window.setFrame(f, display: true)
                     let s = times.sorted()
                     func pct(_ p: Double) -> Double { s.isEmpty ? 0 : s[min(s.count - 1, Int(Double(s.count) * p))] * 1000 }
@@ -6285,8 +6251,6 @@ enum ResizeBench {
                     let mean = s.isEmpty ? 0 : s.reduce(0, +) / Double(s.count) * 1000
                     report += String(format: "resize bench %@: %d steps, document %.0f pt, step p50 %.1f ms p95 %.1f ms worst %.0f ms mean %.1f ms (%.0f fps), %d over 18 ms, %d over 33 ms\n",
                                      label, s.count, height, pct(0.5), pct(0.95), (s.last ?? 0) * 1000, mean, mean > 0 ? 1000 / mean : 0, over60, over)
-                    report += "body runs per step (\(label)): " + BodyCount.counts.sorted { $0.value > $1.value }
-                        .map { "\($0.key) \(String(format: "%.1f", Double($0.value) / Double(max(1, s.count))))" }.joined(separator: ", ") + "\n"
                     next()
                     return
                 }
@@ -6323,13 +6287,11 @@ enum SelectBench {
         let r = Run()
         let ids = Array(model.shownIDs.prefix(60))
         guard !ids.isEmpty else { done("select bench: no photos\n"); return }
-        BodyCount.counts = [:]
+
         func step(_ i: Int) {
             guard i < count else {
                 func pct(_ p: Double) -> Double { let s = r.total.sorted(); return s.isEmpty ? 0 : s[min(s.count - 1, Int(Double(s.count) * p))] * 1000 }
-                done(String(format: "select bench: %d clicks, until drawn p50 %.1f ms p95 %.1f ms worst %.1f ms\n", count, pct(0.5), pct(0.95), (r.total.max() ?? 0) * 1000)
-                    + "body runs per click: " + BodyCount.counts.sorted { $0.value > $1.value }
-                        .map { "\($0.key) \(String(format: "%.1f", Double($0.value) / Double(max(1, count))))" }.joined(separator: ", ") + "\n")
+                done(String(format: "select bench: %d clicks, until drawn p50 %.1f ms p95 %.1f ms worst %.1f ms\n", count, pct(0.5), pct(0.95), (r.total.max() ?? 0) * 1000))
                 return
             }
             let t0 = CACurrentMediaTime()
