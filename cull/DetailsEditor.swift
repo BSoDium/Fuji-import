@@ -18,7 +18,7 @@ final class DetailDrafts: ObservableObject {
     /// Photos and selections whose details are being edited, rather than only shown.
     @Published private var editing: Set<String> = []
     /// The draft of the photo shown before each change to it, newest last, for ⌘Z.
-    private var history: [PropertyDraft] = []
+    private var history: [(draft: PropertyDraft, editing: Bool)] = []
 
     nonisolated static func key(folder: String, ids: [String]) -> String { ([folder] + ids.sorted()).joined(separator: "\n") }
     private func key(_ d: PropertyDraft) -> String { Self.key(folder: d.folder, ids: d.ids) }
@@ -62,12 +62,11 @@ final class DetailDrafts: ObservableObject {
     }
 
     /// Call with the draft as it is, before changing it.
-    func remember(_ d: PropertyDraft) { if history.last != d { history.append(d) } }
+    func remember(_ d: PropertyDraft) { if history.last?.draft != d { history.append((d, editing.contains(key(d)))) } }
     var canUndo: Bool { !history.isEmpty }
     func undo() {
-        guard saving == nil, let d = history.popLast() else { return }
-        // A draft taken back by Cancel was being edited.
-        if d.hasEdits || !d.added.isEmpty { editing.insert(key(d)) }
+        guard saving == nil, let (d, wasEditing) = history.popLast() else { return }
+        if wasEditing { editing.insert(key(d)) }      // Cancel had ended it
         self[d.folder, d.ids] = d
     }
 
