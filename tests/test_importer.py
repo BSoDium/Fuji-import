@@ -620,6 +620,32 @@ class Sony(Importer):
         self.assertIn(f"its last photo in the camera should still be 100-0003, {at(T0)} and its last clip C0002, {at(T0 + 3720)}",
                       notes[-1][1])
 
+    def test_video_folder_names_match_without_case(self):
+        self.sony_card(photos=False)
+        os.rename(self.vols / "CARD/PRIVATE/M4ROOT/CLIP", self.vols / "CARD/PRIVATE/M4ROOT/clip")
+        os.rename(self.vols / "CARD/PRIVATE/M4ROOT", self.vols / "CARD/PRIVATE/m4root")
+        self.assertEqual(sorted(p.name for p, _, _ in self.f.card_files(self.vols / "CARD", self.f.load_config())),
+                         ["C0001.MP4", "C0002.MP4"])
+
+    def test_unreadable_video_folder_keeps_the_photos(self):
+        self.sony_card()
+        real = Path.iterdir
+        def iterdir(path):
+            if path.name == "M4ROOT":
+                raise PermissionError("no")
+            return real(path)
+        with unittest.mock.patch.object(Path, "iterdir", iterdir):
+            roots = [r.name for r in self.f.media_roots(self.vols / "CARD")]
+        self.assertEqual(roots, ["DCIM"])
+
+    def test_toy_camera_photos_are_not_clips(self):
+        d = self.vols / "CARD/SPIDCIM/100PHOTO"
+        d.mkdir(parents=True)
+        self.photo(d, "PICT0001.JPG")
+        info = self.f.card_info(self.vols / "CARD", self.f.load_config())
+        self.assertIsNone(info.get("last_clip"))
+        self.assertFalse(info.get("clips"))
+
     def test_photo_only_card_says_photos_only(self):
         self.photo(self.card(folder="100MSDCF"), "DSC00001.ARW")
         self.run_app()

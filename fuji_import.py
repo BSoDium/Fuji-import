@@ -701,7 +701,7 @@ def removable(vol):
 
 def video_only_layout(vol):
     """Camera video folders (Sony XAVC or MP4, AVCHD), as a camera used only for video can leave a card."""
-    return any((vol / Path(*d[:2])).is_dir() for d in MEDIA_DIRS[1:])
+    return any(find_dir(vol, d[:2]) for d in MEDIA_DIRS[1:])
 
 
 def dcim_like(name):
@@ -712,12 +712,28 @@ def media_roots(card):
     """Where a card keeps its media: DCIM, and any other top-level folder named like it (a Kodak Charmera also has
     SPIDCIM, or SPI DCIM on other firmware; found by name, case and spaces aside), then the video folders of cameras
     that keep clips outside DCIM (Sony XAVC and MP4, AVCHD)."""
+    card = Path(card)
     try:
-        card = Path(card)
         roots = sorted(d for d in card.iterdir() if d.is_dir() and not d.name.startswith(".") and dcim_like(d.name))
-        return roots + [card / Path(*d) for d in MEDIA_DIRS[1:] if (card / Path(*d)).is_dir()]
     except OSError:
         return []
+    for d in MEDIA_DIRS[1:]:
+        found = find_dir(card, d)                   # one unreadable video folder must not hide the photos
+        if found:
+            roots.append(found)
+    return roots
+
+
+def find_dir(base, parts):
+    """base/parts, each folder matched by name without regard to case (a card read on a case-sensitive disk)."""
+    try:
+        for part in parts:
+            base = next((c for c in Path(base).iterdir() if c.is_dir() and c.name.upper() == part), None)
+            if base is None:
+                return None
+        return base
+    except OSError:
+        return None
 
 
 def flat_media(dcim):
@@ -938,13 +954,15 @@ def card_info(card, cfg):
     # What to check in the camera's playback: the last photo in DCIM, or for a card with only video, the last clip.
     def top(f, n=1):
         return tuple(p.upper() for p in f[0].relative_to(card).parts[:n])
-    shown = [f for f in files if top(f) == ("DCIM",)] or \
+    def in_dcim(f):
+        return dcim_like(top(f)[0])
+    shown = [f for f in files if in_dcim(f)] or \
         [f for f in files if top(f, 3) != ("PRIVATE", "M4ROOT", "SUB")]       # proxies are not in playback
-    clips = bool(shown) and top(shown[0]) != ("DCIM",)
+    clips = bool(shown) and not in_dcim(shown[0])
     frames = sorted({(src.parent.name, src.stem): src for src, _, _ in shown}.items())
     # Photos and clips on one card: the last clip too, since a clip taken later doesn't change the last photo (and
     # many cameras play back stills and video apart).
-    video = [] if clips else [f for f in files if top(f) != ("DCIM",) and top(f, 3) != ("PRIVATE", "M4ROOT", "SUB")]
+    video = [] if clips else [f for f in files if not in_dcim(f) and top(f, 3) != ("PRIVATE", "M4ROOT", "SUB")]
     last_clip = max(video, key=lambda f: (f[2].st_mtime, f[0].name), default=None)
     disk = info.get("ParentWholeDisk")
     hw = hardware_serial(disk) if disk else None
@@ -1551,7 +1569,7 @@ def clear_waiting():
     try:
         with status_db() as data:
             for e in data["cards"].values():
-                if e.get("phase") == "waiting" and not (Path(e.get("mount", "")) / "DCIM").is_dir():
+                if e.get("phase") == "waiting" and not media_roots(e.get("mount", "")):
                     e["phase"], e["title"], e["detail"] = "inserted", "", ""
     except Exception as ex:
         log(f"status not written: {ex}")
