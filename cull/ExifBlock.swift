@@ -423,19 +423,66 @@ struct JPEGFile {
         if delta != 0 { fixFirstPictureSize(by: delta) }
     }
 
+    /// Takes properties out of an XMP packet, whether written as attributes or as elements. Works on the bytes in one pass
+    /// per name: a camera's packet is mostly spaces (12 KB on an X-T4), where a regular expression takes minutes.
     private static func strip(_ names: [String], from packet: [UInt8]) -> [UInt8] {
-        guard !names.isEmpty, var s = String(bytes: packet, encoding: .utf8) else { return packet }
-        for n in names {
-            for pattern in ["\\s+\(n)\\s*=\\s*(\"[^\"]*\"|'[^']*')", "(?s)<\(n)(\\s[^>]*)?/>", "(?s)<\(n)(\\s[^>]*)?>.*?</\(n)>"] {
-                s = s.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
+        var b = packet
+        func isSpace(_ c: UInt8) -> Bool { c == 0x20 || (0x09...0x0D).contains(c) }
+        func skipSpaces(_ from: Int) -> Int {
+            var i = from
+            while i < b.count, isSpace(b[i]) { i += 1 }
+            return i
+        }
+        func find(_ what: [UInt8], from: Int) -> Int? {
+            guard from >= 0, b.count >= what.count, from <= b.count - what.count else { return nil }
+            return (from...(b.count - what.count)).first { i in b[i] == what[0] && b[i..<(i + what.count)].elementsEqual(what) }
+        }
+        /// Where the attribute whose name ends at `end` ends, its value included.
+        func attribute(_ end: Int) -> Int? {
+            var i = skipSpaces(end)
+            guard i < b.count, b[i] == UInt8(ascii: "=") else { return nil }
+            i = skipSpaces(i + 1)
+            guard i < b.count, b[i] == UInt8(ascii: "\"") || b[i] == UInt8(ascii: "'") else { return nil }
+            return b[(i + 1)...].firstIndex(of: b[i]).map { $0 + 1 }
+        }
+        /// Where the element whose name ends at `end` ends, its closing tag included.
+        func element(_ end: Int, _ name: [UInt8]) -> Int? {
+            guard end < b.count, isSpace(b[end]) || b[end] == UInt8(ascii: "/") || b[end] == UInt8(ascii: ">") else { return nil }
+            var i = end, quote: UInt8?
+            while i < b.count {
+                if let q = quote { if b[i] == q { quote = nil } }
+                else if b[i] == UInt8(ascii: "\"") || b[i] == UInt8(ascii: "'") { quote = b[i] }
+                else if b[i] == UInt8(ascii: ">") { break }
+                i += 1
+            }
+            guard i < b.count else { return nil }
+            if b[i - 1] == UInt8(ascii: "/") { return i + 1 }
+            guard let close = find(Array("</".utf8) + name, from: i) else { return nil }
+            let last = skipSpaces(close + 2 + name.count)
+            return last < b.count && b[last] == UInt8(ascii: ">") ? last + 1 : nil
+        }
+        for name in names.map({ Array($0.utf8) }) {
+            var from = 1
+            while let at = find(name, from: from) {
+                from = at + name.count
+                if b[at - 1] == UInt8(ascii: "<"), let end = element(from, name) {
+                    b.removeSubrange((at - 1)..<end)
+                    from = max(1, at - 1)
+                } else if isSpace(b[at - 1]), let end = attribute(from) {
+                    var start = at - 1
+                    while start > 0, isSpace(b[start - 1]) { start -= 1 }
+                    b.removeSubrange(start..<end)
+                    from = max(1, start)
+                }
             }
         }
         // The packet keeps its length, with spaces before its end mark, where XMP keeps its spare room.
-        let missing = packet.count - s.utf8.count
-        if missing > 0, let end = s.range(of: "<?xpacket end", options: .backwards) {
-            s.insert(contentsOf: String(repeating: " ", count: missing), at: end.lowerBound)
+        let mark = Array("<?xpacket end".utf8)
+        if b.count < packet.count, var end = find(mark, from: 0) {
+            while let next = find(mark, from: end + 1) { end = next }
+            b.insert(contentsOf: [UInt8](repeating: 0x20, count: packet.count - b.count), at: end)
         }
-        return Array(s.utf8)
+        return b
     }
 
     private mutating func fixFirstPictureSize(by delta: Int) {

@@ -1321,13 +1321,17 @@ test("exif block: a photo with no tags gets them, and undo gives back the very s
 test("exif block: a second copy in XMP goes, the rest of the XMP stays") {
     let url = tempDir("xmp").appendingPathComponent("IMG_0005.JPG")
     try cameraJPEG(url)
-    let xmp = "http://ns.adobe.com/xap/1.0/\0<?xpacket begin=\"\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?><x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description rdf:about=\"\" xmlns:tiff=\"http://ns.adobe.com/tiff/1.0/\" xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\" tiff:Make=\"Old\" xmp:Rating=\"3\"><tiff:Model>Older</tiff:Model></rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end=\"w\"?>"
+    let xmp = "http://ns.adobe.com/xap/1.0/\0<?xpacket begin=\"\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?><x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description rdf:about=\"\" xmlns:tiff=\"http://ns.adobe.com/tiff/1.0/\" xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\" tiff:Make=\"Old\" xmp:Rating=\"3\"><tiff:Model>Older</tiff:Model><dc:creator xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><rdf:Seq><rdf:li>Someone</rdf:li></rdf:Seq></dc:creator><exif:FNumber xmlns:exif='http://ns.adobe.com/exif/1.0/'/><tiff:ModelNote xmlns:n=\"a>b\">kept</tiff:ModelNote></rdf:Description></rdf:RDF></x:xmpmeta>" + String(repeating: String(repeating: " ", count: 99) + "\n", count: 118) + "<?xpacket end=\"w\"?>"     // spare room, as an X-T4 leaves
     var d = try Data(contentsOf: url)
     let n = xmp.utf8.count + 2, at = 4 + Int(d[4]) << 8 + Int(d[5])
     d.insert(contentsOf: [0xFF, 0xE1, UInt8(n >> 8), UInt8(n & 0xFF)] + Array(xmp.utf8), at: at)
     try d.write(to: url)
-    try ExifTags.write(url, set: [.make: .text("Kodak"), .model: .text("Charmera")])
+    let size = d.count, start = Date()
+    try ExifTags.write(url, set: [.make: .text("Kodak"), .model: .text("Charmera"), .artist: .text("Ann"), .aperture: .number(4)])
+    check(Date().timeIntervalSince(start) < 2, "the spare room doesn't slow it down: \(Date().timeIntervalSince(start)) s")
     let now = try Data(contentsOf: url)
+    check(["Someone", "dc:creator", "exif:FNumber"].allSatisfy { now.range(of: Data($0.utf8)) == nil } && now.range(of: Data("kept</tiff:ModelNote>".utf8)) != nil, "whole elements go, one with a longer name stays")
+    check(now.count - size < 200, "the packet keeps its length: \(now.count - size) bytes more")
     check(ExifTags.read(url)?.make == "Kodak" && ExifTags.read(url)?.model == "Charmera", "the new names are read")
     check(now.range(of: Data("tiff:Make=".utf8)) == nil && now.range(of: Data("Older".utf8)) == nil && now.range(of: Data("xmp:Rating=\"3\"".utf8)) != nil, "only those names went")
 }
