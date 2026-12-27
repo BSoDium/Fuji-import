@@ -701,7 +701,7 @@ test("focus point: normalised, rotated with the photo, ignored when missing or o
     let d: [String: Any] = ["FocusPixel": [NSNumber(value: 1560), NSNumber(value: 1040)]]
     check(FocusPoint.normalised(makerFuji: d, width: 6240, height: 4160, orientation: 1) == CGPoint(x: 0.25, y: 0.25), "upright")
     check(FocusPoint.normalised(makerFuji: d, width: 6240, height: 4160, orientation: 6) == CGPoint(x: 0.75, y: 0.25), "rotated cw")
-    check(FocusPoint.normalised(makerFuji: ["4145": "3120 2080"], width: 6240, height: 4160, orientation: 1) == CGPoint(x: 0.5, y: 0.5), "by number, as text")
+    check(FocusPoint.normalised(makerFuji: ["4131": "3120 2080"], width: 6240, height: 4160, orientation: 1) == CGPoint(x: 0.5, y: 0.5), "by number, as text")
     check(FocusPoint.normalised(makerFuji: ["FocusPixel": [9000, 10]], width: 6240, height: 4160, orientation: 1) == nil, "outside")
     check(FocusPoint.normalised(makerFuji: [:], width: 6240, height: 4160, orientation: 1) == nil, "missing")
     check(FocusPoint.normalised(makerFuji: nil, width: 6240, height: 4160, orientation: 1) == nil, "no maker note")
@@ -732,6 +732,43 @@ test("focus area from ImageIO's {ExifAux} AFInfo, as read from a real X-T4 RAF")
     check(centre.map { near($0.center, 0.5001603, 0.4997596) } == true, "camera JPEG, centre point: \(String(describing: centre))")
     let portrait = FocusPoint.area(exifAux: ["AFInfo": ["0.6847757", "0.3699519", "0.05", "0.05", "f"]], orientation: 8)
     check(portrait.map { near($0.center, 0.3949519, 1 - 0.7097757) } == true, "camera JPEG, portrait: \(String(describing: portrait))")
+}
+
+/// A JPEG that holds only an Exif block with a Fujifilm maker note carrying the given tags (type 3 or 4, inline values).
+func fujiJPEG(_ tags: [(tag: Int, type: Int, value: Int)]) -> Data {
+    func le16(_ v: Int) -> [UInt8] { [UInt8(v & 0xFF), UInt8((v >> 8) & 0xFF)] }
+    func le32(_ v: Int) -> [UInt8] { le16(v & 0xFFFF) + le16(v >> 16) }
+    func be16(_ v: Int) -> [UInt8] { [UInt8((v >> 8) & 0xFF), UInt8(v & 0xFF)] }
+    // Maker note: "FUJIFILM", IFD offset 12, then the entries (little endian, offsets from the note's start).
+    var note = Array("FUJIFILM".utf8) + le32(12) + le16(tags.count)
+    for t in tags { note += le16(t.tag) + le16(t.type) + le32(1) + le32(t.value) }
+    note += le32(0)
+    // TIFF (big endian "MM"): IFD0 at 8 with the Exif pointer, the Exif IFD at 26 with the maker note.
+    func be32(_ v: Int) -> [UInt8] { be16(v >> 16) + be16(v & 0xFFFF) }
+    var tiff: [UInt8] = [0x4D, 0x4D, 0, 0x2A] + be32(8)
+    tiff += be16(1) + be16(0x8769) + be16(4) + be32(1) + be32(26) + be32(0)
+    tiff += be16(1) + be16(0x927C) + be16(7) + be32(note.count) + be32(44) + be32(0)
+    tiff += note
+    let body: [UInt8] = Array("Exif".utf8) + [0, 0] + tiff
+    return Data([0xFF, 0xD8, 0xFF, 0xE1] + be16(body.count + 2) + body + [0xFF, 0xD9])
+}
+
+test("focus trust: read from the Fujifilm maker note, never claiming more than the camera recorded") {
+    func trust(_ tags: [(tag: Int, type: Int, value: Int)]) -> FocusTrust? { FujiMakerNote.context(from: fujiJPEG(tags))?.trust }
+    check(trust([(0x1021, 3, 0), (0x102D, 4, 0x001)]) == .exact, "AF-S single point")
+    check(trust([(0x1021, 3, 0), (0x102D, 4, 0x002)]) == .approximate, "AF-C")
+    check(trust([(0x1021, 3, 0), (0x102D, 4, 0x101)]) == .approximate, "zone")
+    check(trust([(0x1021, 3, 0), (0x102D, 4, 0x201)]) == .approximate, "wide/tracking")
+    check(trust([(0x1021, 3, 0), (0x102D, 4, 0x001), (0x4100, 3, 1)]) == .approximate, "a face detected")
+    check(trust([(0x1021, 3, 1), (0x102D, 4, 0x000)]) == .manual, "manual focus")
+    check(trust([(0x102D, 4, 0x000)]) == .manual, "manual by the settings alone")
+    check(trust([(0x1000, 3, 5)]) == .unknown, "no focus tags")
+    check(FujiMakerNote.context(from: Data([0xFF, 0xD8, 0xFF, 0xD9])) == nil, "no Exif")
+    check(FujiMakerNote.context(from: Data()) == nil, "empty")
+    check(FujiMakerNote.context(from: Data(fujiJPEG([(0x1021, 3, 0)]).prefix(60))) == nil, "cut short")
+    let c = FujiMakerNote.context(from: fujiJPEG([(0x1021, 3, 0), (0x102D, 4, 0x201)]))
+    check(c?.summary == "AF-S, wide/tracking", "summary: \(String(describing: c?.summary))")
+    check(FocusArea(center: .zero, size: nil, context: nil).trust == .unknown, "no context")
 }
 
 // MARK: - Sync summary and formatting
@@ -1061,6 +1098,84 @@ test("scroll thumb: position follows the offset and stays inside the view") {
     let top = ScrollThumb.center(offset: 0, content: 4000, view: 800), bottom = ScrollThumb.center(offset: 3200, content: 4000, view: 800)
     check(abs(top - 80) < 0.01 && abs(bottom - 720) < 0.01, "ends: \(top) \(bottom)")
     check(ScrollThumb.center(offset: 0, content: 400_000, view: 800) == 14, "minimum thumb length")
+}
+
+test("tone: steps stay in range, round cleanly, and a neutral tone isn't stored") {
+    var t = Tone()
+    check(t.isNeutral, "starts neutral")
+    for _ in 0..<3 { t = t.nudged(.shadows, 1) }
+    check(t.shadows == 0.3, "three steps are 0.3, got \(t.shadows)")
+    for _ in 0..<30 { t = t.nudged(.shadows, 1) }
+    check(t.shadows == 1, "capped at 1")
+    check(Tone().nudged(.highlights, 1).isNeutral, "highlights can't go above neutral")
+    check(Tone().nudged(.highlights, -1).highlights == -0.1, "highlights pull down")
+    check(Tone().nudged(.exposure, -1).exposure == -0.25, "exposure steps a quarter EV")
+    check(Tone().nudged(.exposure, -1).nudged(.exposure, 1).isNeutral, "up and down returns to neutral")
+    check(Tone().nudged(.exposure, 1).describe(.exposure) == "Exposure +0.25 EV", Tone().nudged(.exposure, 1).describe(.exposure))
+    check(Tone.presets.map { $0.name } == ["Night", "Underexposed", "Overexposed", "Backlit"], "four presets")
+    for preset in Tone.presets {
+        let (name, p) = (preset.name, preset.tone)
+        check(!p.isNeutral && p.highlights <= 0, "\(name) is a real fix")
+        check(Tone.Adjust.allCases.allSatisfy { Tone.range($0).contains(p.value($0)) }, "\(name) stays in range")
+        check(p.presetName == name, "\(name) is recognised")
+    }
+    check(Tone.presets[0].tone.setting(.shadows, to: 0.3).presetName == nil, "a moved slider leaves the preset")
+    check(Tone().setting(.exposure, to: 9).exposure == 2 && Tone().setting(.highlights, to: 0.5).isNeutral, "sliders stay in range")
+    check(Tone().setting(.shadows, to: 0.123456).shadows == 0.12, "slider values round to hundredths")
+}
+
+/// A made-up picture of grey values for Auto: `n` pixels with the given darkest, middle and lightest values.
+func lumaSet(dark: Double, mid: Double, bright: Double, n: Int = 1000) -> [UInt8] {
+    (0..<n).map { i in
+        let f = Double(i) / Double(n - 1)
+        let v = f < 0.5 ? dark + (mid - dark) * f * 2 : mid + (bright - mid) * (f - 0.5) * 2
+        return UInt8(min(max(v * 255, 0), 255).rounded())
+    }
+}
+
+test("tone: auto brightens a dark frame, pulls a bright one down, leaves an even one alone") {
+    let even = Tone.auto(luma: lumaSet(dark: 0.12, mid: 0.42, bright: 0.9))
+    check(even.isNeutral, "an even frame needs nothing: \(even)")
+    let dark = Tone.auto(luma: lumaSet(dark: 0.0, mid: 0.12, bright: 0.5))
+    check(dark.exposure > 0.3 && dark.shadows > 0, "a dark frame is brightened and lifted: \(dark)")
+    let bright = Tone.auto(luma: lumaSet(dark: 0.5, mid: 0.8, bright: 1.0))
+    check(bright.exposure < 0 && bright.highlights < 0, "a bright frame comes down: \(bright)")
+    let flat = Tone.auto(luma: lumaSet(dark: 0.35, mid: 0.45, bright: 0.6))
+    check(flat.contrast > 0, "a flat frame gets contrast: \(flat)")
+    check(Tone.auto(luma: []).isNeutral, "nothing to look at")
+    check(Tone.Adjust.allCases.allSatisfy { Tone.range($0).contains(dark.value($0)) }, "inside the sliders' ranges")
+}
+
+test("viewfinder: the readout says what a camera's does") {
+    check(Viewfinder.shutter(1.0 / 250) == "1/250" && Viewfinder.shutter(2) == "2\"" && Viewfinder.shutter(0.5) == "1/2" && Viewfinder.shutter(1.3) == "1.3\"", "shutter")
+    check(Viewfinder.aperture(5.6) == "F5.6" && Viewfinder.aperture(8) == "F8", "aperture")
+    check(Viewfinder.iso(400) == "ISO 400" && Viewfinder.focal(23.0) == "23MM" && Viewfinder.focal(15.9) == "16MM", "iso, focal length")
+    check(Viewfinder.bias(0) == "±0" && Viewfinder.bias(0.67) == "+0.7" && Viewfinder.bias(-1.33) == "-1.3" && Viewfinder.bias(0.02) == "±0", "bias in thirds")
+    check(Viewfinder.biasTick(0) == 9 && Viewfinder.biasTick(-3) == 0 && Viewfinder.biasTick(3) == 18 && Viewfinder.biasTick(4) == nil, "scale position")
+    check(Viewfinder.exposure(ShotData(shutter: 0.004, aperture: 5.6, iso: 800)) == ["1/250", "F5.6", "ISO 800"], "order")
+    check(Viewfinder.exposure(ShotData(aperture: 2)) == ["F2"] && ShotData().isEmpty, "missing values are left out")
+    check(Viewfinder.focusMode(FocusContext()) == "AF-S", "single point")
+    check(Viewfinder.focusMode(FocusContext(continuous: true, areaMode: 2)) == "AF-C WIDE", "wide tracking")
+    check(Viewfinder.focusMode(FocusContext(manual: true)) == "MF", "manual")
+    check(Viewfinder.focusMode(FocusContext(known: false)) == nil && Viewfinder.focusMode(nil) == nil, "unknown says nothing")
+}
+
+test("tone store: kept per folder in its own file, never in the marks file") {
+    let dir = runRoot.appendingPathComponent("tone-test")
+    try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+    let store = ToneStore(url: dir.appendingPathComponent("tone.json"))
+    let a = dir.appendingPathComponent("A"), b = dir.appendingPathComponent("B")
+    try store.save(["x": Tone.presets[0].tone], for: a)
+    try store.save(["y": Tone().nudged(.exposure, 1)], for: b)
+    check(store.load(for: a)["x"] == Tone.presets[0].tone && store.load(for: a)["y"] == nil, "folder A")
+    check(store.load(for: b)["y"]?.exposure == 0.25, "folder B")
+    try store.save([:], for: a)
+    check(store.load(for: a).isEmpty && !store.load(for: b).isEmpty, "clearing A leaves B")
+    check(!fm.fileExists(atPath: dir.appendingPathComponent("marks.json").path), "no marks file touched")
+    try Data("not json".utf8).write(to: store.url)
+    var threw = false
+    do { try store.save(["x": Tone.presets[0].tone], for: a) } catch { threw = true }
+    check(threw, "a damaged file is not written over")
 }
 
 try? fm.removeItem(at: runRoot)
