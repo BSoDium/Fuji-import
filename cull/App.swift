@@ -511,7 +511,8 @@ final class CullModel: ObservableObject {
     /// Snapshot runs share the installed app's settings: what they switch for a picture isn't kept.
     nonisolated static let keepsSettings = ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT"] == nil
     /// The grid's width while the details panel is closed (see GridPane), kept across full screen.
-    @Published var gridSettledWidth: CGFloat = 0
+    // Not @Published: it is written on every step of a window resize, and publishing it made the whole window (toolbar, status bar, panel) run its bodies again and lay out twice per step.
+    var gridSettledWidth: CGFloat = 0
     @Published var status = ""
     /// The last arrow key was an auto-repeat (a key held down): the grid then follows the selection without animating
     /// each step, which would lag behind a fast run of them. Not published: only read when the selection changes.
