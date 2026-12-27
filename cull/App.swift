@@ -1069,8 +1069,12 @@ final class CullModel: ObservableObject {
 
     /// A click on a tile, as in the Finder: alone it selects that photo; ⌘ adds it to the selection or takes it out;
     /// Shift selects everything from where the selection started to it.
+    /// When the last click on a photo was: the grid doesn't scroll for a selection a click made (the photo is on screen).
+    var lastClickAt: CFTimeInterval = 0
+
     func click(_ id: String) {
         guard !marqueeActive else { return }      // the end of a drag over the grid, not a click
+        lastClickAt = CACurrentMediaTime()
         arrowRepeating = false
         let mods = NSEvent.modifierFlags
         if mods.contains(.command) {
@@ -2846,6 +2850,9 @@ struct GridPane: View {
                 // Animated for a step to a nearby photo only: an animated scroll to a far row of the lazy grid stops short.
                 .onChange(of: model.selection) { old, new in
                     guard !model.marqueeActive else { return }     // the drag is choosing; the grid stays put
+                    // A click is on a photo already on screen: asking a lazy grid to scroll to it works out where every row above
+                    // it is, which was most of what a click cost.
+                    guard CACurrentMediaTime() - model.lastClickAt > 0.1 else { return }
                     DispatchQueue.main.async {
                         guard let a = anchor(in: model.sections(cols: cols)) else { return }
                         let ids = model.shownIDs
@@ -6316,10 +6323,13 @@ enum SelectBench {
         let r = Run()
         let ids = Array(model.shownIDs.prefix(60))
         guard !ids.isEmpty else { done("select bench: no photos\n"); return }
+        BodyCount.counts = [:]
         func step(_ i: Int) {
             guard i < count else {
                 func pct(_ p: Double) -> Double { let s = r.total.sorted(); return s.isEmpty ? 0 : s[min(s.count - 1, Int(Double(s.count) * p))] * 1000 }
-                done(String(format: "select bench: %d clicks, until drawn p50 %.1f ms p95 %.1f ms worst %.1f ms\n", count, pct(0.5), pct(0.95), (r.total.max() ?? 0) * 1000))
+                done(String(format: "select bench: %d clicks, until drawn p50 %.1f ms p95 %.1f ms worst %.1f ms\n", count, pct(0.5), pct(0.95), (r.total.max() ?? 0) * 1000)
+                    + "body runs per click: " + BodyCount.counts.sorted { $0.value > $1.value }
+                        .map { "\($0.key) \(String(format: "%.1f", Double($0.value) / Double(max(1, count))))" }.joined(separator: ", ") + "\n")
                 return
             }
             let t0 = CACurrentMediaTime()
