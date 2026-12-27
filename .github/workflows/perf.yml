@@ -31,7 +31,8 @@ jobs:
           base=$(git merge-base origin/main HEAD)
           git worktree add --detach "$RUNNER_TEMP/before" "$base"
           cd "$RUNNER_TEMP/before"
-          for c in $(git log --reverse --format=%H --grep='^Bench:' "$base..$GITHUB_SHA"); do git cherry-pick "$c"; done
+          for c in $(git log --reverse --format=%H --grep='^Bench:' "$base..$GITHUB_SHA"); do git cherry-pick -X theirs "$c" || { echo "could not apply $c"; git cherry-pick --abort; }; done
+          git -C "$GITHUB_WORKSPACE" show "$GITHUB_SHA:cull/perf.sh" > cull/perf.sh
           cull/build.sh
       - name: Timings
         run: |
