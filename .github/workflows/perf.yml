@@ -29,6 +29,10 @@ jobs:
         run: |
           git config user.email ci@example.invalid; git config user.name ci
           base=$(git merge-base origin/main HEAD)
+          # On a branch stacked on the resize branch, "before" is that branch's head, not main.
+          if [ "${{ github.head_ref }}" != "claude/project-thread-jye3e4" ] && git rev-parse -q --verify origin/claude/project-thread-jye3e4 >/dev/null; then
+            base=$(git merge-base origin/claude/project-thread-jye3e4 HEAD)
+          fi
           git worktree add --detach "$RUNNER_TEMP/before" "$base"
           cd "$RUNNER_TEMP/before"
           for c in $(git log --reverse --format=%H --grep='^Bench:' "$base..$GITHUB_SHA"); do git cherry-pick -X theirs "$c" || { echo "could not apply $c"; git cherry-pick --abort; }; done
