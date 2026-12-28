@@ -1328,6 +1328,8 @@ final class CullModel: ObservableObject {
             guard let url = photo(id)?.jpeg else { continue }
             measuring.insert(id)
             measureQueue.addOperation { [weak self] in
+                // The decoding takes the cores the scrolling needs: it waits for the grid to be still.
+                while ScrubState.isScrolling { Thread.sleep(forTimeInterval: 0.1) }
                 let v = FullImages.sharpness(url, raw: self?.photo(id)?.raw)
                 DispatchQueue.main.async {
                     guard let self else { return }
@@ -2625,7 +2627,7 @@ final class ScrubState {
     /// When the grid last moved, and whether it is moving now (it moved within the last 0.3 s): work that would redraw the
     /// grid waits for it to be still, as it does for a window being resized.
     nonisolated(unsafe) static var lastMoved: CFTimeInterval = 0
-    static var isScrolling: Bool { CACurrentMediaTime() - lastMoved < 0.3 }
+    nonisolated static var isScrolling: Bool { CACurrentMediaTime() - lastMoved < 0.3 }
     @ObservationIgnored let pinned = ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT_SCRUB"] != nil
 
     /// Shown while the person scrolls (wheel, trackpad, scroll bar), not while the grid scrolls itself to follow the
