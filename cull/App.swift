@@ -2919,9 +2919,12 @@ struct GridPane: View {
         }
     }
 
+    // EXPERIMENT (to be reverted): upper bound for what per-tile selection could gain.
+    private static let experimentNoSel = ProcessInfo.processInfo.environment["FUJI_CULL_NOGRIDSEL"] != nil
+
     @ViewBuilder private func tileView(_ entry: Stacks.Entry) -> some View {
         if let p = model.photo(entry.id) {
-            Tile(photo: p, mark: model.marks[p.id], selected: model.isSelected(p.id),
+            Tile(photo: p, mark: model.marks[p.id], selected: Self.experimentNoSel ? false : model.isSelected(p.id),
                  uploading: entry.photos.contains { id in model.photo(id).map(model.isUploading) ?? false },
                  hint: model.hints[p.id],
                  cloud: SyncSummary.worst(entry.photos.compactMap { model.cloud[$0] }),
