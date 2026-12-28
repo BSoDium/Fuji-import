@@ -29,6 +29,10 @@ jobs:
         run: |
           git config user.email ci@example.invalid; git config user.name ci
           base=$(git merge-base origin/main HEAD)
+          # On a branch stacked on the resize branch, "before" is that branch's head, not main.
+          if [ "${{ github.head_ref }}" != "claude/project-thread-jye3e4" ] && git rev-parse -q --verify origin/claude/project-thread-jye3e4 >/dev/null; then
+            base=$(git merge-base origin/claude/project-thread-jye3e4 HEAD)
+          fi
           git worktree add --detach "$RUNNER_TEMP/before" "$base"
           cd "$RUNNER_TEMP/before"
           for c in $(git log --reverse --format=%H --grep='^Bench:' "$base..$GITHUB_SHA"); do git cherry-pick -X theirs "$c" || { echo "could not apply $c"; git cherry-pick --abort; }; done
@@ -40,3 +44,9 @@ jobs:
           echo "== before"; cull/perf.sh "$(ls -d "$RUNNER_TEMP"/before/cull/build/*.app | head -n 1)" 1 | tee "$RUNNER_TEMP/before.txt"
           echo "== after";  cull/perf.sh "cull/build/Fuji Keep.app" 1 | tee "$RUNNER_TEMP/after.txt"
           { echo '### Resize timings'; echo '```'; echo before; cat "$RUNNER_TEMP/before.txt"; echo after; cat "$RUNNER_TEMP/after.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Selection and scroll on a bigger library, before and after
+        run: |
+          echo "== before"; PERF_COUNT=6000 cull/perf-select.sh "$(ls -d "$RUNNER_TEMP"/before/cull/build/*.app | head -n 1)" | tee "$RUNNER_TEMP/sel-before.txt"
+          echo "== after";  PERF_COUNT=6000 cull/perf-select.sh "cull/build/Fuji Keep.app" | tee "$RUNNER_TEMP/sel-after.txt"
+      - name: Profile selection
+        run: PROFILE=1 PERF_COUNT=6000 cull/perf-select.sh "cull/build/Fuji Keep.app" | sed -n '/main thread samples/,$p'
