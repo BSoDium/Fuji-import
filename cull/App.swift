@@ -1347,8 +1347,8 @@ final class CullModel: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
             guard let self else { return }
             self.flushScheduled = false
-            // Not while the window is being dragged: the grid redrawing for scores made it slower still. Next turn.
-            if NSApp.windows.contains(where: \.inLiveResize) { self.scheduleFlush(); return }
+            // Not while the window is being dragged or the grid is scrolling: the grid redrawing for scores made it slower still. Next turn.
+            if NSApp.windows.contains(where: \.inLiveResize) || ScrubState.isScrolling { self.scheduleFlush(); return }
             let batch = self.measured
             self.measured = [:]
             guard !batch.isEmpty else { return }
@@ -2622,6 +2622,10 @@ final class ScrubState {
     @ObservationIgnored var lastContent: CGFloat = 0
     /// The grid's, for the self-snapshot's report.
     static weak var current: ScrubState?
+    /// When the grid last moved, and whether it is moving now (it moved within the last 0.3 s): work that would redraw the
+    /// grid waits for it to be still, as it does for a window being resized.
+    nonisolated(unsafe) static var lastMoved: CFTimeInterval = 0
+    static var isScrolling: Bool { CACurrentMediaTime() - lastMoved < 0.3 }
     @ObservationIgnored let pinned = ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT_SCRUB"] != nil
 
     /// Shown while the person scrolls (wheel, trackpad, scroll bar), not while the grid scrolls itself to follow the
@@ -2646,6 +2650,7 @@ final class ScrubState {
 
     func update(offset: CGFloat, content: CGFloat, view: CGFloat, stamp: Int, key: Int, index make: () -> ScrubIndex) {
         guard view > 0, content > 0 else { return }
+        if abs(offset - lastOffset) > 0.5 { ScrubState.lastMoved = CACurrentMediaTime() }
         ScrubState.current = self; lastOffset = offset; lastContent = content
         if index?.stamp != stamp || index?.key != key { index = (stamp, key, make()) }
         // The row at the top edge. In points against the rows' own heights: the lazy grid's reported height is an
