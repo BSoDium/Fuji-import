@@ -6194,6 +6194,33 @@ enum ScrollBench {
     }
 }
 
+/// For development: FUJI_CULL_REFIT_CHECK=1 (with FUJI_CULL_SNAPSHOT, on the demo): opens the details panel, narrows the
+/// window, and says how many columns the grid had before, with the panel open and the window narrowed, and after Fit
+/// Photos to Window. After it the grid must have fewer columns than just before it.
+@MainActor
+enum RefitCheck {
+    static func run(window: NSWindow, model: CullModel, done: @escaping (String) -> Void) {
+        func width(_ w: Double) { var f = window.frame; f.size.width = w; window.setFrame(f, display: true) }
+        func later(_ s: Double, _ f: @escaping () -> Void) { DispatchQueue.main.asyncAfter(deadline: .now() + s, execute: f) }
+        width(1700)
+        later(2) {
+            NotificationCenter.default.post(name: SelfSnapshot.details, object: nil)
+            later(2.5) {
+                let wide = model.columns
+                width(1000)
+                later(2) {
+                    let narrowed = model.columns
+                    model.refit += 1
+                    later(2) {
+                        let refitted = model.columns
+                        done("refit check: \(wide) columns wide, \(narrowed) narrowed with the panel open, \(refitted) after Fit Photos to Window: \(refitted < narrowed ? "ok" : "FAIL, the grid kept its columns")\n")
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// For development: FUJI_CULL_RESIZE_BENCH=1 (with FUJI_CULL_SNAPSHOT, on the demo) first scrolls the grid through every
 /// row (so they are all laid out, as after a while of looking through a big folder), then drags the window's width
 /// back and forth between 900 and 1700 pt in 6 pt steps, and reports how long each step took until the window was
@@ -6482,6 +6509,12 @@ enum SelfSnapshot {
             if env["FUJI_CULL_ROUNDTRIP"] == "1", let model = CullModel.current {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                     RoundTrip.run(window: window, model: model) { r in report += r; done() }
+                }
+                return
+            }
+            if env["FUJI_CULL_REFIT_CHECK"] == "1", let model = CullModel.current {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    RefitCheck.run(window: window, model: model) { r in report += r; done() }
                 }
                 return
             }

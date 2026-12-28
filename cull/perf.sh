@@ -86,3 +86,10 @@ for b in "FUJI_CULL_SELECT_BENCH=80" "FUJI_CULL_SCROLL_BENCH=6"; do
     wait_for $! 120
     grep -h "select bench\|bench:" "$WORK/other.txt" 2>/dev/null || echo "(no report for $b)"
 done
+
+# Fit Photos to Window with the details panel open must lay the grid out for the window as it is.
+rm -rf "$WORK/home"; cp -Rp "$WORK/base" "$WORK/home"
+FUJI_CULL_HOME="$WORK/home" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT="$WORK/refit" FUJI_CULL_SNAPSHOT_QUIT=1 \
+    FUJI_CULL_SNAPSHOT_WIDTH=1700 FUJI_CULL_SNAPSHOT_HEIGHT=1000 FUJI_CULL_REFIT_CHECK=1 "$BIN" >"$WORK/refit.log" 2>&1 &
+wait_for $! 90
+grep -h "refit check" "$WORK/refit.txt" 2>/dev/null || echo "(no refit report)"
