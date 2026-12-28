@@ -59,6 +59,13 @@ struct CardStatus: Decodable, Equatable {
     }
 }
 
+/// Whether the window has nothing left to watch: every card in it is safe or uploaded, or there is none (the importer
+/// took a card back to "inserted" when it looked at it again, or its verdict aged out). A card still being copied or
+/// uploaded, one in line, or a problem keeps the window up.
+func nothingLeftToWatch(_ shown: [CardStatus]) -> Bool {
+    shown.allSatisfy { $0.phase == "safe" || $0.phase == "uploaded" }
+}
+
 func readStatus(_ url: URL = statusURL) -> [String: CardStatus] {
     guard let data = try? Data(contentsOf: url),
           let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -241,6 +248,7 @@ final class StatusCenter: NSObject, NSWindowDelegate {
             if isShowing, Set(last.filter { $0.value.shown(now: now, preview: false) }.keys) != shownIDs {
                 fill(last.values.filter { $0.shown(now: now, preview: false) })
             }
+            closeWhenUploaded()     // a window that was left with nothing in it (its cards aged out) goes too
         }
     }
 
@@ -270,8 +278,7 @@ final class StatusCenter: NSObject, NSWindowDelegate {
     /// Once every card in the window is uploaded there is nothing left to watch: it closes, after time to read the
     /// verdict (the notification and the live activity keep it). A problem, or anything still running, keeps it open.
     private func closeWhenUploaded() {
-        let finished = isShowing && !model.cards.isEmpty
-            && model.latest.allSatisfy { $0.phase == "safe" || $0.phase == "uploaded" }
+        let finished = isShowing && nothingLeftToWatch(model.latest)
         guard finished else {
             closing?.invalidate()
             closing = nil
