@@ -13,10 +13,9 @@ FUJI_CULL_HOME="$WORK/base" FUJI_CULL_DEMO=1 FUJI_CULL_DEMO_COUNT="$COUNT" FUJI_
     FUJI_CULL_SNAPSHOT_DELAY=$((COUNT / 20 + 40)) "$BIN" >"$WORK/warmup.log" 2>&1 &
 wait_for $! $((COUNT / 20 + 120))
 echo "library: $COUNT photos"
-for b in "FUJI_CULL_SELECT_BENCH=60" "FUJI_CULL_SELECT_BENCH=60 FUJI_CULL_NOGRIDSEL=1" "FUJI_CULL_SCROLL_BENCH=6"; do
-    echo "[$b]"
+for b in "FUJI_CULL_SELECT_BENCH=60" "FUJI_CULL_SCROLL_BENCH=6"; do
     rm -rf "$WORK/home"; cp -Rp "$WORK/base" "$WORK/home"
-    env $b FUJI_CULL_HOME="$WORK/home" FUJI_CULL_DEMO=1 FUJI_CULL_DEMO_COUNT="$COUNT" FUJI_CULL_SNAPSHOT_DELAY=12 FUJI_CULL_SNAPSHOT="$WORK/other" \
+    env "$b" FUJI_CULL_HOME="$WORK/home" FUJI_CULL_DEMO=1 FUJI_CULL_DEMO_COUNT="$COUNT" FUJI_CULL_SNAPSHOT_DELAY=12 FUJI_CULL_SNAPSHOT="$WORK/other" \
         FUJI_CULL_SNAPSHOT_QUIT=1 FUJI_CULL_SNAPSHOT_WIDTH=1360 FUJI_CULL_SNAPSHOT_HEIGHT=900 "$BIN" >"$WORK/other.log" 2>&1 &
     wait_for $! 150
     grep -h "select bench\|bulk bench\|bench:" "$WORK/other.txt" 2>/dev/null || echo "(no report for $b)"
