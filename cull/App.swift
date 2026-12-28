@@ -6207,7 +6207,7 @@ enum ScrollBench {
 /// For development: FUJI_CULL_SCORE_CHECK=1 (with FUJI_CULL_SNAPSHOT, on the demo) starts three flings in a row one second
 /// after launch, while the first scores are still being worked out, then waits for the scoring to finish and says how
 /// many frames of bursts got a score. Scores are held back while the grid scrolls, so this shows none went missing.
-enum ScoreCheck {
+@MainActor enum ScoreCheck {
     static func run(window: NSWindow, model: CullModel, done: @escaping (String) -> Void) {
         var log = ""
         func fling(_ n: Int) {
