@@ -48,3 +48,5 @@ jobs:
         run: |
           echo "== before"; PERF_COUNT=6000 cull/perf-select.sh "$(ls -d "$RUNNER_TEMP"/before/cull/build/*.app | head -n 1)" | tee "$RUNNER_TEMP/sel-before.txt"
           echo "== after";  PERF_COUNT=6000 cull/perf-select.sh "cull/build/Fuji Keep.app" | tee "$RUNNER_TEMP/sel-after.txt"
+      - name: Profile selection
+        run: PROFILE=1 PERF_COUNT=6000 cull/perf-select.sh "cull/build/Fuji Keep.app" | sed -n '/main thread samples/,$p'

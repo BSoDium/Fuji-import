@@ -20,3 +20,15 @@ for b in "FUJI_CULL_SELECT_BENCH=60" "FUJI_CULL_SCROLL_BENCH=6"; do
     wait_for $! 150
     grep -h "select bench\|bulk bench\|bench:" "$WORK/other.txt" 2>/dev/null || echo "(no report for $b)"
 done
+
+# One more run, sampled by the system profiler while many clicks and large selections are made (PROFILE=1).
+if [ "${PROFILE:-}" = 1 ]; then
+    rm -rf "$WORK/home"; cp -Rp "$WORK/base" "$WORK/home"
+    FUJI_CULL_SELECT_BENCH=400 FUJI_CULL_HOME="$WORK/home" FUJI_CULL_DEMO=1 FUJI_CULL_DEMO_COUNT="$COUNT" FUJI_CULL_SNAPSHOT_DELAY=12 FUJI_CULL_SNAPSHOT="$WORK/prof" \
+        FUJI_CULL_SNAPSHOT_QUIT=1 FUJI_CULL_SNAPSHOT_WIDTH=1360 FUJI_CULL_SNAPSHOT_HEIGHT=900 "$BIN" >"$WORK/prof.log" 2>&1 &
+    pid=$!
+    sleep 16
+    /usr/bin/sample "$pid" 10 -file "$WORK/sample.txt" >/dev/null 2>&1
+    wait_for "$pid" 150
+    /usr/bin/python3 "$(dirname "$0")/sample-summary.py" "$WORK/sample.txt"
+fi
