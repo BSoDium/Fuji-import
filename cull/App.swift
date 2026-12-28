@@ -6282,6 +6282,32 @@ enum ResizeBench {
 /// in turn, as fast as the app takes them, and reports how long each took until the window had been updated.
 @MainActor
 enum SelectBench {
+    /// Large selections, as a drag over many tiles or ⌘A makes: each step until the window had been updated.
+    static func bulk(model: CullModel, done: @escaping (String) -> Void) {
+        let all = model.shownIDs
+        let few = Array(all.prefix(300))
+        var out: [String] = []
+        let steps: [(String, () -> Void)] = [
+            ("select all (\(all.count))", { model.selectAll() }),
+            ("move in it", { model.move(1) }),
+            ("deselect", { model.deselectAll() }),
+            ("drag over 300", { model.selectByMarquee(base: [], hit: few) }),
+            ("drag over 20", { model.selectByMarquee(base: [], hit: Array(few.prefix(20))) }),
+            ("mark 20", { model.mark(.reject) }),
+            ("deselect", { model.deselectAll() }),
+        ]
+        func go(_ i: Int) {
+            guard i < steps.count else { done("bulk bench: " + out.joined(separator: "; ") + "\n"); return }
+            let t0 = CACurrentMediaTime()
+            steps[i].1()
+            DispatchQueue.main.async { DispatchQueue.main.async {
+                out.append(String(format: "%@ %.0f ms", steps[i].0, (CACurrentMediaTime() - t0) * 1000))
+                go(i + 1)
+            } }
+        }
+        go(0)
+    }
+
     static func run(model: CullModel, count: Int, done: @escaping (String) -> Void) {
         final class Run: @unchecked Sendable { var total: [Double] = [] }
         let r = Run()
@@ -6291,7 +6317,8 @@ enum SelectBench {
         func step(_ i: Int) {
             guard i < count else {
                 func pct(_ p: Double) -> Double { let s = r.total.sorted(); return s.isEmpty ? 0 : s[min(s.count - 1, Int(Double(s.count) * p))] * 1000 }
-                done(String(format: "select bench: %d clicks, until drawn p50 %.1f ms p95 %.1f ms worst %.1f ms\n", count, pct(0.5), pct(0.95), (r.total.max() ?? 0) * 1000))
+                let head = String(format: "select bench: %d clicks, until drawn p50 %.1f ms p95 %.1f ms worst %.1f ms\n", count, pct(0.5), pct(0.95), (r.total.max() ?? 0) * 1000)
+                bulk(model: model) { done(head + $0) }
                 return
             }
             let t0 = CACurrentMediaTime()

@@ -13,7 +13,8 @@ enum Demo {
     static var marks: MarkStore { MarkStore(url: root.appendingPathComponent("marks.json")) }
     static var trashLog: TrashLog { TrashLog(url: root.appendingPathComponent("trash-log.jsonl")) }
     static var review: ReviewStore { ReviewStore(url: root.appendingPathComponent("sorted.json")) }
-    static let photoCount = 1500
+    /// 1,500 photos; FUJI_CULL_DEMO_COUNT makes a bigger one (the benchmarks, to look like a real library).
+    static let photoCount = Int(ProcessInfo.processInfo.environment["FUJI_CULL_DEMO_COUNT"] ?? "") ?? 1500
     static let firstFrame = 2001
     /// Written last, so a library cut short (the app quit while making it) is made again. Hidden: never listed.
     private static let readyMarker = ".fuji-cull-demo-ready"
