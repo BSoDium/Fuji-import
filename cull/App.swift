@@ -2633,7 +2633,9 @@ final class ScrubState {
     /// When the grid last moved, and whether it is moving now (it moved within the last 0.3 s): work that would redraw the
     /// grid waits for it to be still, as it does for a window being resized.
     nonisolated(unsafe) static var lastMoved: CFTimeInterval = 0
-    nonisolated static var isScrolling: Bool { CACurrentMediaTime() - lastMoved < 0.3 }
+    /// FUJI_CULL_SCORE_NODEFER=1 (development): scores don't wait for the grid, to compare what arrives.
+    nonisolated static let noDefer = ProcessInfo.processInfo.environment["FUJI_CULL_SCORE_NODEFER"] != nil
+    nonisolated static var isScrolling: Bool { !noDefer && CACurrentMediaTime() - lastMoved < 0.3 }
     @ObservationIgnored let pinned = ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT_SCRUB"] != nil
 
     /// Shown while the person scrolls (wheel, trackpad, scroll bar), not while the grid scrolls itself to follow the

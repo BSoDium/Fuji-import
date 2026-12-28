@@ -101,3 +101,9 @@ FUJI_CULL_HOME="$WORK/home" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CUL
     FUJI_CULL_SNAPSHOT_WIDTH=1360 FUJI_CULL_SNAPSHOT_HEIGHT=900 FUJI_CULL_SCORE_CHECK=1 "$BIN" >"$WORK/scores.log" 2>&1 &
 wait_for $! 200
 grep -h "before fling\|score check" "$WORK/scores.txt" 2>/dev/null || echo "(no score report)"
+# The same without holding scores back, to see how many frames get one when nothing waits.
+rm -rf "$WORK/home"; cp -Rp "$WORK/base" "$WORK/home"
+FUJI_CULL_HOME="$WORK/home" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT="$WORK/scores2" FUJI_CULL_SNAPSHOT_QUIT=1 \
+    FUJI_CULL_SNAPSHOT_WIDTH=1360 FUJI_CULL_SNAPSHOT_HEIGHT=900 FUJI_CULL_SCORE_CHECK=1 FUJI_CULL_SCORE_NODEFER=1 "$BIN" >"$WORK/scores2.log" 2>&1 &
+wait_for $! 200
+echo "without waiting:"; grep -h "score check" "$WORK/scores2.txt" 2>/dev/null || echo "(no score report)"
