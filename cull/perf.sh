@@ -93,3 +93,13 @@ FUJI_CULL_HOME="$WORK/home" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CUL
     FUJI_CULL_SNAPSHOT_WIDTH=1700 FUJI_CULL_SNAPSHOT_HEIGHT=1000 FUJI_CULL_REFIT_CHECK=1 "$BIN" >"$WORK/refit.log" 2>&1 &
 wait_for $! 90
 grep -h "refit check" "$WORK/refit.txt" 2>/dev/null || echo "(no refit report)"
+
+# Scores are held back while the grid scrolls, newest request first (PERF_SCORE_CHECK=1): after three flings in a row, started
+# while the first scores are still being worked out, every frame asked for must end up with one.
+if [ "${PERF_SCORE_CHECK:-}" = 1 ]; then
+    rm -rf "$WORK/home"; cp -Rp "$WORK/base" "$WORK/home"
+    FUJI_CULL_HOME="$WORK/home" FUJI_CULL_DEMO=1 FUJI_CULL_SNAPSHOT_DELAY=8 FUJI_CULL_SNAPSHOT="$WORK/scores" FUJI_CULL_SNAPSHOT_QUIT=1 \
+        FUJI_CULL_SNAPSHOT_WIDTH=1360 FUJI_CULL_SNAPSHOT_HEIGHT=900 FUJI_CULL_SCORE_CHECK=1 "$BIN" >"$WORK/scores.log" 2>&1 &
+    wait_for $! 200
+    grep -h "before fling\|score check" "$WORK/scores.txt" 2>/dev/null || echo "(no score report)"
+fi

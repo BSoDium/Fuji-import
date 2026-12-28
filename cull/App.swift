@@ -451,6 +451,11 @@ final class CullModel: ObservableObject {
     /// Every frame's two scores; `sharpness` (what the grid reads) is derived per burst from them.
     private var wholeScores: [String: Double] = [:], subjectScores: [String: Double] = [:]
     private var flushScheduled = false
+    /// The frames waiting to be measured, newest request last: a worker takes the newest first, so after a long fling the
+    /// photos the grid stopped on come before the backlog behind it.
+    private let scoreJobs = ScoreStack()
+    /// Every frame asked for, and those whose JPEG could not be measured (for FUJI_CULL_SCORE_CHECK).
+    private var requested = Set<String>(), unmeasurable = Set<String>()
     private let measureQueue: OperationQueue = {
         let q = OperationQueue()
         q.maxConcurrentOperationCount = 2
@@ -1326,16 +1331,26 @@ final class CullModel: ObservableObject {
         guard let burst = burstOf[p.id], burst.count >= 2 else { return }
         for id in burst where wholeScores[id] == nil && measured[id] == nil && !measuring.contains(id) {
             guard let url = photo(id)?.jpeg else { continue }
-            measuring.insert(id)
+            measuring.insert(id); requested.insert(id)
+            scoreJobs.push(id, url, photo(id)?.raw)
             measureQueue.addOperation { [weak self] in
-                let v = FullImages.sharpness(url, raw: self?.photo(id)?.raw)
+                // The decoding takes the cores the scrolling needs: it waits for the grid to be still.
+                while ScrubState.isScrolling { Thread.sleep(forTimeInterval: 0.1) }
+                guard let job = self?.scoreJobs.pop() else { return }
+                let v = FullImages.sharpness(job.url, raw: job.raw)
                 DispatchQueue.main.async {
                     guard let self else { return }
-                    self.measuring.remove(id)
-                    if let v { self.measured[id] = v; self.scheduleFlush() }
+                    self.measuring.remove(job.id)
+                    if let v { self.measured[job.id] = v; self.scheduleFlush() } else { self.unmeasurable.insert(job.id) }
                 }
             }
         }
+    }
+
+    /// For FUJI_CULL_SCORE_CHECK: the frames asked for, how many have a score, how many could not be measured, and what is
+    /// still pending.
+    func scoreCounts() -> (requested: Int, scored: Int, unmeasurable: Int, measuring: Int, unflushed: Int) {
+        (requested.count, requested.filter { wholeScores[$0] != nil }.count, unmeasurable.count, measuring.count, measured.count)
     }
 
     /// Whether scores are still being measured or waiting to be handed to the grid (the resize benchmark waits it out).
@@ -1347,8 +1362,8 @@ final class CullModel: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
             guard let self else { return }
             self.flushScheduled = false
-            // Not while the window is being dragged: the grid redrawing for scores made it slower still. Next turn.
-            if NSApp.windows.contains(where: \.inLiveResize) { self.scheduleFlush(); return }
+            // Not while the window is being dragged or the grid is scrolling: the grid redrawing for scores made it slower still. Next turn.
+            if NSApp.windows.contains(where: \.inLiveResize) || ScrubState.isScrolling { self.scheduleFlush(); return }
             let batch = self.measured
             self.measured = [:]
             guard !batch.isEmpty else { return }
@@ -2622,6 +2637,10 @@ final class ScrubState {
     @ObservationIgnored var lastContent: CGFloat = 0
     /// The grid's, for the self-snapshot's report.
     static weak var current: ScrubState?
+    /// When the grid last moved, and whether it is moving now (it moved within the last 0.3 s): work that would redraw the
+    /// grid waits for it to be still, as it does for a window being resized.
+    nonisolated(unsafe) static var lastMoved: CFTimeInterval = 0
+    nonisolated static var isScrolling: Bool { CACurrentMediaTime() - lastMoved < 0.3 }
     @ObservationIgnored let pinned = ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT_SCRUB"] != nil
 
     /// Shown while the person scrolls (wheel, trackpad, scroll bar), not while the grid scrolls itself to follow the
@@ -2646,6 +2665,7 @@ final class ScrubState {
 
     func update(offset: CGFloat, content: CGFloat, view: CGFloat, stamp: Int, key: Int, index make: () -> ScrubIndex) {
         guard view > 0, content > 0 else { return }
+        if abs(offset - lastOffset) > 0.5 { ScrubState.lastMoved = CACurrentMediaTime() }
         ScrubState.current = self; lastOffset = offset; lastContent = content
         if index?.stamp != stamp || index?.key != key { index = (stamp, key, make()) }
         // The row at the top edge. In points against the rows' own heights: the lazy grid's reported height is an
@@ -6191,6 +6211,42 @@ enum ScrollBench {
     }
 }
 
+/// A stack of frames to measure, safe to use from the measuring threads.
+final class ScoreStack: @unchecked Sendable {
+    struct Job { let id: String; let url: URL; let raw: URL? }
+    private let lock = NSLock()
+    private var jobs: [Job] = []
+    func push(_ id: String, _ url: URL, _ raw: URL?) { lock.lock(); jobs.append(Job(id: id, url: url, raw: raw)); lock.unlock() }
+    func pop() -> Job? { lock.lock(); defer { lock.unlock() }; return jobs.popLast() }
+}
+
+/// For development: FUJI_CULL_SCORE_CHECK=1 (with FUJI_CULL_SNAPSHOT, on the demo) starts three flings in a row one second
+/// after launch, while the first scores are still being worked out, then waits for the scoring to finish and says how
+/// many frames of bursts got a score. Scores are held back while the grid scrolls, so this shows none went missing.
+@MainActor enum ScoreCheck {
+    static func run(window: NSWindow, model: CullModel, done: @escaping (String) -> Void) {
+        var log = ""
+        func fling(_ n: Int) {
+            guard n > 0 else { wait(Date()); return }
+            let c = model.scoreCounts()
+            log += "before fling: \(c.scored) of \(c.requested) asked for are scored, \(c.measuring) measuring, \(c.unflushed) waiting\n"
+            ScrollBench.run(window: window, seconds: 2.5, speed: 4000) { _ in fling(n - 1) }
+        }
+        func wait(_ since: Date) {
+            let c = model.scoreCounts()
+            if !model.isMeasuring || Date().timeIntervalSince(since) > 90 {
+                // Every frame asked for is scored, or could not be measured: none was dropped on the way.
+                let ok = !model.isMeasuring && c.requested > 0 && c.scored + c.unmeasurable == c.requested
+                log += String(format: "score check: %d frames asked for, %d scored, %d could not be measured, %d measuring, %d waiting, %.1f s after the last fling: %@\n",
+                              c.requested, c.scored, c.unmeasurable, c.measuring, c.unflushed, Date().timeIntervalSince(since), ok ? "ok" : "FAIL")
+                done(log); return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { wait(since) }
+        }
+        fling(3)
+    }
+}
+
 /// For development: FUJI_CULL_REFIT_CHECK=1 (with FUJI_CULL_SNAPSHOT, on the demo): opens the details panel, narrows the
 /// window, and says how many columns the grid had before, with the panel open and the window narrowed, and after Fit
 /// Photos to Window. After it the grid must have fewer columns than just before it.
@@ -6518,6 +6574,12 @@ enum SelfSnapshot {
             if env["FUJI_CULL_RESIZE_BENCH"] == "1" {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                     ResizeBench.run(window: window) { r in report += r; done() }
+                }
+                return
+            }
+            if env["FUJI_CULL_SCORE_CHECK"] == "1", let model = CullModel.current {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    ScoreCheck.run(window: window, model: model) { r in report += r; done() }
                 }
                 return
             }
