@@ -2939,15 +2939,15 @@ struct GridPane: View {
                         }
                     }
                 }
-                .modifier(PileMatch(id: p.id, entry: entry, pile: pile))
-                .task { model.requestSharpness(p) }
-                // Select on the first click at once, as the Finder does: a plain single-tap gesture
-                // next to a double-tap one waits out the double-click interval before it fires.
-                .onTapGesture(count: 2) { model.tileTaps &+= 1; model.deselectAll(); model.selection = p.id; model.loupe = true }
-                .simultaneousGesture(TapGesture().onEnded { model.tileTaps &+= 1; model.click(p.id) })
-                .simultaneousGesture(fileDrag(p.id))
-                .contextMenu { TileMenu(id: p.id) }
-                .modifier(ReportsFrame(id: p.id, store: tileFrames))
+                .unless("pile") { $0.modifier(PileMatch(id: p.id, entry: entry, pile: pile)) }
+                .unless("task") { $0.task { model.requestSharpness(p) } }
+                .unless("gestures") {
+                    $0.onTapGesture(count: 2) { model.tileTaps &+= 1; model.deselectAll(); model.selection = p.id; model.loupe = true }
+                        .simultaneousGesture(TapGesture().onEnded { model.tileTaps &+= 1; model.click(p.id) })
+                        .simultaneousGesture(fileDrag(p.id))
+                }
+                .unless("menu") { $0.contextMenu { TileMenu(id: p.id) } }
+                .unless("frame") { $0.modifier(ReportsFrame(id: p.id, store: tileFrames)) }
         }
     }
 
@@ -6684,5 +6684,13 @@ enum SelfSnapshot {
         view.cacheDisplay(in: view.bounds, to: rep)
         guard let png = rep.representation(using: .png, properties: [:]) else { return false }
         return (try? png.write(to: URL(fileURLWithPath: path))) != nil
+    }
+}
+
+/// EXPERIMENT (to be reverted): FUJI_CULL_LEAN=pile,task,gestures,menu,frame leaves those tile modifiers out, to see what each costs while scrolling.
+enum Lean { static let set = Set((ProcessInfo.processInfo.environment["FUJI_CULL_LEAN"] ?? "").split(separator: ",").map(String.init)) }
+extension View {
+    @ViewBuilder func unless<V: View>(_ key: String, _ apply: (Self) -> V) -> some View {
+        if Lean.set.contains(key) { self } else { apply(self) }
     }
 }
