@@ -1340,6 +1340,12 @@ final class CullModel: ObservableObject {
         }
     }
 
+    /// For FUJI_CULL_SCORE_CHECK: how many frames of bursts have a score, of how many there are, and what is still pending.
+    func scoreCounts() -> (scored: Int, frames: Int, measuring: Int, unflushed: Int) {
+        let frames = bursts.filter { $0.count >= 2 }.flatMap { $0 }.filter { photo($0)?.jpeg != nil }
+        return (frames.filter { wholeScores[$0] != nil }.count, frames.count, measuring.count, measured.count)
+    }
+
     /// Whether scores are still being measured or waiting to be handed to the grid (the resize benchmark waits it out).
     var isMeasuring: Bool { !measuring.isEmpty || !measured.isEmpty || flushScheduled }
 
@@ -6198,6 +6204,32 @@ enum ScrollBench {
     }
 }
 
+/// For development: FUJI_CULL_SCORE_CHECK=1 (with FUJI_CULL_SNAPSHOT, on the demo) starts three flings in a row one second
+/// after launch, while the first scores are still being worked out, then waits for the scoring to finish and says how
+/// many frames of bursts got a score. Scores are held back while the grid scrolls, so this shows none went missing.
+enum ScoreCheck {
+    static func run(window: NSWindow, model: CullModel, done: @escaping (String) -> Void) {
+        var log = ""
+        func fling(_ n: Int) {
+            guard n > 0 else { wait(Date()); return }
+            let c = model.scoreCounts()
+            log += "before fling: \(c.scored) of \(c.frames) scored, \(c.measuring) measuring, \(c.unflushed) waiting\n"
+            ScrollBench.run(window: window, seconds: 2.5, speed: 4000) { _ in fling(n - 1) }
+        }
+        func wait(_ since: Date) {
+            let c = model.scoreCounts()
+            if (!model.isMeasuring) || Date().timeIntervalSince(since) > 90 {
+                let ok = c.frames > 0 && c.scored == c.frames && !model.isMeasuring
+                log += String(format: "score check: %d of %d frames scored, %d measuring, %d waiting, %.1f s after the last fling: %@\n",
+                              c.scored, c.frames, c.measuring, c.unflushed, Date().timeIntervalSince(since), ok ? "ok" : "FAIL")
+                done(log); return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { wait(since) }
+        }
+        fling(3)
+    }
+}
+
 /// For development: FUJI_CULL_REFIT_CHECK=1 (with FUJI_CULL_SNAPSHOT, on the demo): opens the details panel, narrows the
 /// window, and says how many columns the grid had before, with the panel open and the window narrowed, and after Fit
 /// Photos to Window. After it the grid must have fewer columns than just before it.
@@ -6525,6 +6557,12 @@ enum SelfSnapshot {
             if env["FUJI_CULL_RESIZE_BENCH"] == "1" {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                     ResizeBench.run(window: window) { r in report += r; done() }
+                }
+                return
+            }
+            if env["FUJI_CULL_SCORE_CHECK"] == "1", let model = CullModel.current {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    ScoreCheck.run(window: window, model: model) { r in report += r; done() }
                 }
                 return
             }

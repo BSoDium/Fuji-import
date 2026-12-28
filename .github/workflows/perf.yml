@@ -39,4 +39,5 @@ jobs:
           if git log -1 --format=%s | grep -q '\[profile\]'; then echo "skipped for a profile-only commit"; exit 0; fi
           echo "== before"; cull/perf.sh "$(ls -d "$RUNNER_TEMP"/before/cull/build/*.app | head -n 1)" 1 | tee "$RUNNER_TEMP/before.txt"
           echo "== after";  cull/perf.sh "cull/build/Fuji Keep.app" 1 | tee "$RUNNER_TEMP/after.txt"
+          grep -q "score check: .*: ok" "$RUNNER_TEMP/after.txt" || { echo "scores did not all arrive after scrolling"; exit 1; }
           { echo '### Resize timings'; echo '```'; echo before; cat "$RUNNER_TEMP/before.txt"; echo after; cat "$RUNNER_TEMP/after.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
