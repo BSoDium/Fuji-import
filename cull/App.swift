@@ -1068,12 +1068,8 @@ final class CullModel: ObservableObject {
 
     /// A click on a tile, as in the Finder: alone it selects that photo; ⌘ adds it to the selection or takes it out;
     /// Shift selects everything from where the selection started to it.
-    /// When the last click on a photo was: the grid doesn't scroll for a selection a click made (the photo is on screen).
-    var lastClickAt: CFTimeInterval = 0
-
     func click(_ id: String) {
         guard !marqueeActive else { return }      // the end of a drag over the grid, not a click
-        lastClickAt = CACurrentMediaTime()
         arrowRepeating = false
         let mods = NSEvent.modifierFlags
         if mods.contains(.command) {
@@ -2730,8 +2726,8 @@ extension View {
 
 struct GridPane: View {
     @EnvironmentObject var model: CullModel
-    /// Every tile takes part, by photo id: a tile that moves to another row slides there, and a stack's frames
-    /// come out of (and go back into) its cover.
+    /// Only the tiles of a burst take part (see PileMatch), by photo id: a stack's frames come out of (and go back
+    /// into) its cover. A plain photo that moves to another row is just laid out there.
     @Namespace private var pile
     private let tile: CGFloat = 210, gap: CGFloat = 10
     /// The grid's width while the details panel is closed. As in the Finder, opening the panel doesn't reflow the
@@ -2749,9 +2745,13 @@ struct GridPane: View {
     @GestureState private var dragging = false
     /// Where the grid is scrolled to, for the label beside the scroll bar.
     @State private var scrub = ScrubState()
+    /// Bumped when the settled width is set on purpose while the body isn't about to run again (it is no longer published,
+    /// so writing it doesn't redraw the grid): Fit Photos to Window with the details panel open.
+    @State private var settleStamp = 0
 
     var body: some View {
         GeometryReader { geo in
+            let _ = settleStamp
             let width = (model.showInfo || model.panelClosing) ? max(geo.size.width, settledWidth) : geo.size.width
             let cols = max(1, Int((width - 2 * gap + gap) / (tile + gap)))
             let tileWidth = max(100, floor((width - 2 * gap - CGFloat(cols - 1) * gap) / CGFloat(cols)))
@@ -2830,15 +2830,12 @@ struct GridPane: View {
                 .onChange(of: model.panelClosing) { _, closing in
                     if !closing && !model.showInfo { settledWidth = geo.size.width }   // slid out: the width it ended at
                 }
-                .onChange(of: model.refit) { _, _ in settledWidth = geo.size.width }   // like the Finder's Clean Up
+                .onChange(of: model.refit) { _, _ in settledWidth = geo.size.width; settleStamp &+= 1 }   // like the Finder's Clean Up
                 // On the next turn, against the layout as it is then: a stack opened by the same change (revealSelection)
                 // has no rows to scroll to yet.
                 // Animated for a step to a nearby photo only: an animated scroll to a far row of the lazy grid stops short.
                 .onChange(of: model.selection) { old, new in
                     guard !model.marqueeActive else { return }     // the drag is choosing; the grid stays put
-                    // A click is on a photo already on screen: asking a lazy grid to scroll to it works out where every row above
-                    // it is, which was most of what a click cost.
-                    guard CACurrentMediaTime() - model.lastClickAt > 0.1 else { return }
                     DispatchQueue.main.async {
                         guard let a = anchor(in: model.sections(cols: cols)) else { return }
                         let ids = model.shownIDs
