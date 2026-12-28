@@ -733,13 +733,24 @@ final class CullModel: ObservableObject {
 
     /// The photos the arrow keys step through: the grid's entries (a closed stack is one step), or in the loupe
     /// every photo shown, frame by frame, so a burst can be compared at 100%.
-    var navigationIDs: [String] { loupe ? shownIDs : entries.map(\.id) }
+    var navigationIDs: [String] {
+        if loupe { return shownIDs }
+        if let c = navigationCache, c.rev == layoutRevision { return c.value }
+        let value = entries.map(\.id)
+        navigationCache = (layoutRevision, value)
+        return value
+    }
+    private var navigationCache: (rev: Int, value: [String])?
 
     /// The grid entry the selection is in: itself, or the closed stack hiding it.
     var selectedEntry: Stacks.Entry? {
         guard let sel = selection else { return nil }
-        return entries.first { $0.photos.contains(sel) }
+        if let c = selectedEntryCache, c.rev == layoutRevision, c.selection == sel { return c.value }
+        let value = entries.first { $0.holds(sel) }
+        selectedEntryCache = (layoutRevision, sel, value)
+        return value
     }
+    private var selectedEntryCache: (rev: Int, selection: String, value: Stacks.Entry?)?
 
     func photo(_ id: String) -> Photo? { index[id].map { photos[$0] } }
 
