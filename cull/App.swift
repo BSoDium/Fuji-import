@@ -451,6 +451,11 @@ final class CullModel: ObservableObject {
     /// Every frame's two scores; `sharpness` (what the grid reads) is derived per burst from them.
     private var wholeScores: [String: Double] = [:], subjectScores: [String: Double] = [:]
     private var flushScheduled = false
+    /// The frames waiting to be measured, newest request last: a worker takes the newest first, so after a long fling the
+    /// photos the grid stopped on come before the backlog behind it.
+    private let waiting = ScoreStack()
+    /// Every frame asked for, and those whose JPEG could not be measured (for FUJI_CULL_SCORE_CHECK).
+    private var requested = Set<String>(), unmeasurable = Set<String>()
     private let measureQueue: OperationQueue = {
         let q = OperationQueue()
         q.maxConcurrentOperationCount = 2
@@ -1326,24 +1331,26 @@ final class CullModel: ObservableObject {
         guard let burst = burstOf[p.id], burst.count >= 2 else { return }
         for id in burst where wholeScores[id] == nil && measured[id] == nil && !measuring.contains(id) {
             guard let url = photo(id)?.jpeg else { continue }
-            measuring.insert(id)
+            measuring.insert(id); requested.insert(id)
+            waiting.push(id, url, photo(id)?.raw)
             measureQueue.addOperation { [weak self] in
                 // The decoding takes the cores the scrolling needs: it waits for the grid to be still.
                 while ScrubState.isScrolling { Thread.sleep(forTimeInterval: 0.1) }
-                let v = FullImages.sharpness(url, raw: self?.photo(id)?.raw)
+                guard let job = self?.waiting.pop() else { return }
+                let v = FullImages.sharpness(job.url, raw: job.raw)
                 DispatchQueue.main.async {
                     guard let self else { return }
-                    self.measuring.remove(id)
-                    if let v { self.measured[id] = v; self.scheduleFlush() }
+                    self.measuring.remove(job.id)
+                    if let v { self.measured[job.id] = v; self.scheduleFlush() } else { self.unmeasurable.insert(job.id) }
                 }
             }
         }
     }
 
-    /// For FUJI_CULL_SCORE_CHECK: how many frames of bursts have a score, of how many there are, and what is still pending.
-    func scoreCounts() -> (scored: Int, frames: Int, measuring: Int, unflushed: Int) {
-        let frames = bursts.filter { $0.count >= 2 }.flatMap { $0 }.filter { photo($0)?.jpeg != nil }
-        return (frames.filter { wholeScores[$0] != nil }.count, frames.count, measuring.count, measured.count)
+    /// For FUJI_CULL_SCORE_CHECK: the frames asked for, how many have a score, how many could not be measured, and what is
+    /// still pending.
+    func scoreCounts() -> (requested: Int, scored: Int, unmeasurable: Int, measuring: Int, unflushed: Int) {
+        (requested.count, requested.filter { wholeScores[$0] != nil }.count, unmeasurable.count, measuring.count, measured.count)
     }
 
     /// Whether scores are still being measured or waiting to be handed to the grid (the resize benchmark waits it out).
@@ -2633,9 +2640,7 @@ final class ScrubState {
     /// When the grid last moved, and whether it is moving now (it moved within the last 0.3 s): work that would redraw the
     /// grid waits for it to be still, as it does for a window being resized.
     nonisolated(unsafe) static var lastMoved: CFTimeInterval = 0
-    /// FUJI_CULL_SCORE_NODEFER=1 (development): scores don't wait for the grid, to compare what arrives.
-    nonisolated static let noDefer = ProcessInfo.processInfo.environment["FUJI_CULL_SCORE_NODEFER"] != nil
-    nonisolated static var isScrolling: Bool { !noDefer && CACurrentMediaTime() - lastMoved < 0.3 }
+    nonisolated static var isScrolling: Bool { CACurrentMediaTime() - lastMoved < 0.3 }
     @ObservationIgnored let pinned = ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT_SCRUB"] != nil
 
     /// Shown while the person scrolls (wheel, trackpad, scroll bar), not while the grid scrolls itself to follow the
@@ -6206,6 +6211,15 @@ enum ScrollBench {
     }
 }
 
+/// A stack of frames to measure, safe to use from the measuring threads.
+final class ScoreStack: @unchecked Sendable {
+    struct Job { let id: String; let url: URL; let raw: URL? }
+    private let lock = NSLock()
+    private var jobs: [Job] = []
+    func push(_ id: String, _ url: URL, _ raw: URL?) { lock.lock(); jobs.append(Job(id: id, url: url, raw: raw)); lock.unlock() }
+    func pop() -> Job? { lock.lock(); defer { lock.unlock() }; return jobs.popLast() }
+}
+
 /// For development: FUJI_CULL_SCORE_CHECK=1 (with FUJI_CULL_SNAPSHOT, on the demo) starts three flings in a row one second
 /// after launch, while the first scores are still being worked out, then waits for the scoring to finish and says how
 /// many frames of bursts got a score. Scores are held back while the grid scrolls, so this shows none went missing.
@@ -6215,15 +6229,16 @@ enum ScrollBench {
         func fling(_ n: Int) {
             guard n > 0 else { wait(Date()); return }
             let c = model.scoreCounts()
-            log += "before fling: \(c.scored) of \(c.frames) scored, \(c.measuring) measuring, \(c.unflushed) waiting\n"
+            log += "before fling: \(c.scored) of \(c.requested) asked for are scored, \(c.measuring) measuring, \(c.unflushed) waiting\n"
             ScrollBench.run(window: window, seconds: 2.5, speed: 4000) { _ in fling(n - 1) }
         }
         func wait(_ since: Date) {
             let c = model.scoreCounts()
-            if (!model.isMeasuring) || Date().timeIntervalSince(since) > 90 {
-                let ok = !model.isMeasuring
-                log += String(format: "score check: %d of %d frames scored, %d measuring, %d waiting, %.1f s after the last fling: %@\n",
-                              c.scored, c.frames, c.measuring, c.unflushed, Date().timeIntervalSince(since), ok ? "nothing left pending" : "still pending")
+            if !model.isMeasuring || Date().timeIntervalSince(since) > 90 {
+                // Every frame asked for is scored, or could not be measured: none was dropped on the way.
+                let ok = !model.isMeasuring && c.requested > 0 && c.scored + c.unmeasurable == c.requested
+                log += String(format: "score check: %d frames asked for, %d scored, %d could not be measured, %d measuring, %d waiting, %.1f s after the last fling: %@\n",
+                              c.requested, c.scored, c.unmeasurable, c.measuring, c.unflushed, Date().timeIntervalSince(since), ok ? "ok" : "FAIL")
                 done(log); return
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { wait(since) }
