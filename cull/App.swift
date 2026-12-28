@@ -528,7 +528,8 @@ final class CullModel: ObservableObject {
     /// Snapshot runs share the installed app's settings: what they switch for a picture isn't kept.
     nonisolated static let keepsSettings = ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT"] == nil
     /// The grid's width while the details panel is closed (see GridPane), kept across full screen.
-    @Published var gridSettledWidth: CGFloat = 0
+    // Not @Published: it is written on every step of a window resize, and publishing it made the whole window (toolbar, status bar, panel) run its bodies again and lay out twice per step.
+    var gridSettledWidth: CGFloat = 0
     @Published var status = ""
     /// The last arrow key was an auto-repeat (a key held down): the grid then follows the selection without animating
     /// each step, which would lag behind a fast run of them. Not published: only read when the selection changes.
@@ -1337,12 +1338,17 @@ final class CullModel: ObservableObject {
         }
     }
 
+    /// Whether scores are still being measured or waiting to be handed to the grid (the resize benchmark waits it out).
+    var isMeasuring: Bool { !measuring.isEmpty || !measured.isEmpty || flushScheduled }
+
     private func scheduleFlush() {
         guard !flushScheduled else { return }
         flushScheduled = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
             guard let self else { return }
             self.flushScheduled = false
+            // Not while the window is being dragged: the grid redrawing for scores made it slower still. Next turn.
+            if NSApp.windows.contains(where: \.inLiveResize) { self.scheduleFlush(); return }
             let batch = self.measured
             self.measured = [:]
             guard !batch.isEmpty else { return }
@@ -2720,8 +2726,8 @@ extension View {
 
 struct GridPane: View {
     @EnvironmentObject var model: CullModel
-    /// Every tile takes part, by photo id: a tile that moves to another row slides there, and a stack's frames
-    /// come out of (and go back into) its cover.
+    /// Only the tiles of a burst take part (see PileMatch), by photo id: a stack's frames come out of (and go back
+    /// into) its cover. A plain photo that moves to another row is just laid out there.
     @Namespace private var pile
     private let tile: CGFloat = 210, gap: CGFloat = 10
     /// The grid's width while the details panel is closed. As in the Finder, opening the panel doesn't reflow the
@@ -2739,9 +2745,13 @@ struct GridPane: View {
     @GestureState private var dragging = false
     /// Where the grid is scrolled to, for the label beside the scroll bar.
     @State private var scrub = ScrubState()
+    /// Bumped when the settled width is set on purpose while the body isn't about to run again (it is no longer published,
+    /// so writing it doesn't redraw the grid): Fit Photos to Window with the details panel open.
+    @State private var settleStamp = 0
 
     var body: some View {
         GeometryReader { geo in
+            let _ = settleStamp
             let width = (model.showInfo || model.panelClosing) ? max(geo.size.width, settledWidth) : geo.size.width
             let cols = max(1, Int((width - 2 * gap + gap) / (tile + gap)))
             let tileWidth = max(100, floor((width - 2 * gap - CGFloat(cols - 1) * gap) / CGFloat(cols)))
@@ -2820,7 +2830,7 @@ struct GridPane: View {
                 .onChange(of: model.panelClosing) { _, closing in
                     if !closing && !model.showInfo { settledWidth = geo.size.width }   // slid out: the width it ended at
                 }
-                .onChange(of: model.refit) { _, _ in settledWidth = geo.size.width }   // like the Finder's Clean Up
+                .onChange(of: model.refit) { _, _ in settledWidth = geo.size.width; settleStamp &+= 1 }   // like the Finder's Clean Up
                 // On the next turn, against the layout as it is then: a stack opened by the same change (revealSelection)
                 // has no rows to scroll to yet.
                 // Animated for a step to a nearby photo only: an animated scroll to a far row of the lazy grid stops short.
@@ -2929,7 +2939,7 @@ struct GridPane: View {
                         }
                     }
                 }
-                .matchedGeometryEffect(id: p.id, in: pile)
+                .modifier(PileMatch(id: p.id, entry: entry, pile: pile))
                 .task { model.requestSharpness(p) }
                 // Select on the first click at once, as the Finder does: a plain single-tap gesture
                 // next to a double-tap one waits out the double-click interval before it fires.
@@ -3132,6 +3142,20 @@ struct ReportsFrame: ViewModifier {
                 .onDisappear { store.remove(id, owner: owner) }
         } else {
             content
+        }
+    }
+}
+
+/// Only photos that are, or hold, a burst take part in the pile animation of opening and closing a stack: every
+/// other tile in the namespace made each layout pass slower for no gain.
+struct PileMatch: ViewModifier {
+    let id: String
+    let entry: Stacks.Entry
+    let pile: Namespace.ID
+    func body(content: Content) -> some View {
+        switch entry {
+        case .photo: content
+        case .stack, .frame: content.matchedGeometryEffect(id: id, in: pile)
         }
     }
 }
@@ -6167,6 +6191,141 @@ enum ScrollBench {
     }
 }
 
+/// For development: FUJI_CULL_REFIT_CHECK=1 (with FUJI_CULL_SNAPSHOT, on the demo): opens the details panel, narrows the
+/// window, and says how many columns the grid had before, with the panel open and the window narrowed, and after Fit
+/// Photos to Window. After it the grid must have fewer columns than just before it.
+@MainActor
+enum RefitCheck {
+    static func run(window: NSWindow, model: CullModel, done: @escaping (String) -> Void) {
+        func width(_ w: Double) { var f = window.frame; f.size.width = w; window.setFrame(f, display: true) }
+        func later(_ s: Double, _ f: @escaping () -> Void) { DispatchQueue.main.asyncAfter(deadline: .now() + s, execute: f) }
+        width(1700)
+        later(2) {
+            NotificationCenter.default.post(name: SelfSnapshot.details, object: nil)
+            later(2.5) {
+                let wide = model.columns
+                width(1000)
+                later(2) {
+                    let narrowed = model.columns
+                    model.refit += 1
+                    later(2) {
+                        let refitted = model.columns
+                        done("refit check: \(wide) columns wide, \(narrowed) narrowed with the panel open, \(refitted) after Fit Photos to Window: \(refitted < narrowed ? "ok" : "FAIL, the grid kept its columns")\n")
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// For development: FUJI_CULL_RESIZE_BENCH=1 (with FUJI_CULL_SNAPSHOT, on the demo) first scrolls the grid through every
+/// row (so they are all laid out, as after a while of looking through a big folder), then drags the window's width
+/// back and forth between 900 and 1700 pt in 6 pt steps, and reports how long each step took until the window was
+/// laid out and drawn: what resizing, or the window opening at its saved size, feels like.
+@MainActor
+enum ResizeBench {
+    static func run(window: NSWindow, done: @escaping (String) -> Void) {
+        func scrollViews(_ v: NSView) -> [NSScrollView] { ((v as? NSScrollView).map { [$0] } ?? []) + v.subviews.flatMap(scrollViews) }
+        // The library may still be loading: look for the grid for up to 30 s.
+        func find() -> NSScrollView? {
+            guard let content = window.contentView else { return nil }
+            return scrollViews(content).filter { ($0.documentView?.frame.height ?? 0) > 500 }
+                .max(by: { ($0.documentView?.frame.height ?? 0) < ($1.documentView?.frame.height ?? 0) })
+        }
+        func attempt(_ n: Int) {
+            if let sv = find() { start(sv) }
+            else if n < 60 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { attempt(n + 1) } }
+            else {
+                let names = window.contentView.map { scrollViews($0).map { "\(Int($0.documentView?.frame.height ?? -1))" } } ?? []
+                done("resize bench: no scroll view (found \(names))\n")
+            }
+        }
+        func start(_ sv: NSScrollView) {
+        run2(sv)
+        }
+        func run2(_ sv: NSScrollView) {
+        let height = sv.documentView?.frame.height ?? 0
+        let page = max(200, sv.contentView.bounds.height * 0.8)
+        // Down through everything, a page every few turns, so the lazy grid lays out each row once.
+        func scrollStep(_ y: Double) {
+            if y > height {
+                sv.contentView.scroll(to: .zero); sv.reflectScrolledClipView(sv.contentView)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { sweepAll() }
+                return
+            }
+            sv.contentView.scroll(to: NSPoint(x: 0, y: y)); sv.reflectScrolledClipView(sv.contentView)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { scrollStep(y + page) }
+        }
+        var report = ""
+        func sweep(_ label: String, then next: @escaping () -> Void) {
+            var times: [Double] = []
+            let lo = 900.0, hi = 1700.0, stepW = 6.0
+            var widths: [Double] = []
+            var w = hi
+            while w > lo { w -= stepW; widths.append(w) }
+            while w < hi { w += stepW; widths.append(w) }
+            widths += widths.prefix(66)   // down again a little
+            let before = window.frame
+            func go(_ i: Int) {
+                guard i < widths.count else {
+                    var f = before; f.size.width = hi; window.setFrame(f, display: true)
+                    let s = times.sorted()
+                    func pct(_ p: Double) -> Double { s.isEmpty ? 0 : s[min(s.count - 1, Int(Double(s.count) * p))] * 1000 }
+                    let over = s.filter { $0 > 1.0 / 30 }.count, over60 = s.filter { $0 > 1.0 / 55 }.count
+                    let mean = s.isEmpty ? 0 : s.reduce(0, +) / Double(s.count) * 1000
+                    report += String(format: "resize bench %@: %d steps, document %.0f pt, step p50 %.1f ms p95 %.1f ms worst %.0f ms mean %.1f ms (%.0f fps), %d over 18 ms, %d over 33 ms\n",
+                                     label, s.count, height, pct(0.5), pct(0.95), (s.last ?? 0) * 1000, mean, mean > 0 ? 1000 / mean : 0, over60, over)
+                    next()
+                    return
+                }
+                let t0 = CACurrentMediaTime()
+                var f = before; f.size.width = widths[i]
+                window.setFrame(f, display: true)
+                window.displayIfNeeded()
+                // One more turn of the run loop: SwiftUI's own update after the resize.
+                DispatchQueue.main.async { times.append(CACurrentMediaTime() - t0); go(i + 1) }
+            }
+            go(0)
+        }
+        // First while scores and thumbnails are still being made (as when a folder has just been opened), then
+        // once they are all done (as when looking through it).
+        func settle(_ n: Int, then next: @escaping () -> Void) {
+            if (CullModel.current?.isMeasuring ?? false) && n < 120 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { settle(n + 1, then: next) } }
+            else { DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: next) }
+        }
+        func sweepAll() {
+            sweep("busy") { settle(0) { sweep("idle") { done(report) } } }
+        }
+        scrollStep(0)
+        }
+        attempt(0)
+    }
+}
+
+/// For development: FUJI_CULL_SELECT_BENCH=60 (with FUJI_CULL_SNAPSHOT and the demo) clicks that many photos on screen
+/// in turn, as fast as the app takes them, and reports how long each took until the window had been updated.
+@MainActor
+enum SelectBench {
+    static func run(model: CullModel, count: Int, done: @escaping (String) -> Void) {
+        final class Run: @unchecked Sendable { var total: [Double] = [] }
+        let r = Run()
+        let ids = Array(model.shownIDs.prefix(60))
+        guard !ids.isEmpty else { done("select bench: no photos\n"); return }
+
+        func step(_ i: Int) {
+            guard i < count else {
+                func pct(_ p: Double) -> Double { let s = r.total.sorted(); return s.isEmpty ? 0 : s[min(s.count - 1, Int(Double(s.count) * p))] * 1000 }
+                done(String(format: "select bench: %d clicks, until drawn p50 %.1f ms p95 %.1f ms worst %.1f ms\n", count, pct(0.5), pct(0.95), (r.total.max() ?? 0) * 1000))
+                return
+            }
+            let t0 = CACurrentMediaTime()
+            model.click(ids[(i * 7) % ids.count])
+            DispatchQueue.main.async { DispatchQueue.main.async { r.total.append(CACurrentMediaTime() - t0); step(i + 1) } }
+        }
+        step(0)
+    }
+}
+
 /// For development: FUJI_CULL_MARK_BENCH=40 (with FUJI_CULL_SNAPSHOT, and FUJI_CULL_HOME or the demo) presses mark
 /// keys that many times, as fast as the app takes them, and reports how long each took until the window had been
 /// updated: what marking through a card feels like.
@@ -6330,6 +6489,12 @@ enum SelfSnapshot {
                 model.demoMarkRandom(f)
                 report += "marked \(model.count(.removing)) to remove, \(model.count(.picks)) picks; grid chips \(ChipStyle.grid(scrolling: false).rawValue)\n"
             }
+            if let n = Int(env["FUJI_CULL_SELECT_BENCH"] ?? ""), let model = CullModel.current {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    SelectBench.run(model: model, count: n) { r in report += r; done() }
+                }
+                return
+            }
             if let n = Int(env["FUJI_CULL_MARK_BENCH"] ?? ""), let model = CullModel.current {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                     MarkBench.run(model: model, count: n) { r in report += r; done() }
@@ -6341,6 +6506,18 @@ enum SelfSnapshot {
             if env["FUJI_CULL_ROUNDTRIP"] == "1", let model = CullModel.current {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                     RoundTrip.run(window: window, model: model) { r in report += r; done() }
+                }
+                return
+            }
+            if env["FUJI_CULL_REFIT_CHECK"] == "1", let model = CullModel.current {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    RefitCheck.run(window: window, model: model) { r in report += r; done() }
+                }
+                return
+            }
+            if env["FUJI_CULL_RESIZE_BENCH"] == "1" {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    ResizeBench.run(window: window) { r in report += r; done() }
                 }
                 return
             }
