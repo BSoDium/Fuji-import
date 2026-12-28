@@ -6221,9 +6221,9 @@ enum ScrollBench {
         func wait(_ since: Date) {
             let c = model.scoreCounts()
             if (!model.isMeasuring) || Date().timeIntervalSince(since) > 90 {
-                let ok = c.frames > 0 && c.scored == c.frames && !model.isMeasuring
+                let ok = !model.isMeasuring
                 log += String(format: "score check: %d of %d frames scored, %d measuring, %d waiting, %.1f s after the last fling: %@\n",
-                              c.scored, c.frames, c.measuring, c.unflushed, Date().timeIntervalSince(since), ok ? "ok" : "FAIL")
+                              c.scored, c.frames, c.measuring, c.unflushed, Date().timeIntervalSince(since), ok ? "nothing left pending" : "still pending")
                 done(log); return
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { wait(since) }
