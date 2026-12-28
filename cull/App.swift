@@ -453,7 +453,7 @@ final class CullModel: ObservableObject {
     private var flushScheduled = false
     /// The frames waiting to be measured, newest request last: a worker takes the newest first, so after a long fling the
     /// photos the grid stopped on come before the backlog behind it.
-    private let waiting = ScoreStack()
+    private let scoreJobs = ScoreStack()
     /// Every frame asked for, and those whose JPEG could not be measured (for FUJI_CULL_SCORE_CHECK).
     private var requested = Set<String>(), unmeasurable = Set<String>()
     private let measureQueue: OperationQueue = {
@@ -1332,11 +1332,11 @@ final class CullModel: ObservableObject {
         for id in burst where wholeScores[id] == nil && measured[id] == nil && !measuring.contains(id) {
             guard let url = photo(id)?.jpeg else { continue }
             measuring.insert(id); requested.insert(id)
-            waiting.push(id, url, photo(id)?.raw)
+            scoreJobs.push(id, url, photo(id)?.raw)
             measureQueue.addOperation { [weak self] in
                 // The decoding takes the cores the scrolling needs: it waits for the grid to be still.
                 while ScrubState.isScrolling { Thread.sleep(forTimeInterval: 0.1) }
-                guard let job = self?.waiting.pop() else { return }
+                guard let job = self?.scoreJobs.pop() else { return }
                 let v = FullImages.sharpness(job.url, raw: job.raw)
                 DispatchQueue.main.async {
                     guard let self else { return }
