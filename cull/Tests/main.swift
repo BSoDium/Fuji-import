@@ -620,6 +620,38 @@ test("sharpness: a small sharp subject on a soft background still scores high") 
     check(mixed > allSoft * 3, "mixed \(mixed) vs soft \(allSoft)")
 }
 
+test("soft subject: re-blur ratio in the focus window, sharp below soft, and nil where there is nothing to judge") {
+    func board(_ w: Int, _ h: Int, blur: Int) -> [UInt8] {
+        var g = [UInt8](repeating: 0, count: w * h)
+        for y in 0..<h { for x in 0..<w { g[y * w + x] = ((x / 6 + y / 6) % 2 == 0) ? 220 : 35 } }
+        guard blur > 0 else { return g }
+        var out = g
+        for y in 0..<h { for x in 0..<w {
+            var s = 0, n = 0
+            for dy in -blur...blur { for dx in -blur...blur {
+                let yy = y + dy, xx = x + dx
+                if yy >= 0, yy < h, xx >= 0, xx < w { s += Int(g[yy * w + xx]); n += 1 }
+            } }
+            out[y * w + x] = UInt8(s / n)
+        } }
+        return out
+    }
+    let c = CGPoint(x: 0.5, y: 0.5)
+    let sharp = SoftSubject.blur(gray: board(320, 240, blur: 0), width: 320, height: 240, center: c)
+    let soft = SoftSubject.blur(gray: board(320, 240, blur: 3), width: 320, height: 240, center: c)
+    check(sharp != nil && soft != nil, "both measurable: \(String(describing: sharp)) \(String(describing: soft))")
+    if let sharp, let soft { check(soft > sharp + 0.1, "soft \(soft) vs sharp \(sharp)") }
+    // Focus on the soft part of a picture that is sharp elsewhere: judged where the camera focused.
+    var g = board(320, 240, blur: 0)
+    let blurred = board(320, 240, blur: 3)
+    for y in 80..<160 { for x in 100..<220 { g[y * 320 + x] = blurred[y * 320 + x] } }
+    let inSoft = SoftSubject.blur(gray: g, width: 320, height: 240, center: c)
+    let inSharp = SoftSubject.blur(gray: g, width: 320, height: 240, center: CGPoint(x: 0.1, y: 0.15))
+    if let inSoft, let inSharp { check(inSoft > inSharp + 0.1, "missed focus: \(inSoft) vs \(inSharp)") } else { check(false, "measurable") }
+    check(SoftSubject.blur(gray: [UInt8](repeating: 128, count: 320 * 240), width: 320, height: 240, center: c) == nil, "flat: nil")
+    check(SoftSubject.blur(gray: board(320, 240, blur: 0), width: 320, height: 240, center: nil) == nil, "no focus point: nil")
+}
+
 test("bursts and hints: sharpest and soft frames, only within a burst whose scores are all known") {
     let t = Date(timeIntervalSince1970: 1_800_000_000)
     func p(_ s: String, _ dt: Double) -> Photo { Photo(id: s.lowercased(), stem: s, jpeg: URL(fileURLWithPath: "/x/\(s).JPG"), raw: nil, date: t.addingTimeInterval(dt)) }

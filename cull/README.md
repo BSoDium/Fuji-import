@@ -77,7 +77,9 @@ Fuji Keep never writes to the photo folder except by moving files to and from th
 
 **Nextcloud state.** The window's title is the folder; the line under it sums up the files' upload state as the File Provider reports it (the same as Finder's cloud icons): all uploaded, uploading N, or upload errors. It refreshes every 15 seconds and when you come back to the app. A tile shows a cloud arrow while a file uploads and a red cloud on an upload error. Only metadata is read: nothing is downloaded.
 
-**Sharpness hint.** Photos taken within 2 seconds of each other form a burst. Each JPEG is measured (fine detail, at 1600 pixels) and, within a burst, the sharpest frame gets a green "Sharpest" and frames with under 55% of its detail an orange "Soft?". The large view shows the percentage. Scores only compare frames of one burst; a single photo gets no hint.
+**Sharpness hint.** Photos taken within 2 seconds of each other form a burst. Each JPEG is measured (fine detail, at 1600 pixels) and, within a burst, the sharpest frame gets a green "Sharpest". The large view shows the percentage. Scores only compare frames of one burst; a single photo gets no hint.
+
+**Soft Subject.** Every JPEG is also checked where the camera focused (the AF area from the file, JPEG first, RAW only if it is already on the Mac). That small window is blurred once more and the edges that survive are counted: sharp edges lose most of their strength, edges that are already soft barely change. Frames scoring 0.65 or more get an orange "Soft Subject" chip and appear under the Soft Subject filter (⌘6). Nothing is marked or deleted for you. It cannot judge a photo without a recorded focus point, a dark or flat focus area, or a photo where the camera focused on the wrong thing (a sharp background behind a soft person looks fine to it).
 
 ## Icon
 

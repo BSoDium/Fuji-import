@@ -180,7 +180,7 @@ struct PreviewImage: View {
 // MARK: - Model
 
 enum Filter: String, CaseIterable, Identifiable {
-    case all = "All Photos", unmarked = "Unmarked", picks = "Kept", removing = "To Remove", toEdit = "To Edit"
+    case all = "All Photos", unmarked = "Unmarked", picks = "Kept", removing = "To Remove", toEdit = "To Edit", soft = "Soft Subject"
     var id: String { rawValue }
     /// The name on the toolbar's segmented control: short, so the four segments stay narrow and equal.
     var short: String { self == .all ? "All" : rawValue }
@@ -192,6 +192,7 @@ enum Filter: String, CaseIterable, Identifiable {
         case .picks: return "\(n) kept"
         case .removing: return "\(n) to remove"
         case .toEdit: return "\(n) to edit"
+        case .soft: return "\(n) with a soft subject"
         }
     }
     var symbol: String {
@@ -201,6 +202,7 @@ enum Filter: String, CaseIterable, Identifiable {
         case .picks: return "star"
         case .removing: return "xmark.bin"
         case .toEdit: return "slider.horizontal.3"
+        case .soft: return "scope"
         }
     }
 }
@@ -445,6 +447,60 @@ final class CullModel: ObservableObject {
     @Published private(set) var sharpness: [String: Double] = [:] { didSet { layoutRevision &+= 1 } }
     @Published private(set) var hints: [String: Sharpness.Hint] = [:]
     private var measuring = Set<String>()
+
+    // MARK: Soft subject
+    /// Photos whose focus area looks soft (see SoftSubject), found by a background pass over every JPEG. Nothing is
+    /// marked from it: it only feeds the Soft Subject filter and the chip.
+    @Published private(set) var softSubject: Set<String> = [] { didSet { layoutRevision &+= 1 } }
+    private var softChecked: [String: String] = [:]      // photo id -> signature it was measured at
+    private var softResults: [String: Bool] = [:]        // measured, not yet published
+    private var softPending = Set<String>()
+    private var softFlushScheduled = false
+    private let softQueue: OperationQueue = {
+        let q = OperationQueue()
+        q.maxConcurrentOperationCount = 2
+        q.qualityOfService = .utility
+        return q
+    }()
+
+    /// Measures every JPEG not measured yet (or changed since), two at a time, publishing in batches.
+    private func scanSoftSubject() {
+        for p in photos {
+            guard let jpeg = p.jpeg, softChecked[p.id] != p.signature, !softPending.contains(p.id) else { continue }
+            let id = p.id, sig = p.signature, raw = p.raw
+            softPending.insert(id)
+            softQueue.addOperation { [weak self] in
+                let v = FullImages.softBlur(jpeg: jpeg, raw: raw)
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.softPending.remove(id)
+                    self.softChecked[id] = sig
+                    self.softResults[id] = (v ?? 0) >= SoftSubject.threshold
+                    self.scheduleSoftFlush()
+                }
+            }
+        }
+    }
+
+    private func scheduleSoftFlush() {
+        guard !softFlushScheduled else { return }
+        softFlushScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            guard let self else { return }
+            self.softFlushScheduled = false
+            let batch = self.softResults
+            self.softResults = [:]
+            guard !batch.isEmpty else { return }
+            var next = self.softSubject
+            for (id, soft) in batch { if soft { next.insert(id) } else { next.remove(id) } }
+            if next != self.softSubject { self.softSubject = next }
+        }
+    }
+
+    private func resetSoftSubject() {
+        softQueue.cancelAllOperations()
+        softChecked = [:]; softResults = [:]; softPending = []; softSubject = []
+    }
     /// Scores measured but not yet published: they are handed to the grid together, a few times a second, so a
     /// fast scroll through bursts doesn't relayout the grid for every frame measured.
     private var measured: [String: (whole: Double, subject: Double?)] = [:]
@@ -606,6 +662,7 @@ final class CullModel: ObservableObject {
         case .picks: value = photos.filter { marks[$0.id]?.keeps == true }
         case .removing: value = photos.filter { marks[$0.id]?.removes == true }
         case .toEdit: value = photos.filter { toEdit.contains($0.id) }
+        case .soft: value = photos.filter { softSubject.contains($0.id) }
         }
         visibleCache = (layoutRevision, value)
         return value
@@ -753,7 +810,7 @@ final class CullModel: ObservableObject {
         for m in marks.values { if m.keeps { picks += 1 }; if m.removes { removing += 1 } }    // Keep JPEG only is in both
         let editing = photos.reduce(0) { $0 + (toEdit.contains($1.id) ? 1 : 0) }
         let value: [Filter: Int] = [.all: photos.count, .unmarked: photos.count - marks.count, .picks: picks, .removing: removing,
-                                    .toEdit: editing]
+                                    .toEdit: editing, .soft: photos.reduce(0) { $0 + (softSubject.contains($1.id) ? 1 : 0) }]
         countsCache = (layoutRevision, value)
         return value[f] ?? 0
     }
@@ -985,6 +1042,7 @@ final class CullModel: ObservableObject {
             marks = s.marks
             regroup()
         }
+        scanSoftSubject()
         waiting = s.uploading
         canUndo = s.canUndo
         saveMarks()
@@ -1948,7 +2006,7 @@ final class CullModel: ObservableObject {
         guard !trashBusy, demoProgress == nil else { return }
         if Demo.isReady && !fresh { enterDemo(); return }
         leaveDemoServices()
-        folder = nil; session = nil; photos = []; marks = [:]; selection = nil; loupe = false
+        folder = nil; session = nil; photos = []; marks = [:]; selection = nil; loupe = false; resetSoftSubject()
         demoProgress = 0
         status = "Making the demo library: \(Demo.photoCount.formatted()) generated photos, nothing of yours is touched."
         let total = Double(Demo.photoCount)
@@ -1998,7 +2056,7 @@ final class CullModel: ObservableObject {
             .first(where: { FileManager.default.fileExists(atPath: $0.path) }) {
             open(f)
         } else {
-            folder = nil; session = nil; photos = []; marks = [:]; selection = nil
+            folder = nil; session = nil; photos = []; marks = [:]; selection = nil; resetSoftSubject()
             status = ""
         }
     }
@@ -2379,6 +2437,13 @@ struct SharpnessBadge: View {
     }
 }
 
+struct SoftSubjectBadge: View {
+    var body: some View {
+        GlassChip(text: "Soft Subject", symbol: "scope", tint: .orange, stain: .warm)
+            .help("The area the camera focused on looks soft (a guess from the JPEG). Look before you delete.")
+    }
+}
+
 struct MarkLabel: View {
     let mark: Mark
     let photo: Photo
@@ -2436,6 +2501,8 @@ struct Tile: View, Equatable {
     let selected: Bool
     let uploading: Bool
     var hint: Sharpness.Hint? = nil
+    /// The camera's focus area looks soft (SoftSubject).
+    var soft = false
     var cloud: CloudState? = nil
     var stack: TileStack? = nil
     /// To edit later: nil, false (waiting) or true (an edit file sits next to it).
@@ -2451,7 +2518,7 @@ struct Tile: View, Equatable {
     /// own values didn't change are skipped instead of laid out again.
     nonisolated static func == (a: Tile, b: Tile) -> Bool {
         a.photo == b.photo && a.mark == b.mark && a.selected == b.selected && a.uploading == b.uploading
-            && a.hint == b.hint && a.cloud == b.cloud && a.stack == b.stack && a.edited == b.edited
+            && a.hint == b.hint && a.soft == b.soft && a.cloud == b.cloud && a.stack == b.stack && a.edited == b.edited
     }
 
     private var isClosedStack: Bool { if case .closed? = stack { return true }; return false }
@@ -2467,7 +2534,7 @@ struct Tile: View, Equatable {
             if s.removing > 0 { parts.append("\(s.removing) other\(s.removing == 1 ? "" : "s") to remove") }
             if s.picks > 0 { parts.append("\(s.picks) other\(s.picks == 1 ? "" : "s") kept") }
         }
-        if hint == .sharpest { parts.append("sharpest of its burst") } else if hint == .soft { parts.append("maybe soft") }
+        if soft { parts.append("soft subject") } else if hint == .sharpest { parts.append("sharpest of its burst") }
         if case .error? = cloud { parts.append("upload failed") } else if uploading || cloud?.isPending == true { parts.append("still uploading") }
         return parts.joined(separator: ", ")
     }
@@ -2537,7 +2604,9 @@ struct Tile: View, Equatable {
             }
             .overlay(alignment: .bottomLeading) {
                 // Not on a closed stack: its cover is already the sharpest frame, and the stack's own chips fill that corner.
-                if let hint, !isClosedStack { SharpnessBadge(hint: hint).padding(6) }
+                if !isClosedStack {
+                    if soft { SoftSubjectBadge().padding(6) } else if let hint { SharpnessBadge(hint: hint).padding(6) }
+                }
             }
             .overlay(alignment: .bottomTrailing) {
                 if case .closed(let n, let summary)? = stack {
@@ -2943,7 +3012,8 @@ struct GridPane: View {
         if let p = model.photo(entry.id) {
             Tile(photo: p, mark: model.marks[p.id], selected: model.isSelected(p.id),
                  uploading: entry.photos.contains { id in model.photo(id).map(model.isUploading) ?? false },
-                 hint: model.hints[p.id],
+                 hint: model.hints[p.id] == .sharpest ? .sharpest : nil,
+                 soft: model.softSubject.contains(p.id),
                  cloud: SyncSummary.worst(entry.photos.compactMap { model.cloud[$0] }),
                  stack: tileStack(entry),
                  edited: model.toEdit.contains(p.id) ? Review.isEdited(p) : nil,
@@ -3660,6 +3730,13 @@ final class FullImages: @unchecked Sendable {
             let b = f.boundingBox          // Vision's origin is bottom-left
             return CGRect(x: b.minX, y: 1 - b.maxY, width: b.width, height: b.height)
         }
+    }
+
+    /// How soft the camera's focus area is (0 sharp ... 1 soft; SoftSubject), nil if no focus area was recorded or
+    /// the area holds nothing to judge.
+    static func softBlur(jpeg: URL, raw: URL?) -> Double? {
+        guard let area = focusArea(jpeg: jpeg, raw: raw), let g = gray1600(jpeg) else { return nil }
+        return SoftSubject.blur(gray: g.0, width: g.1, height: g.2, center: area.center)
     }
 
     /// The JPEG, upright, at most 1600 pixels, as 8-bit luminance.
@@ -5774,6 +5851,7 @@ struct ContentView: View {
         case .picks: return "Nothing Kept Yet"
         case .removing: return "Nothing to Remove"
         case .toEdit: return "Nothing to Edit"
+        case .soft: return "No Soft Subjects"
         }
     }
 
@@ -5783,6 +5861,7 @@ struct ContentView: View {
         case .unmarked: return "Every photo has a mark."
         case .picks: return "Press K on a photo you want to keep."
         case .removing: return "Press X, J or R on a photo to mark what to remove."
+        case .soft: return "No photo has a soft focus area. Photos are checked in the background, so this can fill up a little after opening a folder."
         case .toEdit: return "Press E on a photo you want to edit. It keeps the photo, and counts as edited once an Affinity file with its name sits next to it."
         }
     }

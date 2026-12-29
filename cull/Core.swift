@@ -1044,6 +1044,68 @@ enum Sharpness {
     }
 }
 
+// MARK: - Soft subject
+
+/// Is the subject, where the camera focused, soft? Measured on the AF window only, not the whole frame: a sharp
+/// background can't hide a missed focus, and a soft background can't make a good portrait look soft. The measure is
+/// the re-blur ratio of Crete et al.: blur the window once more and see how much of its edge strength survives. A
+/// sharp edge loses a lot, an edge that is already soft hardly changes. It needs no other frame to compare with.
+enum SoftSubject {
+    /// Tuned on 30 real X-T4 JPEGs decoded at 1600 px: at this sigma the clearly soft frames score 0.71 and more,
+    /// the slightly soft 0.54 to 0.57 and the sharp ones 0.42 and less. A frame counts as soft from `threshold`, so
+    /// the filter keeps clear misses and leaves the borderline ones to the eye.
+    static let sigma = 2.0
+    static let threshold = 0.65
+
+    /// 0 = sharp ... 1 = soft; nil if the window holds too few edges to judge (sky, a blank wall, no AF point).
+    static func blur(gray: [UInt8], width w: Int, height h: Int, center: CGPoint?, half: Double = 0.08,
+                     sigma: Double = SoftSubject.sigma, minGradient: Double = 8, minEdgePixels: Int = 200) -> Double? {
+        guard let center, w >= 16, h >= 16, gray.count >= w * h else { return nil }
+        let r = max(8, Int(half * Double(w)))
+        let pad = Int((3 * sigma).rounded(.up)) + 1
+        let cx = Int(center.x * Double(w)), cy = Int(center.y * Double(h))
+        // The window, grown by `pad` so the blurred copy is right at the window's edge too.
+        let x0 = max(0, cx - r - pad), x1 = min(w, cx + r + pad)
+        let y0 = max(0, cy - r - pad), y1 = min(h, cy + r + pad)
+        let ww = x1 - x0, wh = y1 - y0
+        guard ww > 2 * pad + 4, wh > 2 * pad + 4 else { return nil }
+        var a = [Double](repeating: 0, count: ww * wh)
+        for y in 0..<wh { for x in 0..<ww { a[y * ww + x] = Double(gray[(y0 + y) * w + x0 + x]) } }
+        let b = gaussian(a, ww, wh, sigma)
+        var kept = 0.0, total = 0.0, edges = 0
+        for y in (pad)..<(wh - pad) {
+            for x in (pad)..<(ww - pad) {
+                let i = y * ww + x
+                let g1 = hypot((a[i + 1] - a[i - 1]) / 2, (a[i + ww] - a[i - ww]) / 2)
+                guard g1 > minGradient else { continue }
+                let g2 = hypot((b[i + 1] - b[i - 1]) / 2, (b[i + ww] - b[i - ww]) / 2)
+                total += g1; kept += min(g1, g2); edges += 1
+            }
+        }
+        guard edges >= minEdgePixels, total > 0 else { return nil }
+        return kept / total
+    }
+
+    /// Separable Gaussian blur, edges clamped.
+    static func gaussian(_ src: [Double], _ w: Int, _ h: Int, _ sigma: Double) -> [Double] {
+        let rad = Int((3 * sigma).rounded(.up))
+        var k = (-rad...rad).map { exp(-Double($0 * $0) / (2 * sigma * sigma)) }
+        let sum = k.reduce(0, +); k = k.map { $0 / sum }
+        var tmp = src, out = src
+        for y in 0..<h { for x in 0..<w {
+            var s = 0.0
+            for j in -rad...rad { s += k[j + rad] * src[y * w + min(max(x + j, 0), w - 1)] }
+            tmp[y * w + x] = s
+        } }
+        for y in 0..<h { for x in 0..<w {
+            var s = 0.0
+            for j in -rad...rad { s += k[j + rad] * tmp[min(max(y + j, 0), h - 1) * w + x] }
+            out[y * w + x] = s
+        } }
+        return out
+    }
+}
+
 // MARK: - Stacks
 
 /// Bursts drawn as one stack in the grid, as Photos and Lightroom stack them: one cover (the sharpest frame once
