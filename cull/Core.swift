@@ -883,8 +883,12 @@ struct ExifTags: Equatable {
         do { try changed.apply(edits, xmpNames: names) } catch ExifError.full {
             throw WriteError.notWritten("there is no room left for more in this photo's details")
         }
-        let tmp = url.deletingLastPathComponent().appendingPathComponent(".fuji-keep-\(UUID().uuidString).tmp")
-        defer { try? fm.removeItem(at: tmp) }
+        // The new file is built completely, date included, OUTSIDE the synced folder (a scratch folder on the same disk,
+        // the one replaceItemAt is made for), and then swapped in with nothing touched afterwards: a temp file inside
+        // the Nextcloud folder is seen and uploaded by the File Provider, and a change after the swap starts a second sync.
+        let scratchDir = try? fm.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: url, create: true)
+        let tmp = (scratchDir ?? url.deletingLastPathComponent()).appendingPathComponent(".fuji-keep-\(UUID().uuidString).tmp")
+        defer { try? fm.removeItem(at: tmp); if let d = scratchDir { try? fm.removeItem(at: d) } }
         try changed.data.write(to: tmp)
         guard let copy = try? JPEGFile(Data(contentsOf: tmp)), copy.keeps(old, except: edits) else {
             throw WriteError.checkFailed("something else in the file changed")
@@ -908,8 +912,11 @@ struct ExifTags: Equatable {
         if let m = kept { try fm.setAttributes([.modificationDate: m], ofItemAtPath: tmp.path) }
         _ = try fm.replaceItemAt(url, withItemAt: tmp, backupItemName: nil, options: [])
         if let m = kept {
-            // A file replaced inside the Nextcloud folder can come out with the time of the replacing: put it back.
-            try? fm.setAttributes([.modificationDate: m], ofItemAtPath: url.path)
+            // Only if the swap still lost the date (then the folder reads put it back too): a change made after the
+            // swap is a second change for the File Provider to upload.
+            if let now = (try? fm.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date, abs(now.timeIntervalSince(m)) >= 1 {
+                try? fm.setAttributes([.modificationDate: m], ofItemAtPath: url.path)
+            }
             KeptDates.shared.record(url, date: m, size: new)
         }
         return before
