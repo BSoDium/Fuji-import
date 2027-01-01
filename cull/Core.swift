@@ -915,7 +915,7 @@ struct ExifTags: Equatable {
         // replaced file (mv, replaceItemAt) is stamped with the time of the replacing some seconds later, and so is a
         // date set after the write; a copy over the same file keeps the date it arrives with, and stays one item for
         // Nextcloud. It isn't atomic, so the original waits aside until the result is read back (see WriteRecovery).
-        let backup = try WriteRecovery.keep(url, newSize: new)
+        let backup = try WriteRecovery.keep(url, new: tmp)
         do {
             try overwriteInPlace(tmp, url)
             guard ((try? fm.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0) == new, read(url) != nil else {
@@ -948,30 +948,36 @@ func overwriteInPlace(_ src: URL, _ dst: URL) throws {
 }
 
 /// A photo is overwritten in place, which a crash or a full disk can stop half way, so its original is copied aside
-/// first and removed only when the new file has been read back. What is left over after a crash is put back, or
-/// dropped if the file turns out whole, the next time Fuji Keep starts.
+/// first, with the file that is being written, and both are removed only when the new file has been read back. What is
+/// left over after a crash is looked at the next time Fuji Keep starts: a photo that is the new file whole is let go;
+/// one that is only the beginning of the new file (or empty) is put back from its copy; anything else was changed by
+/// something else since (a newer version that Nextcloud synced, say), so it is left exactly as it is.
 enum WriteRecovery {
     /// Where the copies and their notes are kept (the app sets it); nil in the tests: a temporary folder, no notes.
     static var dir: URL?
-    private struct Note: Codable { var path: String, backup: String, size: Int }
+    private struct Note: Codable { var path: String, backup: String, new: String }
 
-    static func keep(_ url: URL, newSize: Int, fileManager fm: FileManager = .default) throws -> URL {
+    /// Returns the copy of the original, to give to `finish` (or `overwriteInPlace` to put back).
+    static func keep(_ url: URL, new: URL, fileManager fm: FileManager = .default) throws -> URL {
         let base = dir ?? fm.temporaryDirectory.appendingPathComponent("fuji-keep-recovery")
         try fm.createDirectory(at: base, withIntermediateDirectories: true)
-        let backup = base.appendingPathComponent(UUID().uuidString + ".jpg")
+        let id = UUID().uuidString
+        let backup = base.appendingPathComponent(id + ".jpg"), copyOfNew = base.appendingPathComponent(id + ".new")
         try fm.copyItem(at: url, to: backup)
         if dir != nil {
-            try JSONEncoder().encode(Note(path: url.path, backup: backup.path, size: newSize)).write(to: note(backup), options: .atomic)
+            try fm.copyItem(at: new, to: copyOfNew)
+            try JSONEncoder().encode(Note(path: url.path, backup: backup.path, new: copyOfNew.path)).write(to: note(backup), options: .atomic)
         }
         return backup
     }
 
     static func finish(_ backup: URL, fileManager fm: FileManager = .default) {
         try? fm.removeItem(at: backup)
+        try? fm.removeItem(at: backup.deletingPathExtension().appendingPathExtension("new"))
         try? fm.removeItem(at: note(backup))
     }
 
-    /// Photos put back from their copy because a write did not finish (whole ones are just let go).
+    /// Photos put back from their copy because a write did not finish.
     @discardableResult
     static func recover(fileManager fm: FileManager = .default) -> [String] {
         guard let base = dir, let names = try? fm.contentsOfDirectory(atPath: base.path) else { return [] }
@@ -980,10 +986,15 @@ enum WriteRecovery {
             let u = base.appendingPathComponent(n)
             guard let d = try? Data(contentsOf: u), let note = try? JSONDecoder().decode(Note.self, from: d) else { continue }
             let file = URL(fileURLWithPath: note.path), backup = URL(fileURLWithPath: note.backup)
-            let size = (try? fm.attributesOfItem(atPath: file.path)[.size] as? Int) ?? -1
-            let whole = size == note.size && ExifTags.read(file) != nil
-            if !whole, fm.fileExists(atPath: backup.path), (try? overwriteInPlace(backup, file)) != nil { restored.append(file.lastPathComponent) }
-            if whole || !fm.fileExists(atPath: backup.path) || restored.last == file.lastPathComponent { finish(backup, fileManager: fm) }
+            if let now = try? Data(contentsOf: file), let wanted = try? Data(contentsOf: URL(fileURLWithPath: note.new)),
+               now != wanted, wanted.starts(with: now), fm.fileExists(atPath: backup.path),
+               (try? overwriteInPlace(backup, file)) != nil {
+                restored.append(file.lastPathComponent)
+            } else if !fm.fileExists(atPath: file.path), fm.fileExists(atPath: backup.path),
+                      (try? fm.copyItem(at: backup, to: file)) != nil {
+                restored.append(file.lastPathComponent)          // the file itself is gone
+            }
+            finish(backup, fileManager: fm)
         }
         return restored
     }

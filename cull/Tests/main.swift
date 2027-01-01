@@ -392,25 +392,46 @@ test("a photo is written in place: the same file, its original kept aside until 
     check(ExifTags.read(url)?.orientation == 6, "turned")
 }
 
-test("a write stopped half way is put back from its copy") {
-    let dir = tempDir("recover"), home = tempDir("recover-home")
+test("a write stopped half way is put back; a photo changed elsewhere is left alone") {
+    let dir = tempDir("recover"), home = tempDir("recover-home"), scratch = tempDir("recover-new")
     let url = dir.appendingPathComponent("PICT0006.JPG")
     makeJPEG(url)
     let original = try Data(contentsOf: url)
+    let newData = original + Data(repeating: 7, count: 66)
+    let newFile = scratch.appendingPathComponent("new.jpg")
+    try newData.write(to: newFile)
     WriteRecovery.dir = home
     defer { WriteRecovery.dir = nil }
-    _ = try WriteRecovery.keep(url, newSize: original.count + 66)
-    try Data(original.prefix(100)).write(to: url)          // cut off half way
+    func left() throws -> Int { try fm.contentsOfDirectory(atPath: home.path).count }
+
+    _ = try WriteRecovery.keep(url, new: newFile)
+    try newData.prefix(100).write(to: url)                  // cut off half way
     check(WriteRecovery.recover() == ["PICT0006.JPG"], "put back")
-    let restoredData = try Data(contentsOf: url)
-    let left1 = try fm.contentsOfDirectory(atPath: home.path)
-    check(restoredData == original, "as it was")
-    check(left1.isEmpty, "copy and note removed")
-    _ = try WriteRecovery.keep(url, newSize: original.count)     // a write that finished: the file is whole
-    let none = WriteRecovery.recover()
-    let left2 = try fm.contentsOfDirectory(atPath: home.path)
-    check(none.isEmpty, "a whole file is left as it is")
-    check(left2.isEmpty, "and the copy let go")
+    var now = try Data(contentsOf: url)
+    check(now == original, "as it was")
+    var n = try left()
+    check(n == 0, "copies and note removed")
+
+    _ = try WriteRecovery.keep(url, new: newFile)
+    try Data().write(to: url)                               // emptied, nothing written yet
+    check(WriteRecovery.recover() == ["PICT0006.JPG"], "put back from empty")
+
+    _ = try WriteRecovery.keep(url, new: newFile)
+    try newData.write(to: url)                              // the write finished
+    check(WriteRecovery.recover().isEmpty, "a whole file is left as it is")
+    now = try Data(contentsOf: url)
+    check(now == newData, "and untouched")
+    n = try left()
+    check(n == 0, "and the copies let go")
+
+    _ = try WriteRecovery.keep(url, new: newFile)
+    let elsewhere = original + Data(repeating: 9, count: 30)     // a newer version synced in meanwhile
+    try elsewhere.write(to: url)
+    check(WriteRecovery.recover().isEmpty, "a photo changed elsewhere is not overwritten")
+    now = try Data(contentsOf: url)
+    check(now == elsewhere, "it stays as it is")
+    n = try left()
+    check(n == 0, "copies let go")
 }
 
 // MARK: - Turning again while the first turn uploads
