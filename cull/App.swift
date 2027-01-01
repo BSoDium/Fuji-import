@@ -581,6 +581,7 @@ final class CullModel: ObservableObject {
     nonisolated(unsafe) static var pendingFolder: URL?
 
     init() {
+        KeptDates.shared.store = AppSupport.dir.appendingPathComponent("kept-dates.json")
         Self.current = self
         WidgetCounts.shared.follow(self)     // the desktop widget: see widget/README.md
         // `open -a "Fuji Keep" --args --demo` opens the demo library (generated photos, nothing real is touched).
@@ -1552,6 +1553,14 @@ final class CullModel: ObservableObject {
             canUndo = true
             EditSignal.shared.revision &+= 1
             reload()
+            // Nextcloud may give the file the time of the upload some seconds later: read the folder again, which puts
+            // the kept date back before the marks are compared with the files.
+            for delay in [6.0, 25.0, 90.0] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                    guard let self, !self.editBusy else { return }
+                    self.reload()
+                }
+            }
         }
         var parts: [String] = [], problems: [String] = []
         if !written.isEmpty {

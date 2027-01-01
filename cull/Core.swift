@@ -327,6 +327,7 @@ final class Session {
     /// it any more, or isn't the same files it was set on (a size or date changed, or another photo took the name).
     func reload(fileManager: FileManager = .default, importerHome home: URL? = nil) throws {
         if let h = home { importerHome = h }
+        KeptDates.shared.reconcile(folder: folder, fileManager: fileManager)   // a rewritten photo keeps its date
         photos = try scanFolder(folder, fileManager: fileManager)
         uploading = ImporterState.uploading(home: importerHome)
         let byID = Dictionary(photos.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -342,6 +343,7 @@ final class Session {
     /// Fuji Keep itself rewrote these photos' tags, so their size changed (the date is kept): their marks are theirs
     /// still. Moves each mark's saved signature (and the ones ⌘Z would restore) to the files as they are now.
     func adoptEdited(_ ids: [String], fileManager: FileManager = .default) {
+        KeptDates.shared.reconcile(folder: folder, fileManager: fileManager)
         guard let fresh = try? scanFolder(folder, fileManager: fileManager) else { return }
         let now = Dictionary(fresh.map { ($0.id, $0.signature) }, uniquingKeysWith: { a, _ in a })
         var moved: [String: String] = [:]      // old signature -> new
@@ -900,8 +902,16 @@ struct ExifTags: Equatable {
         let new = (try? fm.attributesOfItem(atPath: tmp.path)[.size] as? Int) ?? 0
         guard size > 0, abs(new - size) <= 65_600 else { throw WriteError.checkFailed("file size \(size) became \(new)") }
         let attrs = try fm.attributesOfItem(atPath: url.path)
-        if let m = attrs[.modificationDate] { try fm.setAttributes([.modificationDate: m], ofItemAtPath: tmp.path) }
+        // The date the photo had before it was ever rewritten here, not the one it has now (a second turn during the
+        // first one's upload finds the edit time already there).
+        let kept = KeptDates.shared.date(for: url, size: size, current: attrs[.modificationDate] as? Date)
+        if let m = kept { try fm.setAttributes([.modificationDate: m], ofItemAtPath: tmp.path) }
         _ = try fm.replaceItemAt(url, withItemAt: tmp, backupItemName: nil, options: [])
+        if let m = kept {
+            // A file replaced inside the Nextcloud folder can come out with the time of the replacing: put it back.
+            try? fm.setAttributes([.modificationDate: m], ofItemAtPath: url.path)
+            KeptDates.shared.record(url, date: m, size: new)
+        }
         return before
     }
 
@@ -924,6 +934,71 @@ final class EditGenerations: @unchecked Sendable {
     func bump(_ url: URL) { lock.lock(); byPath[url.path, default: 0] += 1; lock.unlock() }
     /// True once Fuji Keep has rewritten this file since it was opened.
     func edited(_ url: URL) -> Bool { generation(url) > 0 }
+}
+
+/// The modified date each photo Fuji Keep rewrote had before. Fuji Keep sorts by that date, its marks are tied to it,
+/// and Nextcloud's Memories shows a photo without a date taken by it. Replacing a file inside the Nextcloud folder
+/// can give the new file the time of the edit (on a plain disk the date stays), so the date is put back after the
+/// write, and again whenever the folder is read and a rewritten file has a different date than the one kept here.
+final class KeptDates: @unchecked Sendable {
+    static let shared = KeptDates()
+    struct Entry: Codable { var date: Double; var size: Int; var at: Double }
+    private let lock = NSLock()
+    private var entries: [String: Entry] = [:]
+    /// Where the dates are saved between launches; nil keeps them in memory only (the tests).
+    var store: URL? {
+        didSet {
+            lock.lock(); defer { lock.unlock() }
+            if let u = store, let d = try? Data(contentsOf: u), let e = try? JSONDecoder().decode([String: Entry].self, from: d) {
+                entries.merge(e) { mine, _ in mine }
+            }
+        }
+    }
+
+    /// The date to keep for a file about to be rewritten: the one kept before, if the file is still the one that was
+    /// written then (same size), else the date it has now.
+    func date(for url: URL, size: Int, current: Date?) -> Date? {
+        lock.lock(); defer { lock.unlock() }
+        if let e = entries[url.path], e.size == size { return Date(timeIntervalSince1970: e.date) }
+        return current
+    }
+
+    func record(_ url: URL, date: Date, size: Int) {
+        lock.lock()
+        entries[url.path] = Entry(date: date.timeIntervalSince1970, size: size, at: Date().timeIntervalSince1970)
+        let cutoff = Date().timeIntervalSince1970 - 30 * 86_400
+        entries = entries.filter { $0.value.at > cutoff }
+        save()
+        lock.unlock()
+    }
+
+    /// Puts back the kept date on every rewritten file of this folder that has another one now (a second or more off:
+    /// a server keeps whole seconds). A file that was changed by anything else since (another size) is let go.
+    /// Returns the photos' file names whose date it restored.
+    @discardableResult
+    func reconcile(folder: URL, fileManager fm: FileManager = .default) -> [String] {
+        lock.lock(); defer { lock.unlock() }
+        var restored: [String] = [], dropped: [String] = []
+        for (path, e) in entries where URL(fileURLWithPath: path).deletingLastPathComponent().standardizedFileURL == folder.standardizedFileURL {
+            guard let a = try? fm.attributesOfItem(atPath: path), let size = a[.size] as? Int, size == e.size,
+                  let now = a[.modificationDate] as? Date else { dropped.append(path); continue }
+            if abs(now.timeIntervalSince1970 - e.date) >= 1 {
+                if (try? fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: e.date)], ofItemAtPath: path)) != nil {
+                    restored.append(URL(fileURLWithPath: path).lastPathComponent)
+                }
+            }
+        }
+        for d in dropped { entries[d] = nil }
+        if !dropped.isEmpty { save() }
+        return restored
+    }
+
+    private func save() {
+        guard let u = store else { return }
+        try? fm.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? JSONEncoder().encode(entries).write(to: u, options: .atomic)
+    }
+    private var fm: FileManager { .default }
 }
 
 /// Whether a photo's JPEG may be rewritten now. A file that is still on its way to Nextcloud for the first time is left

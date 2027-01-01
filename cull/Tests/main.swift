@@ -325,6 +325,60 @@ test("a file removed by someone else since listing is skipped, not an error else
     check(r.failed.count == 1 && r.moved.count == 1, "one moved, one missing")
 }
 
+// MARK: - A rewritten photo keeps its date, and its marks
+
+func modified(_ url: URL) -> Date? { (try? fm.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date }
+
+test("a second turn during the first one's upload keeps the original date") {
+    let dir = tempDir("keptdates")
+    let url = dir.appendingPathComponent("PICT0001.JPG")
+    makeJPEG(url)
+    let when = Date(timeIntervalSince1970: 1_700_000_000)
+    try fm.setAttributes([.modificationDate: when], ofItemAtPath: url.path)
+    try ExifTags.write(url, orientation: 6)
+    // The Nextcloud folder gave the file the time of the edit; the next turn comes before anything puts it back.
+    try fm.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+    try ExifTags.write(url, orientation: 3)
+    check(ExifTags.read(url)?.orientation == 3, "turned again")
+    check(abs((modified(url) ?? .distantPast).timeIntervalSince(when)) < 1, "date is still the original: \(String(describing: modified(url)))")
+}
+
+test("a date the folder changed after the write is put back, and the marks stay") {
+    let dir = tempDir("keptdates-marks")
+    let url = dir.appendingPathComponent("PICT0002.JPG")
+    makeJPEG(url)
+    let other = dir.appendingPathComponent("PICT0003.JPG"); makeJPEG(other)
+    let when = Date(timeIntervalSince1970: 1_700_000_000)
+    try fm.setAttributes([.modificationDate: when], ofItemAtPath: url.path)
+    try fm.setAttributes([.modificationDate: when.addingTimeInterval(60)], ofItemAtPath: other.path)
+    let s = try session(dir)
+    s.setMark(.reject, for: "pict0002"); s.setMark(.pick, for: "pict0003")
+    try ExifTags.write(url, orientation: 6)
+    try fm.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)      // the upload changed it
+    s.adoptEdited(["pict0002"])
+    check(abs((modified(url) ?? .distantPast).timeIntervalSince(when)) < 1, "adopting put the date back")
+    try fm.setAttributes([.modificationDate: Date().addingTimeInterval(5)], ofItemAtPath: url.path)   // and again, later
+    try s.reload(importerHome: importerHome(pending: nil))
+    check(abs((modified(url) ?? .distantPast).timeIntervalSince(when)) < 1, "reloading put it back")
+    check(s.marks["pict0002"] == .reject && s.marks["pict0003"] == .pick, "both marks kept: \(s.marks)")
+    check(s.clearedAsChanged.isEmpty, "nothing cleared as changed")
+    check(s.photos.first?.id == "pict0002", "still sorted by its original date")
+}
+
+test("a file changed by anything else is not given a date back") {
+    let dir = tempDir("keptdates-other")
+    let url = dir.appendingPathComponent("PICT0004.JPG")
+    makeJPEG(url)
+    let when = Date(timeIntervalSince1970: 1_700_000_000)
+    try fm.setAttributes([.modificationDate: when], ofItemAtPath: url.path)
+    try ExifTags.write(url, orientation: 6)
+    makeJPEG(url, width: 128, height: 64)              // replaced by something else: another size
+    let later = Date(timeIntervalSince1970: 1_800_000_000)
+    try fm.setAttributes([.modificationDate: later], ofItemAtPath: url.path)
+    check(KeptDates.shared.reconcile(folder: dir).isEmpty, "nothing restored")
+    check(abs((modified(url) ?? .distantPast).timeIntervalSince(later)) < 1, "its own date left alone")
+}
+
 // MARK: - Turning again while the first turn uploads
 
 test("a photo Fuji Keep just rewrote may be rewritten again while it uploads") {
