@@ -513,8 +513,9 @@ test("the length of the first picture in an MPF file follows the edit; an MPF th
     try ExifTags.write(url, orientation: 6)
     let after = try Data(contentsOf: url)
     func firstSize(_ d: Data) -> Int {
-        // marker 0xFFE2 right after SOI, body "MPF\0", TIFF header at +4, MPEntry data at 50 from it, size at +4
-        let at = 2 + 4 + 4 + 50 + 4
+        // body "MPF\0", TIFF header 4 on, the MPEntry data 50 from there, the size 4 into it
+        guard let m = d.range(of: Data("MPF\0".utf8)) else { return -1 }
+        let at = m.lowerBound + 4 + 50 + 4
         return (0..<4).reduce(0) { $0 | Int(d[at + $1]) << (8 * $1) }
     }
     check(after.count > before.count, "the Exif block grew")
