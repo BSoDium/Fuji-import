@@ -9,6 +9,7 @@
 //     the importer say "please check before formatting". If pending.json can't be read, nothing is moved.
 //   - Moving goes through a Trasher (the macOS Trash in the app) and can be undone. Restoring never overwrites.
 import Foundation
+import ImageIO
 
 enum FileKinds {
     /// The half that previews are made from.
@@ -299,6 +300,8 @@ final class Session {
     /// Every photo whose mark the last `undo` took back: one for a single mark, all of them for a batch.
     private(set) var lastUndoneMarkIDs: [String] = []
     private var importerHome = ImporterState.home
+    /// Where the importer keeps its list of waiting uploads, for a check made just before a file is touched.
+    var importerDirectory: URL { importerHome }
 
     private enum Step {
         case mark(id: String, old: Mark?, oldSignature: String?)
@@ -326,6 +329,7 @@ final class Session {
     /// it any more, or isn't the same files it was set on (a size or date changed, or another photo took the name).
     func reload(fileManager: FileManager = .default, importerHome home: URL? = nil) throws {
         if let h = home { importerHome = h }
+        KeptDates.shared.reconcile(folder: folder, fileManager: fileManager)   // a rewritten photo keeps its date
         photos = try scanFolder(folder, fileManager: fileManager)
         uploading = ImporterState.uploading(home: importerHome)
         let byID = Dictionary(photos.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -336,6 +340,29 @@ final class Session {
             return true
         }
         signatures = signatures.filter { marks[$0.key] != nil }
+    }
+
+    /// Fuji Keep itself rewrote these photos' tags, so their size changed (the date is kept): their marks are theirs
+    /// still. Moves each mark's saved signature (and the ones ⌘Z would restore) to the files as they are now.
+    func adoptEdited(_ ids: [String], fileManager: FileManager = .default) {
+        KeptDates.shared.reconcile(folder: folder, fileManager: fileManager)
+        guard let fresh = try? scanFolder(folder, fileManager: fileManager) else { return }
+        let now = Dictionary(fresh.map { ($0.id, $0.signature) }, uniquingKeysWith: { a, _ in a })
+        var moved: [String: String] = [:]      // old signature -> new
+        for id in ids {
+            guard let old = photo(id)?.signature, let new = now[id], old != new else { continue }
+            moved[old] = new
+            if signatures[id] == old { signatures[id] = new }
+        }
+        guard !moved.isEmpty else { return }
+        func fix(_ s: String?) -> String? { s.flatMap { moved[$0] } ?? s }
+        undoStack = undoStack.map { step in
+            switch step {
+            case let .mark(id, old, sig): return .mark(id: id, old: old, oldSignature: fix(sig))
+            case let .marks(list): return .marks(list.map { ($0.id, $0.old, fix($0.oldSignature)) })
+            case let .trash(files, photos, marks, sigs): return .trash(moved: files, photos: photos, marks: marks, signatures: sigs.mapValues { fix($0) ?? $0 })
+            }
+        }
     }
 
     func photo(_ id: String) -> Photo? { index[id].map { photos[$0] } }
@@ -767,6 +794,348 @@ struct MarkStore {
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
         try enc.encode(a).write(to: url, options: .atomic)
+    }
+}
+
+// MARK: - Turning photos and editing their properties: the JPEG's own tags
+
+/// EXIF Orientation arithmetic. A camera that writes none (the Kodak Charmera) leaves its portraits on their side.
+enum Orientation {
+    /// The value after `q` clockwise quarter turns of the picture as shown (1 = as stored, 6 = turned right).
+    static func turned(_ o: Int, clockwise q: Int) -> Int {
+        let right: [Int: Int] = [1: 6, 6: 3, 3: 8, 8: 1, 2: 7, 7: 4, 4: 5, 5: 2]
+        var v = (1...8).contains(o) ? o : 1
+        var n = ((q % 4) + 4) % 4
+        while n > 0 { v = right[v] ?? v; n -= 1 }
+        return v
+    }
+
+    static func label(_ o: Int) -> String? {
+        switch o { case 6: return "Turned right"; case 3: return "Upside down"; case 8: return "Turned left"; default: return nil }
+    }
+
+    /// "Kodak Charmera" -> Make "Kodak", Model "Charmera". One word is both.
+    static func split(camera: String) -> (make: String, model: String) {
+        let words = camera.split(separator: " ", maxSplits: 1).map(String.init)
+        return words.count == 2 ? (words[0], words[1]) : (camera, camera)
+    }
+}
+
+/// The tags Fuji Keep reads and writes in a JPEG: Orientation and the properties of `PhotoProperty`. Missing = not recorded.
+struct ExifTags: Equatable {
+    var orientation: Int?
+    var values: [PhotoProperty: PropertyValue] = [:]
+
+    private func text(_ p: PhotoProperty) -> String? { if case .text(let s)? = values[p] { return s }; return nil }
+    var make: String? { text(.make) }
+    var model: String? { text(.model) }
+    var lens: String? { text(.lens) }
+    var hasCamera: Bool { make != nil || model != nil }
+
+    static func read(_ url: URL) -> ExifTags? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let p = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] else { return nil }
+        var tags = ExifTags(p)
+        // ImageIO leaves out an artist that is the photo's only camera tag, so that one is looked up in the file.
+        if tags.values[.artist] == nil, p[kCGImagePropertyTIFFDictionary] == nil,
+           let name = (try? JPEGFile(Data(contentsOf: url, options: .alwaysMapped)))?.artist?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+            tags.values[.artist] = .text(name)
+        }
+        return tags
+    }
+
+    init(_ p: [CFString: Any]) {
+        orientation = (p[kCGImagePropertyOrientation] as? NSNumber)?.intValue
+        for q in PhotoProperty.allCases { values[q] = q.read(p) }
+    }
+
+    enum WriteError: Error, LocalizedError {
+        case unreadable, notWritten(String), checkFailed(String)
+        var errorDescription: String? {
+            switch self {
+            case .unreadable: return "the file can't be read as a JPEG"
+            case .notWritten(let why): return "the tags couldn't be written (\(why))"
+            case .checkFailed(let why): return "the new file didn't pass its check (\(why)); the original is untouched"
+            }
+        }
+    }
+
+    /// Writes the tags that are given (`remove` takes properties away, the rest stay) into a JPEG, changing those tags
+    /// and nothing else in it (see ExifBlock.swift). The new file is built outside the folder, read back and checked (the
+    /// tags as asked, every other property the same, and byte for byte the same picture, maker's note and other data),
+    /// and only then copied over the photo IN PLACE, with the date it had before (see KeptDates): the original is kept
+    /// aside until the result has been read back byte for byte, and put back if anything fails (see WriteRecovery).
+    /// Returns the tags the file had before, for undo.
+    @discardableResult
+    static func write(_ url: URL, orientation: Int? = nil, set: [PhotoProperty: PropertyValue] = [:],
+                      remove: Set<PhotoProperty> = []) throws -> ExifTags {
+        let fm = FileManager.default
+        guard let before = read(url), let old = try? JPEGFile(Data(contentsOf: url)) else { throw WriteError.unreadable }
+        let had: ExifBlock?
+        do { had = try old.exif() } catch { throw WriteError.unreadable }
+        var edits: [ExifEdit] = [], names: [String] = []
+        if let o = orientation {
+            edits.append(ExifEdit(directory: .main, tag: 0x0112, value: o == 0 ? nil : .short(o)))
+            names.append("tiff:Orientation")
+        }
+        for p in PhotoProperty.allCases where set[p] != nil || remove.contains(p) {
+            edits += p.edits(set[p]) { d, tag in had?.directories[d]?.entries.contains { $0.tag == tag } ?? false }
+            names += p.xmpNames
+        }
+        var changed = old
+        do { try changed.apply(edits, xmpNames: names) } catch ExifError.full {
+            throw WriteError.notWritten("there is no room left for more in this photo's details")
+        }
+        // The new file is built completely, date included, OUTSIDE the synced folder (a scratch folder on the same disk,
+        // the one replaceItemAt is made for), and then swapped in with nothing touched afterwards: a temp file inside
+        // the Nextcloud folder is seen and uploaded by the File Provider, and a change after the swap starts a second sync.
+        let scratchDir = try? fm.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: url, create: true)
+        let tmp = (scratchDir ?? url.deletingLastPathComponent()).appendingPathComponent(".fuji-keep-\(UUID().uuidString).tmp")
+        defer { try? fm.removeItem(at: tmp); if let d = scratchDir { try? fm.removeItem(at: d) } }
+        try changed.data.write(to: tmp)
+        guard let copy = try? JPEGFile(Data(contentsOf: tmp)), copy.keeps(old, except: edits) else {
+            throw WriteError.checkFailed("something else in the file changed")
+        }
+        guard let after = read(tmp) else { throw WriteError.checkFailed("unreadable") }
+        let turned = max(1, orientation ?? before.orientation ?? 1)
+        guard (after.orientation ?? 1) == turned else { throw WriteError.checkFailed("orientation is \(after.orientation ?? 1), not \(turned)") }
+        for p in PhotoProperty.allCases {
+            let want = set[p] ?? (remove.contains(p) ? nil : before.values[p]), got = after.values[p]
+            guard want.map({ $0.matches(got) }) ?? (got == nil) else {
+                throw WriteError.checkFailed("\(p.title.lowercased()) is \(got.map(p.display) ?? "missing"), not \(want.map(p.display) ?? "removed")")
+            }
+        }
+        let size = (try? fm.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
+        let new = (try? fm.attributesOfItem(atPath: tmp.path)[.size] as? Int) ?? 0
+        guard size > 0, abs(new - size) <= 65_600 else { throw WriteError.checkFailed("file size \(size) became \(new)") }
+        let attrs = try fm.attributesOfItem(atPath: url.path)
+        // The date the photo had before it was ever rewritten here, not the one it has now (a second turn during the
+        // first one's upload finds the edit time already there).
+        let kept = KeptDates.shared.date(for: url, size: size, current: attrs[.modificationDate] as? Date)
+        if let m = kept { try fm.setAttributes([.modificationDate: m], ofItemAtPath: tmp.path) }
+        if let mode = attrs[.posixPermissions] { try? fm.setAttributes([.posixPermissions: mode], ofItemAtPath: tmp.path) }
+        // Written IN PLACE, data and date in one copy (what `cp -p` does), not swapped in: inside the Nextcloud folder a
+        // replaced file (mv, replaceItemAt) is stamped with the time of the replacing some seconds later, and so is a
+        // date set after the write; a copy over the same file keeps the date it arrives with, and stays one item for
+        // Nextcloud. It isn't atomic, so the original waits aside until the result is read back (see WriteRecovery).
+        let backup = try WriteRecovery.keep(url, new: tmp)
+        do {
+            try overwriteInPlace(tmp, url)
+            // What is in the photo now must be exactly what was meant to be written: same bytes, not just the same
+            // size and a file that opens.
+            guard let now = try? Data(contentsOf: url), now == changed.data, read(url) != nil else {
+                throw WriteError.checkFailed("it didn't read back right")
+            }
+        } catch {
+            // The copy aside goes only once the photo is verified to be back as it was; if it can't be put back (a full
+            // disk, say), the copy and its note stay, and the next start of Fuji Keep tries again.
+            guard WriteRecovery.restore(backup, to: url) else {
+                throw WriteError.notWritten("\(error.localizedDescription); the original is kept in Fuji Keep's write-recovery folder")
+            }
+            throw error
+        }
+        WriteRecovery.finish(backup)
+        if let m = kept { KeptDates.shared.record(url, date: m, size: new) }
+        return before
+    }
+
+    /// Puts back what `write` returned, for the properties that write touched (one the file had none of is taken away
+    /// again); anything else in the file stays as it is now.
+    static func restore(_ url: URL, to before: ExifTags, touched: Set<PhotoProperty>, turned: Bool) throws {
+        // 0: it had no orientation, so none is left behind.
+        try write(url, orientation: turned ? before.orientation ?? 0 : nil, set: before.values.filter { touched.contains($0.key) },
+                  remove: touched.filter { before.values[$0] == nil })
+    }
+}
+
+/// Copies the finished file over `dst`, the same file, with its data, mode and dates.
+func overwriteInPlace(_ src: URL, _ dst: URL) throws {
+    guard copyfile(src.path, dst.path, nil, copyfile_flags_t(COPYFILE_DATA | COPYFILE_STAT)) == 0 else {
+        throw ExifTags.WriteError.notWritten("the file couldn't be written: \(String(cString: strerror(errno)))")
+    }
+}
+
+/// A photo is overwritten in place, which a crash or a full disk can stop half way, so its original is copied aside
+/// first, with the file that is being written. Both are removed only once the photo is known to be right: the new
+/// file whole, or the original put back and checked byte for byte. What is left over after a crash is looked at the
+/// next time Fuji Keep starts: a photo that is the new file whole is let go; one that is empty or only the beginning
+/// of the new file is put back from its copy; anything else was changed by something else since (a newer version that
+/// Nextcloud synced, say), so it is left exactly as it is, and the copy stays.
+enum WriteRecovery {
+    /// Where the copies and their notes are kept (the app sets it); nil in the tests: a temporary folder, no notes.
+    static var dir: URL?
+    /// When this launch began. Notes made after it belong to writes of this launch, which are not finished yet.
+    static let launched = Date()
+    private struct Note: Codable { var path: String, backup: String, new: String, at: Double }
+
+    /// Returns the copy of the original, to give to `restore` or `finish`.
+    static func keep(_ url: URL, new: URL, fileManager fm: FileManager = .default) throws -> URL {
+        let base = dir ?? fm.temporaryDirectory.appendingPathComponent("fuji-keep-recovery")
+        try fm.createDirectory(at: base, withIntermediateDirectories: true)
+        let id = UUID().uuidString
+        let backup = base.appendingPathComponent(id + ".jpg"), copyOfNew = base.appendingPathComponent(id + ".new")
+        try fm.copyItem(at: url, to: backup)
+        if dir != nil {
+            try fm.copyItem(at: new, to: copyOfNew)
+            let n = Note(path: url.path, backup: backup.path, new: copyOfNew.path, at: Date().timeIntervalSince1970)
+            try JSONEncoder().encode(n).write(to: note(backup), options: .atomic)
+        }
+        return backup
+    }
+
+    static func finish(_ backup: URL, fileManager fm: FileManager = .default) {
+        try? fm.removeItem(at: backup)
+        try? fm.removeItem(at: backup.deletingPathExtension().appendingPathExtension("new"))
+        try? fm.removeItem(at: note(backup))
+    }
+
+    /// Puts the copy back over the photo and lets it go only if the photo now holds exactly its bytes.
+    @discardableResult
+    static func restore(_ backup: URL, to file: URL, fileManager fm: FileManager = .default) -> Bool {
+        guard (try? overwriteInPlace(backup, file)) != nil || !fm.fileExists(atPath: file.path) && (try? fm.copyItem(at: backup, to: file)) != nil,
+              let now = try? Data(contentsOf: file), let was = try? Data(contentsOf: backup), now == was else { return false }
+        finish(backup, fileManager: fm)
+        return true
+    }
+
+    /// Photos put back from their copy because a write did not finish. Only notes made before this launch began.
+    @discardableResult
+    static func recover(launched: Date = WriteRecovery.launched, fileManager fm: FileManager = .default) -> [String] {
+        guard let base = dir, let names = try? fm.contentsOfDirectory(atPath: base.path) else { return [] }
+        var restored: [String] = []
+        for n in names where n.hasSuffix(".json") {
+            let u = base.appendingPathComponent(n)
+            guard let d = try? Data(contentsOf: u), let note = try? JSONDecoder().decode(Note.self, from: d),
+                  note.at < launched.timeIntervalSince1970 else { continue }
+            let file = URL(fileURLWithPath: note.path), backup = URL(fileURLWithPath: note.backup)
+            guard let wanted = try? Data(contentsOf: URL(fileURLWithPath: note.new)), fm.fileExists(atPath: backup.path) else {
+                finish(backup, fileManager: fm); continue      // nothing to compare with or to put back
+            }
+            let now = try? Data(contentsOf: file)
+            if let now, now == wanted { finish(backup, fileManager: fm); continue }          // the write had finished
+            if now == nil || wanted.starts(with: now!) {                                    // missing, empty or cut off
+                if restore(backup, to: file, fileManager: fm) { restored.append(file.lastPathComponent) }
+            }
+            // else: changed by something else since: left as it is, and the copy stays
+        }
+        return restored
+    }
+
+    private static func note(_ backup: URL) -> URL { backup.deletingPathExtension().appendingPathExtension("json") }
+}
+
+/// How many times Fuji Keep rewrote each file's tags, by path: decoded pictures are cached by file, and a turned photo
+/// must be decoded again, so the count is part of every cache key.
+final class EditGenerations: @unchecked Sendable {
+    static let shared = EditGenerations()
+    private let lock = NSLock()
+    private var byPath: [String: Int] = [:]
+    func generation(_ url: URL) -> Int { lock.lock(); defer { lock.unlock() }; return byPath[url.path] ?? 0 }
+    func bump(_ url: URL) { lock.lock(); byPath[url.path, default: 0] += 1; lock.unlock() }
+    /// True once Fuji Keep has rewritten this file since it was opened.
+    func edited(_ url: URL) -> Bool { generation(url) > 0 }
+}
+
+/// The modified date each photo Fuji Keep rewrote had before. Fuji Keep sorts by that date, its marks are tied to it,
+/// and Nextcloud's Memories shows a photo without a date taken by it. Replacing a file inside the Nextcloud folder
+/// can give the new file the time of the edit (on a plain disk the date stays), so the date is put back after the
+/// write, and again whenever the folder is read and a rewritten file has a different date than the one kept here.
+final class KeptDates: @unchecked Sendable {
+    static let shared = KeptDates()
+    struct Entry: Codable { var date: Double; var size: Int; var at: Double; var tries: Int? }
+    private let lock = NSLock()
+    private var entries: [String: Entry] = [:]
+    /// Where the dates are saved between launches; nil keeps them in memory only (the tests).
+    var store: URL? {
+        didSet {
+            lock.lock(); defer { lock.unlock() }
+            if let u = store, let d = try? Data(contentsOf: u), let e = try? JSONDecoder().decode([String: Entry].self, from: d) {
+                entries.merge(e) { mine, _ in mine }
+            }
+        }
+    }
+
+    /// The date to keep for a file about to be rewritten: the one kept before, if the file is still the one that was
+    /// written then (same size), else the date it has now.
+    func date(for url: URL, size: Int, current: Date?) -> Date? {
+        lock.lock(); defer { lock.unlock() }
+        if let e = entries[url.path], e.size == size { return Date(timeIntervalSince1970: e.date) }
+        return current
+    }
+
+    func record(_ url: URL, date: Date, size: Int) {
+        lock.lock()
+        entries[url.path] = Entry(date: date.timeIntervalSince1970, size: size, at: Date().timeIntervalSince1970)
+        let cutoff = Date().timeIntervalSince1970 - 30 * 86_400
+        entries = entries.filter { $0.value.at > cutoff }
+        save()
+        lock.unlock()
+    }
+
+    /// Puts back the kept date on every rewritten file of this folder that has another one now (a second or more off:
+    /// a server keeps whole seconds). A file that was changed by anything else since (another size) is let go.
+    /// Returns the photos' file names whose date it restored.
+    @discardableResult
+    func reconcile(folder: URL, fileManager fm: FileManager = .default) -> [String] {
+        lock.lock(); defer { lock.unlock() }
+        var restored: [String] = [], dropped: [String] = []
+        for (path, e) in entries where URL(fileURLWithPath: path).deletingLastPathComponent().standardizedFileURL == folder.standardizedFileURL {
+            guard let a = try? fm.attributesOfItem(atPath: path), let size = a[.size] as? Int, size == e.size,
+                  let now = a[.modificationDate] as? Date else { dropped.append(path); continue }
+            // Twice at most: every restoring is a change for the File Provider to sync, and it may stamp it again.
+            // Right after the write the file still has the kept date, which is older than the write: nothing to do. A date
+            // that differs from it is put back only if it was stamped at or after our write; an older one was set by
+            // someone else since (a repair made outside Fuji Keep, say), so the entry is let go.
+            let off = abs(now.timeIntervalSince1970 - e.date) >= 1
+            if off, now.timeIntervalSince1970 < e.at - 2 { dropped.append(path); continue }
+            if off, (e.tries ?? 0) < 2 {
+                entries[path]?.tries = (e.tries ?? 0) + 1
+                if (try? fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: e.date)], ofItemAtPath: path)) != nil {
+                    restored.append(URL(fileURLWithPath: path).lastPathComponent)
+                }
+            }
+        }
+        for d in dropped { entries[d] = nil }
+        if !dropped.isEmpty || !restored.isEmpty { save() }
+        return restored
+    }
+
+    private func save() {
+        guard let u = store else { return }
+        try? fm.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? JSONEncoder().encode(entries).write(to: u, options: .atomic)
+    }
+    private var fm: FileManager { .default }
+}
+
+/// Whether a photo's JPEG may be rewritten now. A file that is still on its way to Nextcloud for the first time is left
+/// alone (half an upload, or the importer matching it by checksum). A file Fuji Keep itself rewrote, and that is now
+/// uploading that change, may be rewritten again at once: its earlier upload was confirmed, and this is what lets a
+/// photo be turned twice, or turned back, straight after the first turn.
+func mayRewrite(_ state: CloudState, onThisMac: Bool, importerWaiting: Bool, editedHere: Bool) -> Bool {
+    guard onThisMac, !importerWaiting else { return false }
+    switch state {
+    case .uploaded, .local: return true
+    case .uploading, .waiting: return editedHere
+    case .missing, .error: return false
+    }
+}
+
+/// The camera and lens names you have typed, to pick again next time.
+struct CameraList {
+    let url: URL
+    static var standard: CameraList { CameraList(url: AppSupport.dir.appendingPathComponent("cameras.json")) }
+    static var lenses: CameraList { CameraList(url: AppSupport.dir.appendingPathComponent("lenses.json")) }
+    func load() -> [String] {
+        guard let d = try? Data(contentsOf: url), let a = try? JSONDecoder().decode([String].self, from: d) else { return [] }
+        return a
+    }
+    func remember(_ name: String) {
+        var all = load()
+        all.removeAll { $0 == name }
+        all.insert(name, at: 0)
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? JSONEncoder().encode(Array(all.prefix(12))).write(to: url, options: .atomic)
     }
 }
 

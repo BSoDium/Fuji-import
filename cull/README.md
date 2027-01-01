@@ -46,10 +46,22 @@ Photos that came in since you last sorted are **new**. By default they come firs
 | E | To Edit: a flag on a kept photo. On a photo with no mark it keeps it (Keep Both) too, and one ⌘Z takes both back. Delete both takes it off, and so does clearing the mark |
 | ⌘⌫ | Move everything marked to the Trash, after a summary that lists the files |
 | ⌘Z | Undo the last mark, or put back the files of the last ⌘⌫ (until you quit: undo isn't kept between launches) |
+| ⌘] / ⌘[ | Turn the photo (or every selected photo) a quarter turn right / left, for cameras that write no orientation (the Kodak Charmera). Written into the JPEG's EXIF Orientation tag: the picture isn't re-encoded, the RAW isn't touched, ⌘Z puts the tag back. Only for files fully uploaded and on this Mac (Fuji Keep makes the new file next to the old, checks it, swaps it in, and keeps the date) |
+| ⌘S | Save the details edited in the panel (see *Editing details*) |
 | I or ⌘I | Details panel: exposure, lens, focal length, ISO, date, focus point, and each file's size and Nextcloud state |
 | Home / End | First / last photo |
 | ⌘= ⌘− ⌘0 | Large view: zoom in (100%) / out / to fit |
 | ⌘R / ⇧⌘R | Reload the folder / Show in Finder |
+
+## Editing details
+
+The details panel (I) shows a photo's properties as plain text. **Edit Properties**, under them, turns them into fields without moving them: click one, type, Return (Esc takes back what you typed). Make, Model and Lens are always listed, for cameras that record none (the Kodak Charmera): an empty one can be filled in without that, from a menu of the names used before if you like. While editing, **Add Property** (+) opens a searchable list of the others: aperture, shutter, ISO, exposure compensation, focal length (and its 35 mm equivalent), date taken, coordinates, altitude, artist, copyright, description. The − beside a label deletes that property: a row you just added goes at once, a recorded one stays struck through, with an arrow to keep it, until you save. ⌘Z takes back each of these steps before they are saved. With several photos selected, an edit goes on all of them; "Multiple values" stay as they are unless replaced or deleted.
+
+A photo with coordinates has a small map under them, drawn by Apple Maps; clicking it opens Maps. For that, macOS asks Apple for the map of that place, so it needs a connection; without one there is no map.
+
+Nothing is written until **Save** (⌘S), because every write makes the cloud drive upload the photo again: all changes go in one write, and one ⌘Z takes them back. Unsaved changes are kept while you look at other photos, and quitting asks before dropping them. Only the JPEG is written, under the same rules as a turn: only the changed tags are rewritten, and the picture, the maker's note and everything else are checked to be the same bytes as before the new file replaces the old, and the file's date is kept (so a changed *Taken* doesn't move the photo in the grid). RAW files are read-only.
+
+## Marks and the panel
 
 The details panel (I) also lists the marks, A, ⇧⌘R and E as buttons with their keys, so each key is explained next to the photo it acts on. Holding an arrow key keeps moving.
 

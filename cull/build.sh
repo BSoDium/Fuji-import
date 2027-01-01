@@ -11,14 +11,14 @@ mkdir -p "$OUT"
 
 case "${1:-}" in
 test)
-    swiftc -target "$TARGET" Core.swift Tests/main.swift -o "$OUT/cull-tests"
+    swiftc -target "$TARGET" Core.swift ExifBlock.swift Properties.swift Tests/main.swift -o "$OUT/cull-tests"
     exec "$OUT/cull-tests" ;;
 fixtures)
     exec swift make_fixtures.swift "${2:?folder}" ;;
 esac
 
 APP="$OUT/Fuji Keep.app"
-swiftc -O -target "$TARGET" -parse-as-library Core.swift App.swift Demo.swift widget/WidgetCounts.swift -o "$OUT/Fuji Keep"
+swiftc -O -target "$TARGET" -parse-as-library Core.swift ExifBlock.swift Properties.swift App.swift DetailsEditor.swift Demo.swift widget/WidgetCounts.swift -o "$OUT/Fuji Keep"
 rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 mv "$OUT/Fuji Keep" "$APP/Contents/MacOS/"
 rm -rf "$OUT/AppIcon.iconset"

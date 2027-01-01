@@ -20,7 +20,8 @@ final class Previews: @unchecked Sendable {
     /// of tiles, and running them all at once only makes every one of them late.
     private let gate = DecodeGate(width: max(2, min(6, ProcessInfo.processInfo.activeProcessorCount / 2)))
 
-    private static func key(_ url: URL, _ maxPixels: Int) -> NSString { "\(url.path)#\(maxPixels)" as NSString }
+    /// Keyed by how often the file's tags were rewritten, so a photo that was turned is decoded again.
+    private static func key(_ url: URL, _ maxPixels: Int) -> NSString { "\(url.path)#\(maxPixels)@\(EditGenerations.shared.generation(url))" as NSString }
 
     /// The image if it is already decoded: a tile that scrolls back into view shows it in its first frame, with no
     /// spinner and no task.
@@ -33,11 +34,12 @@ final class Previews: @unchecked Sendable {
     private let backdrops: NSCache<NSString, CGImage> = { let c = NSCache<NSString, CGImage>(); c.countLimit = 3000; return c }()
     private let blurContext = CIContext(options: [.cacheIntermediates: false])
 
-    func cachedBackdrop(_ url: URL) -> CGImage? { backdrops.object(forKey: url.path as NSString) }
+    private static func backdropKey(_ url: URL) -> NSString { "\(url.path)@\(EditGenerations.shared.generation(url))" as NSString }
+    func cachedBackdrop(_ url: URL) -> CGImage? { backdrops.object(forKey: Self.backdropKey(url)) }
 
     /// The blurred photo for the chips of `url`'s tile, made from its thumbnail off the main thread (once per photo).
     func backdrop(_ url: URL, from thumbnail: CGImage) async -> CGImage? {
-        let key = url.path as NSString
+        let key = Self.backdropKey(url)
         if let hit = backdrops.object(forKey: key) { return hit }
         let ctx = blurContext
         let made: CGImage? = await Task.detached(priority: .utility) { Self.blurred(thumbnail, ctx) }.value
@@ -135,6 +137,8 @@ struct PreviewImage: View {
     var onBackdrop: ((CGImage?) -> Void)? = nil
     @State private var image: CGImage?
     @State private var failed = false
+    /// Redraws the tile when a photo's tags were rewritten (a turn), whose decode is keyed by that.
+    @ObservedObject private var editSignal = EditSignal.shared
     /// Slow enough that a spinner is worth showing: a tile that fills in within 200 ms never shows one.
     @State private var waited = false
 
@@ -157,7 +161,7 @@ struct PreviewImage: View {
             }
         }
         .animation(.easeOut(duration: 0.15), value: waited)
-        .task(id: "\(url?.path ?? "")#\(maxPixels)") {
+        .task(id: "\(url?.path ?? "")#\(maxPixels)@\(url.map { EditGenerations.shared.generation($0) } ?? 0)") {
             waited = false
             let grace = Task { try? await Task.sleep(nanoseconds: 200_000_000); if !Task.isCancelled { waited = true } }
             defer { grace.cancel() }
@@ -175,6 +179,12 @@ struct PreviewImage: View {
             if let img, let b = await Previews.shared.backdrop(url, from: img) { onBackdrop(b) } else { onBackdrop(nil) }
         }
     }
+}
+
+/// Bumped when Fuji Keep rewrote some photos' tags, for the views that draw them.
+final class EditSignal: ObservableObject {
+    static let shared = EditSignal()
+    @Published var revision = 0
 }
 
 // MARK: - Model
@@ -571,6 +581,10 @@ final class CullModel: ObservableObject {
     nonisolated(unsafe) static var pendingFolder: URL?
 
     init() {
+        KeptDates.shared.store = AppSupport.dir.appendingPathComponent("kept-dates.json")
+        WriteRecovery.dir = AppSupport.dir.appendingPathComponent("write-recovery")
+        _ = WriteRecovery.launched
+        Task.detached(priority: .utility) { WriteRecovery.recover() }
         Self.current = self
         WidgetCounts.shared.follow(self)     // the desktop widget: see widget/README.md
         // `open -a "Fuji Keep" --args --demo` opens the demo library (generated photos, nothing real is touched).
@@ -997,7 +1011,7 @@ final class CullModel: ObservableObject {
             regroup()
         }
         waiting = s.uploading
-        canUndo = s.canUndo
+        canUndo = s.canUndo || (editIsLatest && !editUndo.isEmpty)
         saveMarks()
     }
 
@@ -1006,6 +1020,8 @@ final class CullModel: ObservableObject {
     private func syncMarks() {
         guard let s = session else { return }
         keepingCover { marks = s.marks }
+        editIsLatest = false        // a mark since: ⌘Z takes that back first
+        if draftUndo { draftUndo = false }
         canUndo = s.canUndo
         saveMarks()
     }
@@ -1407,6 +1423,207 @@ final class CullModel: ObservableObject {
         }
     }
 
+    // MARK: Turning and naming the camera (written into the JPEG's tags)
+
+    /// Bumped after tags were rewritten, for what is shown from the files.
+    @Published private(set) var editRevision = 0
+    @Published private(set) var editBusy = false
+    /// One file's rewritten tags: what it had before, and which of them were touched, to put back with ⌘Z.
+    private struct TagEdit { let id: String, url: URL, before: ExifTags, touched: Set<PhotoProperty>, turned: Bool }
+    /// What to write into one photo's file.
+    private struct TagPlan: Sendable {
+        var orientation: Int?
+        var set: [PhotoProperty: PropertyValue] = [:]
+        var remove: Set<PhotoProperty> = []
+    }
+    /// What each turn or save changed, newest last.
+    private var editUndo: [[TagEdit]] = []
+    /// The last thing done was such a command, so ⌘Z takes it back (any mark since makes ⌘Z undo the mark first).
+    private var editIsLatest = false
+
+    /// Property changes typed in the Details panel and not saved yet.
+    let drafts = DetailDrafts()
+    /// The keyboard is in the Details panel: ⌘Z, ⌘A, ⌘⌫ and the Edit menu act on its text.
+    @Published var textEditing = false
+    /// The last thing done was a change in the Details panel that isn't saved yet, so ⌘Z takes that back.
+    @Published var draftUndo = false
+    /// Bumped to hand the keyboard back to the photos, and to leave the field being edited.
+    @Published var focusPhotos = 0
+    @Published var endEditing = 0
+
+    /// The photos a turn or a property edit goes on: the whole selection, or the photo in focus.
+    var adjustTargets: [String] { bulk ? selectedPhotoIDs : (selected.map { [$0.id] } ?? []) }
+
+    func turn(clockwise q: Int) {
+        runEdit(adjustTargets, done: q > 0 ? "turned right" : "turned left") { tags in
+            TagPlan(orientation: Orientation.turned(tags.orientation ?? 1, clockwise: q))
+        }
+    }
+
+    /// Save in the Details panel: every change of the draft in one write per file, and one ⌘Z for all of it.
+    func saveDetails(_ draft: PropertyDraft, recorded: SharedProperties) {
+        guard !editBusy, !trashBusy, let edit = draft.edit(from: recorded), !(edit.set.isEmpty && edit.remove.isEmpty) else { return }
+        drafts.began(draft)
+        draftUndo = false
+        rememberNames(edit.set, recorded: recorded)
+        runEdit(draft.ids, done: "saved", draft: draft) { tags in
+            // A photo that has it all already isn't written, or uploaded, again.
+            let set = edit.set.filter { !$0.value.matches(tags.values[$0.key]) }
+            let remove = edit.remove.filter { tags.values[$0] != nil }
+            return set.isEmpty && remove.isEmpty ? nil : TagPlan(set: set, remove: remove)
+        }
+    }
+
+    /// Names that were typed are offered next time, a camera by its whole name.
+    private func rememberNames(_ set: [PhotoProperty: PropertyValue], recorded: SharedProperties) {
+        func text(_ p: PhotoProperty) -> String { set[p].map(p.display) ?? recorded.text(p) }
+        if set[.model] != nil {
+            let (make, model) = (text(.make), text(.model))
+            CameraList.standard.remember(make.isEmpty || model.lowercased().hasPrefix(make.lowercased()) ? model : "\(make) \(model)")
+        }
+        if set[.lens] != nil { CameraList.lenses.remember(text(.lens)) }
+    }
+
+    /// Edit ▸ Undo: the text being typed, then the change made in the Details panel, then marks and saved changes.
+    func undoCommand() {
+        if textEditing, TextEditing.canUndo { TextEditing.send("undo:"); return }
+        guard draftUndo else { if !textEditing { undo() }; return }
+        endEditing &+= 1
+        // After the field has let go, or its text would be put back.
+        DispatchQueue.main.async { self.drafts.undo(); self.draftUndo = self.drafts.canUndo }
+    }
+
+    /// Selects the photos a draft is for, so the panel shows it.
+    func show(_ draft: PropertyDraft) {
+        let there = draft.ids.filter { photo($0) != nil }
+        guard let first = there.first else { return }
+        if there.count > 1 { loupe = false }
+        selection = first
+        setMulti(Set(there))
+    }
+
+    /// Snapshot runs only: the selected photo turned right and named, in one write.
+    func snapshotEdit() {
+        runEdit(adjustTargets, done: "turned right, camera set to Kodak Charmera") { tags in
+            TagPlan(orientation: Orientation.turned(tags.orientation ?? 1, clockwise: 1),
+                    set: tags.hasCamera ? [:] : [.make: .text("Kodak"), .model: .text("Charmera"), .aperture: .number(2.8),
+                                                 .iso: .number(400), .taken: .date("2026:12:24 16:02:11"),
+                                                 .coordinates: .coordinates(latitude: 35.3606, longitude: 138.7274)])
+        }
+    }
+
+    /// Rewrites the tags of each target's JPEG (never a RAW) off the main thread, one by one. A file is only touched
+    /// when it is fully uploaded and on this Mac and the importer isn't waiting on it, as for the Trash: an edit
+    /// mid-upload would be uploaded half done, and the importer matches uploads to the card by checksum.
+    private func runEdit(_ ids: [String], done verb: String, draft: PropertyDraft? = nil, plan: @escaping @Sendable (ExifTags) -> TagPlan?) {
+        let targets = ids.compactMap { photo($0) }
+        guard !trashBusy, !editBusy, let s = session, !targets.isEmpty else {
+            if let draft { drafts.ended(draft, problem: "Fuji Keep is busy. Try again in a moment.") }
+            return
+        }
+        editBusy = true
+        status = "Writing…"
+        let importerHome = s.importerDirectory
+        Task.detached(priority: .userInitiated) { [weak self] in
+            var written: [TagEdit] = []
+            var rawOnly = 0, notReady = 0, unchanged = 0
+            var failed: [String] = []
+            for p in targets {
+                guard let url = p.jpeg else { rawOnly += 1; continue }
+                let state = CullModel.cloudState(url)
+                // The importer's list is read again for each photo: a card can be put in while a batch is being written.
+                guard mayRewrite(state, onThisMac: FullImages.isLocal(url), importerWaiting: ImporterState.uploading(home: importerHome).blocks(url),
+                                 editedHere: EditGenerations.shared.edited(url)) else { notReady += 1; continue }
+                guard let tags = ExifTags.read(url) else { failed.append("\(p.stem): can't read it"); continue }
+                guard let t = plan(tags) else { unchanged += 1; continue }
+                do {
+                    let before = try ExifTags.write(url, orientation: t.orientation, set: t.set, remove: t.remove)
+                    EditGenerations.shared.bump(url)
+                    written.append(TagEdit(id: p.id, url: url, before: before, touched: Set(t.set.keys).union(t.remove), turned: t.orientation != nil))
+                } catch { failed.append("\(p.stem): \(error.localizedDescription)") }
+            }
+            let (w, r, n, u, f) = (written, rawOnly, notReady, unchanged, failed)
+            await MainActor.run { self?.finishEdit(verb, draft: draft, written: w, rawOnly: r, notReady: n, unchanged: u, failed: f) }
+        }
+    }
+
+    private func finishEdit(_ verb: String, draft: PropertyDraft?, written: [TagEdit],
+                            rawOnly: Int, notReady: Int, unchanged: Int, failed: [String]) {
+        editBusy = false
+        if !written.isEmpty {
+            session?.adoptEdited(written.map(\.id))
+            editUndo.append(written)
+            editIsLatest = true
+            canUndo = true
+            EditSignal.shared.revision &+= 1
+            reload()
+            // Nextcloud may give the file the time of the upload some seconds later: read the folder again, which puts
+            // the kept date back before the marks are compared with the files.
+            for delay in [6.0, 25.0, 90.0] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                    guard let self, !self.editBusy else { return }
+                    self.reload()
+                }
+            }
+        }
+        var parts: [String] = [], problems: [String] = []
+        if !written.isEmpty {
+            parts.append(written.count == 1 ? "\(photo(written[0].id)?.stem ?? "Photo") \(verb)." : "\(written.count) photos \(verb).")
+        }
+        if notReady > 0 {
+            let one = notReady == 1 && draft?.ids.count ?? 1 == 1
+            problems.append(one ? "Not changed yet: this photo is still syncing. Try again in a moment." : "\(notReady) not changed yet: still syncing. Try again in a moment.")
+        }
+        if let f = failed.first { problems.append("Not changed, " + f + (failed.count > 1 ? " (and \(failed.count - 1) more)." : ".")) }
+        parts += problems
+        if rawOnly > 0 { parts.append("\(rawOnly) RAW only: nothing to write to.") }
+        if unchanged > 0, draft != nil, written.isEmpty { parts.append("Already saved.") }
+        status = parts.isEmpty ? "Nothing to change." : parts.joined(separator: " ")
+        if !failed.isEmpty { NSSound.beep() }
+        // What couldn't be written stays in the panel, to save again.
+        if let draft { drafts.ended(draft, problem: problems.isEmpty ? nil : problems.joined(separator: " ")) }
+        editRevision &+= 1        // last: the panel reads the files again and then lets go of the saved draft
+    }
+
+    /// ⌘Z for a turn or a save: puts the tags back the way the files had them.
+    private func undoEdit() {
+        guard !editBusy, let s = session, let step = editUndo.popLast() else { return }
+        editBusy = true
+        status = "Undoing…"
+        let importerHome = s.importerDirectory
+        Task.detached(priority: .userInitiated) { [weak self] in
+            var restored: [String] = [], left: [TagEdit] = []
+            for e in step {
+                // The same rule as for the edit itself (a photo Fuji Keep rewrote may be rewritten while that is uploading).
+                let state = CullModel.cloudState(e.url)
+                guard mayRewrite(state, onThisMac: FullImages.isLocal(e.url), importerWaiting: ImporterState.uploading(home: importerHome).blocks(e.url),
+                                 editedHere: true) else { left.append(e); continue }
+                do {
+                    try ExifTags.restore(e.url, to: e.before, touched: e.touched, turned: e.turned)
+                    EditGenerations.shared.bump(e.url)
+                    restored.append(e.id)
+                } catch { left.append(e) }
+            }
+            let (r, l) = (restored, left)
+            await MainActor.run {
+                guard let self else { return }
+                self.editBusy = false
+                if !l.isEmpty { self.editUndo.append(l) }      // ⌘Z again tries these again
+                if !r.isEmpty {
+                    self.session?.adoptEdited(r)
+                    self.editRevision &+= 1
+                    EditSignal.shared.revision &+= 1
+                    self.reload()
+                }
+                self.editIsLatest = !self.editUndo.isEmpty
+                self.canUndo = self.editIsLatest || (self.session?.canUndo ?? false)
+                self.status = l.isEmpty ? "Undone: \(r.count == 1 ? "1 photo" : "\(r.count) photos") back as they were."
+                    : r.isEmpty ? "Not undone yet: still syncing. Press ⌘Z again in a moment."
+                    : "\(r.count) undone, \(l.count) still syncing. Press ⌘Z again for the rest."
+            }
+        }
+    }
+
     // MARK: Marks
 
     func mark(_ m: Mark?) {
@@ -1529,6 +1746,7 @@ final class CullModel: ObservableObject {
     }
 
     func undo() {
+        if editIsLatest, !editUndo.isEmpty { undoEdit(); return }
         guard let s = session, !trashBusy else { return }
         status = s.undo(trasher: trasher) ?? "Nothing to undo"
         // The mark came back; To Edit goes back to what it was before that mark too.
@@ -1878,10 +2096,23 @@ final class CullModel: ObservableObject {
     /// only, so it never holds the quit.
     private var quitWhenMoved = false
     func shouldQuit() -> NSApplication.TerminateReply {
-        guard case .moving? = trashStep else { return .terminateNow }
+        guard case .moving? = trashStep else { return mayLoseDrafts() ? .terminateNow : .terminateCancel }
         quitWhenMoved = true
         stopMoving()
         return .terminateLater
+    }
+
+    /// Changes typed in the Details panel are only in memory: quitting asks before it drops them.
+    private func mayLoseDrafts() -> Bool {
+        let n = drafts.unsaved
+        guard n > 0, !SelfSnapshot.running else { return true }
+        let alert = NSAlert()
+        alert.messageText = "Quit without saving your changes?"
+        alert.informativeText = n == 1 ? "The details you edited haven't been saved to the photo."
+                                       : "Details you edited in \(n) places haven't been saved to the photos."
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Quit Without Saving").hasDestructiveAction = true
+        return alert.runModal() == .alertSecondButtonReturn
     }
 
     /// The Stop button: the photo being moved finishes, the rest stays marked.
@@ -3582,7 +3813,7 @@ final class FullImages: @unchecked Sendable {
 
     /// The whole JPEG, upright, at full resolution.
     func jpeg(_ url: URL) async -> CGImage? {
-        let key = "jpeg:\(url.path)" as NSString
+        let key = "jpeg:\(url.path)@\(EditGenerations.shared.generation(url))" as NSString
         if let hit = cache.object(forKey: key) { return hit }
         let img: CGImage? = await Task.detached(priority: .userInitiated) {
             guard let src = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
@@ -3979,8 +4210,8 @@ struct LoupePane: View {
                 .foregroundStyle(.white.opacity(0.85))
                 .background(Color(white: 0.1))
             }
-            .task(id: "\(p.id)#\(model.showRAW)") { await load(p) }
-            .task(id: p.id) {
+            .task(id: "\(p.id)#\(model.showRAW)#\(model.editRevision)") { await load(p) }
+            .task(id: "\(p.id)#\(model.editRevision)") {
                 model.requestSharpness(p)
                 let (jpeg, raw) = (p.jpeg, p.raw)
                 model.focusPoint = nil
@@ -4218,39 +4449,21 @@ enum Details {
         if let url = source, let src = CGImageSourceCreateWithURL(url as CFURL, nil),
            let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] {
             let exif = props[kCGImagePropertyExifDictionary] as? [CFString: Any] ?? [:]
-            let tiff = props[kCGImagePropertyTIFFDictionary] as? [CFString: Any] ?? [:]
             let aux = props[kCGImagePropertyExifAuxDictionary] as? [String: Any] ?? [:]
             func num(_ v: Any?) -> Double? { (v as? NSNumber)?.doubleValue ?? (v as? String).flatMap(Double.init) }
-            var shot: [DetailRow] = []
-            if let f = num(exif[kCGImagePropertyExifFNumber]) { shot.append(.init(label: "Aperture", value: ExifFormat.aperture(f))) }
-            if let t = num(exif[kCGImagePropertyExifExposureTime]) { shot.append(.init(label: "Shutter", value: ExifFormat.shutter(t))) }
-            if let iso = (exif[kCGImagePropertyExifISOSpeedRatings] as? [NSNumber])?.first {
-                shot.append(.init(label: "ISO", value: "\(iso.intValue)"))
+            // The properties that can be edited are read and drawn by PropertyEditor; these are the ones that can't.
+            if let fl = num(exif[kCGImagePropertyExifFlash]) {
+                out.append(.init(title: "Exposure", rows: [.init(label: "Flash", value: Int(fl) & 1 == 1 ? "Fired" : "Off")]))
             }
-            if let b = num(exif[kCGImagePropertyExifExposureBiasValue]) { shot.append(.init(label: "Exposure", value: ExifFormat.bias(b))) }
-            if let mm = num(exif[kCGImagePropertyExifFocalLength]) {
-                shot.append(.init(label: "Focal length", value: ExifFormat.focal(mm, equivalent: num(exif[kCGImagePropertyExifFocalLenIn35mmFilm]))))
-            }
-            if let fl = num(exif[kCGImagePropertyExifFlash]) { shot.append(.init(label: "Flash", value: Int(fl) & 1 == 1 ? "Fired" : "Off")) }
-            if !shot.isEmpty { out.append(.init(title: "Exposure", rows: shot)) }
-
-            var gear: [DetailRow] = []
-            let make = (tiff[kCGImagePropertyTIFFMake] as? String ?? "").trimmingCharacters(in: .whitespaces)
-            let model = (tiff[kCGImagePropertyTIFFModel] as? String ?? "").trimmingCharacters(in: .whitespaces)
-            let camera = model.lowercased().hasPrefix(make.lowercased().prefix(4)) ? model : "\(make) \(model)"
-            if !camera.trimmingCharacters(in: .whitespaces).isEmpty { gear.append(.init(label: "Model", value: camera.capitalizedFujifilm)) }
-            if let lens = exif[kCGImagePropertyExifLensModel] as? String ?? aux["LensModel"] as? String {
-                gear.append(.init(label: "Lens", value: lens))
-            }
-            if !gear.isEmpty { out.append(.init(title: "Camera", rows: gear)) }
 
             var pic: [DetailRow] = []
-            if let d = exif[kCGImagePropertyExifDateTimeOriginal] as? String { pic.append(.init(label: "Taken", value: prettyDate(d))) }
             if let w = props[kCGImagePropertyPixelWidth] as? Int, let h = props[kCGImagePropertyPixelHeight] as? Int {
                 let o = props[kCGImagePropertyOrientation] as? Int ?? 1
                 let (W, H) = o >= 5 ? (h, w) : (w, h)
                 pic.append(.init(label: "Size", value: "\(W) × \(H) (\(String(format: "%.1f", Double(W * H) / 1e6)) MP)"))
             }
+            let o = props[kCGImagePropertyOrientation] as? Int ?? 1
+            if let r = Orientation.label(o) { pic.append(.init(label: "Orientation", value: r)) }
             if let a = FullImages.focusArea(url, properties: props) {
                 pic.append(.init(label: "Focus point", value: String(format: "%.0f%% across, %.0f%% down", a.center.x * 100, a.center.y * 100)))
             } else {
@@ -4282,19 +4495,6 @@ enum Details {
         out.append(.init(title: "Files", rows: files))
         return out
     }
-
-    private static func prettyDate(_ exif: String) -> String {
-        let f = DateFormatter()
-        f.dateFormat = "yyyy:MM:dd HH:mm:ss"
-        f.locale = Locale(identifier: "en_US_POSIX")
-        guard let d = f.date(from: exif) else { return exif }
-        return d.formatted(date: .abbreviated, time: .standard)
-    }
-}
-
-private extension String {
-    /// "FUJIFILM X-T4" reads better as "Fujifilm X-T4"; other makes are left as written.
-    var capitalizedFujifilm: String { replacingOccurrences(of: "FUJIFILM", with: "Fujifilm") }
 }
 
 /// One thing to do with the selected photo: its icon, what it does and the key that does it. The details panel lists
@@ -4382,7 +4582,9 @@ struct EditorApp {
 
 struct InfoPanel: View {
     @EnvironmentObject var model: CullModel
+    @ObservedObject var drafts: DetailDrafts
     @State private var sections: [DetailSection] = []
+    @State private var details = EditableDetails()
     @State private var editor: EditorApp?
     private static let finderIcon = NSWorkspace.shared.icon(forFile: "/System/Library/CoreServices/Finder.app")
 
@@ -4467,6 +4669,12 @@ struct InfoPanel: View {
                       tip: "Opens the RAW, or the JPEG when there is no RAW.") { model.openInAffinity() }
                 .disabled(model.bulk)
             ActionRow(icon: .app(Self.finderIcon), title: "Show in Finder", key: "⇧⌘R") { model.showInFinder() }
+            ActionRow(icon: .symbol("rotate.right"), title: "Turn Right", key: "⌘]",
+                      tip: "Writes the turn into the JPEG's EXIF tag. The picture isn't re-encoded, the RAW isn't touched. ⌘Z undoes it.") { model.turn(clockwise: 1) }
+                .disabled(model.editBusy || p.jpeg == nil)
+            ActionRow(icon: .symbol("rotate.left"), title: "Turn Left", key: "⌘[",
+                      tip: "Writes the turn into the JPEG's EXIF tag. The picture isn't re-encoded, the RAW isn't touched. ⌘Z undoes it.") { model.turn(clockwise: -1) }
+                .disabled(model.editBusy || p.jpeg == nil)
             ActionRow(icon: .symbol("slider.horizontal.3"),
                       title: "To Edit", key: "E", checked: !model.bulk && model.toEdit.contains(p.id),
                       tip: "Keeps the photo and sets it aside to edit later (⌘5 lists them).") { model.toggleEdit() }
@@ -4476,11 +4684,53 @@ struct InfoPanel: View {
         }
     }
 
+    private func fileRows(_ s: DetailSection) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            heading(s.title)
+            ForEach(s.rows) { r in
+                // A file name is too long to share a line with its state: one under the other.
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(r.label).font(.subheadline.monospaced())
+                    Text(r.value).font(.subheadline).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    /// At the foot of the panel, only while something typed isn't saved.
+    @ViewBuilder private var saveBar: some View {
+        let draft = drafts[details.folder, details.ids]
+        let changes = draft.changes(from: details.recorded).count
+        let key = DetailDrafts.key(folder: details.folder, ids: details.ids)
+        if details.editable, changes > 0 || drafts.isEditing(details) {
+            SaveBar(changes: changes, photos: draft.ids.count,
+                    problem: drafts.problem?.key == key ? drafts.problem?.text : nil,
+                    saving: drafts.saving == key, canSave: changes > 0 && draft.edit(from: details.recorded) != nil && !model.editBusy) {
+                model.endEditing &+= 1
+                // After the field has let go, or its text would be put back.
+                DispatchQueue.main.async {
+                    // ⌘Z brings back what was typed.
+                    if changes > 0 { drafts.remember(draft); model.draftUndo = true }
+                    drafts.discard(details)
+                }
+            } onSave: {
+                model.endEditing &+= 1
+                DispatchQueue.main.async { model.saveDetails(drafts[details.folder, details.ids], recorded: details.recorded) }
+            }
+        } else if let other = drafts.others(than: details.folder, ids: details.ids).first(where: { d in d.ids.contains { model.photo($0) != nil } }) {
+            UnsavedElsewhereBar(line: "Unsaved changes in \(other.ids.count == 1 ? model.photo(other.ids[0])?.stem ?? "a photo" : "\(other.ids.count.formatted()) photos")") {
+                model.show(other)
+            }
+        }
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 if let p = model.selected {
-                    Text(p.stem).font(.title3.weight(.semibold).monospaced())
+                    Text(model.bulk ? "\(model.selectedPhotoIDs.count.formatted()) Photos" : p.stem)
+                        .font(model.bulk ? .title3.weight(.semibold) : .title3.weight(.semibold).monospaced())
                         .textSelection(.enabled)
                         .accessibilityAddTraits(.isHeader)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -4494,40 +4744,12 @@ struct InfoPanel: View {
                         actionRows(p)
                         if !sections.isEmpty { Divider().opacity(0.5) }
                     }
-                    ForEach(sections) { s in
-                        VStack(alignment: .leading, spacing: 7) {
-                            // Headings in sentence case and the label colour, as the inspectors of macOS 26 and 27
-                            // head their groups; small capitals in grey were the look of older releases.
-                            Text(s.title)
-                                .font(.subheadline.weight(.semibold))
-                                .accessibilityAddTraits(.isHeader)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            ForEach(s.rows) { r in
-                                if s.title == "Files" {
-                                    // A file name is too long to share a line with its state: one under the other.
-                                    VStack(alignment: .leading, spacing: 1) {
-                                        Text(r.label).font(.subheadline.monospaced())
-                                        Text(r.value).font(.subheadline).foregroundStyle(.secondary)
-                                    }
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                } else {
-                                    HStack(alignment: .firstTextBaseline, spacing: 12) {
-                                        Text(r.label).foregroundStyle(.secondary).fixedSize()
-                                        Spacer(minLength: 0)
-                                        // The value takes all the width the label leaves, and wraps rather than truncates.
-                                        Text(r.value).multilineTextAlignment(.trailing).textSelection(.enabled)
-                                            .fixedSize(horizontal: false, vertical: true).layoutPriority(1)
-                                    }
-                                    .font(.subheadline)
-                                }
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        if s.id != sections.last?.id { Divider().opacity(0.5) }
-                    }
+                    PropertyEditor(drafts: drafts, details: details, readOnly: model.bulk ? [] : sections)
+                    // One photo's files say nothing about the rest of a selection.
+                    if !model.bulk, let files = sections.first(where: { $0.title == "Files" }) { fileRows(files) }
                     if !model.loupe {
                         // What can be done with the photo comes after what is known about it.
-                        if !sections.isEmpty { Divider().opacity(0.5) }
+                        if !model.bulk, !sections.isEmpty { Divider().opacity(0.5) }
                         markRows(p)
                         Divider().opacity(0.5)
                         actionRows(p)
@@ -4541,14 +4763,24 @@ struct InfoPanel: View {
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .task(id: "\(model.selection ?? "")#\(model.cloudRevision)") {
-            guard let p = model.selected else { sections = []; return }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            saveBar.transition(.move(edge: .bottom).combined(with: .opacity))
+                .animation(.smooth(duration: 0.2), value: drafts.isEditing(details))
+        }
+        .background(ClickOutside(active: model.textEditing) { model.endEditing &+= 1 })
+        .task(id: "\(model.selection ?? "")#\(model.cloudRevision)#\(model.editRevision)#\(model.bulk ? model.multi.hashValue : 0)") {
+            guard let p = model.selected else { sections = []; details = EditableDetails(); return }
             // Holding an arrow key changes the photo thirty times a second: read a photo's details once it stays.
             try? await Task.sleep(for: .milliseconds(120))
             guard !Task.isCancelled else { return }
             let cloud = model.fileCloud
             if let url = p.raw ?? p.jpeg { editor = EditorApp.find(for: url) }
-            sections = await Task.detached { Details.load(p, cloud: cloud) }.value
+            let targets = model.adjustTargets.compactMap(model.photo), folder = model.folder?.path ?? ""
+            let (rows, tags) = await Task.detached { (Details.load(p, cloud: cloud), EditableDetails.load(targets, folder: folder)) }.value
+            guard !Task.isCancelled else { return }
+            sections = rows
+            details = tags
+            drafts.shown(folder: tags.folder, ids: tags.ids)
         }
     }
 }
@@ -5250,7 +5482,7 @@ enum KeyList {
                   ("Home  End", "First, last photo"),
                   ("Z", "Actual size (in full screen)"), ("⌘=  ⌘−  ⌘0", "Zoom in, out, to fit (full screen)"), ("F", "Focus point (in full screen)"), ("Tab", "Developed RAW (in full screen)"),
                   ("Esc", "Back to the grid")]),
-        ("Files", [("A", "Open in Affinity"), ("⇧⌘R", "Show in Finder"), ("⌘⌫", "Move marked photos to the Trash"), ("⌘Z", "Undo")]),
+        ("Files", [("⌘]  ⌘[", "Turn right, left (written into the JPEG)"), ("⌘S", "Save edited details"), ("A", "Open in Affinity"), ("⇧⌘R", "Show in Finder"), ("⌘⌫", "Move marked photos to the Trash"), ("⌘Z", "Undo")]),
         ("Filters", [("⌘1 – ⌘5", "All, Unmarked, Kept, To Remove, To Edit")]),
     ]
 }
@@ -5613,7 +5845,7 @@ struct ContentView: View {
             LoupePane()
             if model.loupePanelEmbedded {
                 Divider()
-                InfoPanel().frame(width: 290)
+                InfoPanel(drafts: model.drafts).frame(width: 290)
                     .background(Color(nsColor: .windowBackgroundColor))
             }
         }
@@ -5669,7 +5901,7 @@ struct ContentView: View {
         .background(Palette.grid)
         .frame(minWidth: 360)   // the grid column's own minimum; with the details panel open it scrolls rather than reflows
         .inspector(isPresented: $model.showInfo) {
-            InfoPanel().inspectorColumnWidth(min: 240, ideal: 290, max: 380)
+            InfoPanel(drafts: model.drafts).inspectorColumnWidth(min: 240, ideal: 290, max: 380)
         }
         .onReceive(Timer.publish(every: 15, on: .main, in: .common).autoconnect()) { _ in model.refreshCloud() }
         // The demo's pretend uploads move along every couple of seconds, so the title's progress can be watched.
@@ -5714,8 +5946,11 @@ struct ContentView: View {
         // Keys (Space, the arrows, the marks) all go through this view, so it takes the focus back if a click on a
         // control inside the grid (a stack's count) moved it away, as the loupe once stopped opening after one.
         .onChange(of: focused) { _, now in
-            if !now, model.trashStep == nil { DispatchQueue.main.async { focused = true } }
+            // Unless a text field took it: the properties in the details panel are typed there.
+            if !now, model.trashStep == nil { DispatchQueue.main.async { if !TextEditing.active { focused = true } } }
         }
+        .onChange(of: model.focusPhotos) { _, _ in focused = true }
+        .onChange(of: model.selection) { _, _ in if !focused { focused = true } }
         .onKeyPress(phases: [.down, .repeat]) { press in handle(press) }
         .onReceive(NotificationCenter.default.publisher(for: SelfSnapshot.trashDialog)) { _ in
             model.snapshotTrashDialog()
@@ -5801,6 +6036,7 @@ struct ContentView: View {
     private func handle(_ press: KeyPress) -> KeyPress.Result {
         // Holding an arrow key keeps moving, at the system's key repeat rate, as in the Finder. Every other key acts
         // once per press: a held P would mark and clear the same photo again and again, a held ⌘⌫ would ask twice.
+        if TextEditing.active || model.textEditing { return .ignored }     // letters typed in a property are text, never marks
         if model.trashStep != nil { return .handled }       // the Trash sheet is up: no key marks or moves under it
         let isRepeat = press.phase.contains(.repeat)
         model.arrowRepeating = isRepeat
@@ -5873,12 +6109,18 @@ struct FujiCullApp: App {
                 Button("About Fuji Keep") { AboutPanel.show() }
             }
             CommandGroup(replacing: .undoRedo) {
-                Button("Undo") { model.undo() }.keyboardShortcut("z").disabled(!model.canUndo)
+                // In a text field the Edit menu is the text's own.
+                Button("Undo") { model.undoCommand() }
+                    .keyboardShortcut("z").disabled(!model.canUndo && !model.textEditing && !model.draftUndo)
             }
-            // Nothing here is cut, copied or pasted: the Edit menu selects photos, as the Finder's does.
+            // Photos aren't cut, copied or pasted, but the text of a property is.
             CommandGroup(replacing: .pasteboard) {
-                Button("Select All") { model.selectAll() }.keyboardShortcut("a")
-                    .disabled(model.folder == nil || model.loupe)
+                Button("Cut") { TextEditing.send("cut:") }.keyboardShortcut("x").disabled(!model.textEditing)
+                Button("Copy") { TextEditing.send("copy:") }.keyboardShortcut("c")
+                Button("Paste") { TextEditing.send("paste:") }.keyboardShortcut("v").disabled(!model.textEditing)
+                Divider()
+                Button("Select All") { if model.textEditing { TextEditing.send("selectAll:") } else { model.selectAll() } }.keyboardShortcut("a")
+                    .disabled((model.folder == nil || model.loupe) && !model.textEditing)
                 Button("Deselect All") { model.deselectAll() }.keyboardShortcut("a", modifiers: [.command, .option])
                     .disabled(!model.bulk)
             }
@@ -5927,13 +6169,19 @@ struct FujiCullApp: App {
                 Divider()
                 Button("Add to or Remove from To Edit") { model.toggleEdit() }
                 Button("Open in Affinity") { model.openInAffinity() }
+                Divider()
+                Button("Turn Right") { model.turn(clockwise: 1) }.keyboardShortcut("]").disabled(model.editBusy)
+                Button("Turn Left") { model.turn(clockwise: -1) }.keyboardShortcut("[").disabled(model.editBusy)
+                Divider()
                 Button(model.infoOpen ? "Hide Details" : "Show Details") { model.toggleDetails() }.keyboardShortcut("i")
                 Button("Show in Finder") { model.showInFinder() }.keyboardShortcut("r", modifiers: [.command, .shift])
                 Divider()
                 Button("Mark All as Sorted") { model.markAllSorted() }.disabled(model.folder == nil)
                 Button("Mark All as New") { model.markAllNew() }.disabled(model.folder == nil)
                 Divider()
-                Button("Move Marked to Trash…") { model.prepareTrash() }.keyboardShortcut(.delete, modifiers: .command)
+                // ⌘⌫ in a text field deletes back to the start of the line, as everywhere on the Mac.
+                Button("Move Marked to Trash…") { if model.textEditing { TextEditing.send("deleteToBeginningOfLine:") } else { model.prepareTrash() } }
+                    .keyboardShortcut(.delete, modifiers: .command)
             }
         }
         .commands {
@@ -6479,6 +6727,12 @@ enum SelfSnapshot {
             f.origin.y += f.size.height - h; f.size.height = h
             window.setFrame(f, display: true)
             if env["FUJI_CULL_SNAPSHOT_INFO"] == "1" { NotificationCenter.default.post(name: details, object: nil) }
+            // FUJI_CULL_SNAPSHOT_ADJUST=1 (demo only): the selected photo turned right and given a camera name.
+            if env["FUJI_CULL_SNAPSHOT_ADJUST"] == "1" { CullModel.current?.snapshotEdit() }
+            // FUJI_CULL_SNAPSHOT_EDIT=add|focus|invalid|pending|save|remove (demo only, with _INFO=1): the property editor in that state.
+            if let how = env["FUJI_CULL_SNAPSHOT_EDIT"] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { NotificationCenter.default.post(name: editor, object: how) }
+            }
             if let st = env["FUJI_CULL_SNAPSHOT_STACK"] { NotificationCenter.default.post(name: stacks, object: st) }
             // FUJI_CULL_SNAPSHOT_NEW=sections|divider (demo only): that style, a third of the new photos looked at.
             // FUJI_CULL_SNAPSHOT_LOUPE=burst (demo only): the loupe on a frame of a burst, with its strip.
@@ -6518,7 +6772,7 @@ enum SelfSnapshot {
                 guard i < shots.count, let tb = window.toolbar else { finish(); return }
                 tb.displayMode = shots[i].0
                 UserDefaults.standard.set(shots[i].1.rawValue, forKey: "filterStyle")
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + (env["FUJI_CULL_SNAPSHOT_EDIT"] ?? env["FUJI_CULL_SNAPSHOT_ADJUST"] == nil ? 1 : 4)) {
                     let file = "\(base)-counts-in-\(shots[i].1.rawValue)-\(name(shots[i].0)).png"
                     report += write(window, to: file) ? "wrote \(file) (\(lastMethod))\n" : "could not draw \(file)\n"
                     shoot(i + 1)
@@ -6562,6 +6816,16 @@ enum SelfSnapshot {
                         done()
                     }
                     return
+                }
+                // The Add Property list is a window of its own: drawn beside the main one, with where it sits.
+                if env["FUJI_CULL_SNAPSHOT_EDIT"] == "add" {
+                    if let w = NSApp.windows.first(where: { $0.isVisible && $0 !== window && $0.parent === window }) {
+                        let file = "\(base)-popover.png"
+                        report += write(w, to: file) ? "wrote \(file) (\(lastMethod))\n" : "could not draw \(file)\n"
+                        report += "popover at \(Int(w.frame.minX - window.frame.minX)),\(Int(window.frame.maxY - w.frame.maxY)) \(Int(w.frame.width))x\(Int(w.frame.height))\n"
+                    } else {
+                        report += "no popover\n"
+                    }
                 }
                 guard ["1", "denied", "moving", "checking"].contains(env["FUJI_CULL_SNAPSHOT_TRASH"] ?? "") else { done(); return }
                 NotificationCenter.default.post(name: trashDialog, object: nil)
@@ -6667,6 +6931,9 @@ enum SelfSnapshot {
     static let scrub = Notification.Name("FujiCullSnapshotScrub")
     static let trashDialog = Notification.Name("FujiCullSnapshotTrashDialog")
     static let details = Notification.Name("FujiCullSnapshotDetails")
+    static let editor = Notification.Name("FujiCullSnapshotEditor")
+    /// A snapshot run: nobody is there to answer a question.
+    static let running = ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT"] != nil
     static let stacks = Notification.Name("FujiCullSnapshotStacks")
     /// FUJI_CULL_SNAPSHOT_SYNC=794/1205 or 1205/1205 or 790/1205/4 or local (snapshot runs only): draw the title as if that many of that many files were
     /// up and the rest still uploading, to show the upload progress without a real Nextcloud folder.

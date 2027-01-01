@@ -2,6 +2,9 @@
 // Every test works in its own temporary folder; the real Trash and the real importer state are never used.
 import CoreGraphics
 import Foundation
+import ImageIO
+
+setvbuf(stdout, nil, _IOLBF, 0)     // so a crash still shows which test it was in
 
 var failures = 0, passed = 0
 
@@ -320,6 +323,249 @@ test("a file removed by someone else since listing is skipped, not an error else
     try fm.removeItem(at: raf)
     let r = s.apply(s.plan(), trasher: FakeTrash())
     check(r.failed.count == 1 && r.moved.count == 1, "one moved, one missing")
+}
+
+// MARK: - A rewritten photo keeps its date, and its marks
+
+func modified(_ url: URL) -> Date? { (try? fm.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date }
+
+test("a second turn during the first one's upload keeps the original date") {
+    let dir = tempDir("keptdates")
+    let url = dir.appendingPathComponent("PICT0001.JPG")
+    makeJPEG(url)
+    let when = Date(timeIntervalSince1970: 1_700_000_000)
+    try fm.setAttributes([.modificationDate: when], ofItemAtPath: url.path)
+    try ExifTags.write(url, orientation: 6)
+    // The Nextcloud folder gave the file the time of the edit; the next turn comes before anything puts it back.
+    try fm.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+    try ExifTags.write(url, orientation: 3)
+    check(ExifTags.read(url)?.orientation == 3, "turned again")
+    check(abs((modified(url) ?? .distantPast).timeIntervalSince(when)) < 1, "date is still the original: \(String(describing: modified(url)))")
+}
+
+test("a date the folder changed after the write is put back, and the marks stay") {
+    let dir = tempDir("keptdates-marks")
+    let url = dir.appendingPathComponent("PICT0002.JPG")
+    makeJPEG(url)
+    let other = dir.appendingPathComponent("PICT0003.JPG"); makeJPEG(other)
+    let when = Date(timeIntervalSince1970: 1_700_000_000)
+    try fm.setAttributes([.modificationDate: when], ofItemAtPath: url.path)
+    try fm.setAttributes([.modificationDate: when.addingTimeInterval(60)], ofItemAtPath: other.path)
+    let s = try session(dir)
+    s.setMark(.reject, for: "pict0002"); s.setMark(.pick, for: "pict0003")
+    try ExifTags.write(url, orientation: 6)
+    try fm.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)      // the upload changed it
+    s.adoptEdited(["pict0002"])
+    check(abs((modified(url) ?? .distantPast).timeIntervalSince(when)) < 1, "adopting put the date back")
+    try fm.setAttributes([.modificationDate: Date().addingTimeInterval(5)], ofItemAtPath: url.path)   // and again, later
+    try s.reload(importerHome: importerHome(pending: nil))
+    check(abs((modified(url) ?? .distantPast).timeIntervalSince(when)) < 1, "reloading put it back")
+    check(s.marks["pict0002"] == .reject && s.marks["pict0003"] == .pick, "both marks kept: \(s.marks)")
+    check(s.clearedAsChanged.isEmpty, "nothing cleared as changed")
+    check(s.photos.first?.id == "pict0002", "still sorted by its original date")
+}
+
+test("a file changed by anything else is not given a date back") {
+    let dir = tempDir("keptdates-other")
+    let url = dir.appendingPathComponent("PICT0004.JPG")
+    makeJPEG(url)
+    let when = Date(timeIntervalSince1970: 1_700_000_000)
+    try fm.setAttributes([.modificationDate: when], ofItemAtPath: url.path)
+    try ExifTags.write(url, orientation: 6)
+    makeJPEG(url, width: 128, height: 64)              // replaced by something else: another size
+    let later = Date(timeIntervalSince1970: 1_800_000_000)
+    try fm.setAttributes([.modificationDate: later], ofItemAtPath: url.path)
+    check(KeptDates.shared.reconcile(folder: dir).isEmpty, "nothing restored")
+    check(abs((modified(url) ?? .distantPast).timeIntervalSince(later)) < 1, "its own date left alone")
+}
+
+test("a photo is written in place: the same file, its original kept aside until it reads back") {
+    let dir = tempDir("inplace")
+    let url = dir.appendingPathComponent("PICT0005.JPG")
+    makeJPEG(url)
+    let id = (try fm.attributesOfItem(atPath: url.path))[.systemFileNumber] as? Int
+    try ExifTags.write(url, orientation: 6)
+    let idAfter = (try fm.attributesOfItem(atPath: url.path))[.systemFileNumber] as? Int
+    let beside = try fm.contentsOfDirectory(atPath: dir.path)
+    check(idAfter == id, "same file, not a replacement")
+    check(beside == ["PICT0005.JPG"], "nothing left beside it")
+    check(ExifTags.read(url)?.orientation == 6, "turned")
+}
+
+test("a write stopped half way is put back; a photo changed elsewhere is left alone, with its copy kept") {
+    let dir = tempDir("recover"), home = tempDir("recover-home"), scratch = tempDir("recover-new")
+    let url = dir.appendingPathComponent("PICT0006.JPG")
+    makeJPEG(url)
+    let original = try Data(contentsOf: url)
+    let newData = original + Data(repeating: 7, count: 66)
+    let newFile = scratch.appendingPathComponent("new.jpg")
+    try newData.write(to: newFile)
+    WriteRecovery.dir = home
+    defer { WriteRecovery.dir = nil }
+    let later = Date().addingTimeInterval(60)
+    func left() throws -> Int { try fm.contentsOfDirectory(atPath: home.path).count }
+
+    _ = try WriteRecovery.keep(url, new: newFile)
+    try newData.prefix(100).write(to: url)                  // cut off half way
+    check(WriteRecovery.recover(launched: .distantPast).isEmpty, "a write of this launch is not touched")
+    var n = try left()
+    check(n == 3, "its copies stay")
+    check(WriteRecovery.recover(launched: later) == ["PICT0006.JPG"], "put back")
+    var now = try Data(contentsOf: url)
+    check(now == original, "as it was")
+    n = try left()
+    check(n == 0, "copies and note removed once it is verified")
+
+    _ = try WriteRecovery.keep(url, new: newFile)
+    try Data().write(to: url)                               // emptied, nothing written yet
+    check(WriteRecovery.recover(launched: later) == ["PICT0006.JPG"], "put back from empty")
+
+    _ = try WriteRecovery.keep(url, new: newFile)
+    try newData.write(to: url)                              // the write finished
+    check(WriteRecovery.recover(launched: later).isEmpty, "a whole file is left as it is")
+    now = try Data(contentsOf: url)
+    check(now == newData, "and untouched")
+    n = try left()
+    check(n == 0, "and the copies let go")
+
+    _ = try WriteRecovery.keep(url, new: newFile)
+    let elsewhere = original + Data(repeating: 9, count: 30)     // a newer version synced in meanwhile
+    try elsewhere.write(to: url)
+    check(WriteRecovery.recover(launched: later).isEmpty, "a photo changed elsewhere is not overwritten")
+    now = try Data(contentsOf: url)
+    check(now == elsewhere, "it stays as it is")
+    n = try left()
+    check(n == 3, "and its copy is kept, in case it is needed")
+}
+
+test("the copy is let go only once the photo is verified back, and kept if it can't be put back") {
+    let dir = tempDir("restore"), scratch = tempDir("restore-new")
+    let url = dir.appendingPathComponent("PICT0007.JPG")
+    makeJPEG(url)
+    let original = try Data(contentsOf: url)
+    let newFile = scratch.appendingPathComponent("new.jpg")
+    try (original + Data(repeating: 7, count: 66)).write(to: newFile)
+    let backup = try WriteRecovery.keep(url, new: newFile)
+    try fm.removeItem(at: url)
+    try fm.createDirectory(at: url, withIntermediateDirectories: false)       // something is in the way: it can't be written
+    check(!WriteRecovery.restore(backup, to: url), "not put back")
+    check(fm.fileExists(atPath: backup.path), "so the copy stays")
+    try fm.removeItem(at: url)
+    check(WriteRecovery.restore(backup, to: url), "put back")
+    let now = try Data(contentsOf: url)
+    check(now == original, "exactly as it was")
+    check(!fm.fileExists(atPath: backup.path), "and now the copy goes")
+}
+
+test("a date set by someone else after our write is not overwritten") {
+    let dir = tempDir("keptdates-repair")
+    let url = dir.appendingPathComponent("PICT0008.JPG")
+    makeJPEG(url)
+    let when = Date(timeIntervalSince1970: 1_700_000_000)
+    try fm.setAttributes([.modificationDate: when], ofItemAtPath: url.path)
+    try ExifTags.write(url, orientation: 6)
+    let repaired = Date(timeIntervalSince1970: 1_650_000_000)      // set right outside Fuji Keep, older than our write
+    try fm.setAttributes([.modificationDate: repaired], ofItemAtPath: url.path)
+    check(KeptDates.shared.reconcile(folder: dir).isEmpty, "nothing restored")
+    check(abs((modified(url) ?? .distantPast).timeIntervalSince(repaired)) < 1, "the repaired date stays")
+}
+
+test("a date is put back after a reconcile right after the write, and again after a re-stamp") {
+    let dir = tempDir("keptdates-twice")
+    let url = dir.appendingPathComponent("PICT0009.JPG")
+    makeJPEG(url)
+    let when = Date(timeIntervalSince1970: 1_700_000_000)
+    try fm.setAttributes([.modificationDate: when], ofItemAtPath: url.path)
+    try ExifTags.write(url, orientation: 6)
+    check(KeptDates.shared.reconcile(folder: dir).isEmpty, "right after the write the date is the kept one: nothing to do")
+    try fm.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)        // the File Provider stamps it
+    check(KeptDates.shared.reconcile(folder: dir) == ["PICT0009.JPG"], "put back")
+    check(abs((modified(url) ?? .distantPast).timeIntervalSince(when)) < 1, "the old date is back")
+}
+
+/// A JPEG with an MPF segment after SOI, as a camera with several pictures in one file writes it.
+func jpegWithMPF(_ url: URL, entries: Bool, withoutExif: Bool = false) throws {
+    makeJPEG(url)
+    var d = try Data(contentsOf: url)
+    if withoutExif {           // take every APP1 out (before the picture data), so the edit has to add the Exif segment
+        var out = Data([0xFF, 0xD8]), p = 2
+        while p + 4 <= d.count, d[p] == 0xFF, d[p + 1] != 0xDA {
+            let n = Int(d[p + 2]) << 8 | Int(d[p + 3])
+            if d[p + 1] != 0xE1 { out.append(d.subdata(in: p..<(p + 2 + n))) }
+            p += 2 + n
+        }
+        out.append(d.subdata(in: p..<d.count))
+        d = out
+    }
+    func le(_ v: Int, _ n: Int) -> [UInt8] { (0..<n).map { UInt8(truncatingIfNeeded: v >> (8 * $0)) } }
+    var b: [UInt8] = Array("MPF\0".utf8) + [0x49, 0x49, 0x2A, 0x00] + le(8, 4)
+    if entries {
+        b += le(3, 2)
+        b += le(0xB000, 2) + le(7, 2) + le(4, 4) + Array("0100".utf8)
+        b += le(0xB001, 2) + le(4, 2) + le(1, 4) + le(2, 4)
+        b += le(0xB002, 2) + le(7, 2) + le(32, 4) + le(50, 4)
+        b += le(0, 4)
+        b += le(0x20000002, 4) + le(d.count + 100, 4) + le(0, 4) + le(0, 4)          // the first picture, and its size
+        b += le(0, 4) + le(0, 4) + le(d.count + 100, 4) + le(0, 4)                  // the second
+    } else {
+        b += le(0, 2) + le(0, 4) + [UInt8](repeating: 0, count: 10)
+    }
+    let seg = [0xFF, 0xE2] + le(b.count + 2, 2).reversed() + b
+    d.insert(contentsOf: seg.map { UInt8($0) }, at: 2)
+    try d.write(to: url)
+}
+
+test("the length of the first picture in an MPF file follows the edit; an MPF that can't be followed is refused") {
+    let dir = tempDir("mpf")
+    let url = dir.appendingPathComponent("PICT0010.JPG")
+    try jpegWithMPF(url, entries: true)
+    let before = try Data(contentsOf: url)
+    try ExifTags.write(url, orientation: 6)
+    let after = try Data(contentsOf: url)
+    func firstSize(_ d: Data) -> Int {
+        // body "MPF\0", TIFF header 4 on, the MPEntry data 50 from there, the size 4 into it
+        guard let m = d.range(of: Data("MPF\0".utf8)) else { return -1 }
+        let at = m.lowerBound + 4 + 50 + 4
+        return (0..<4).reduce(0) { $0 | Int(d[at + $1]) << (8 * $1) }
+    }
+    check(after.count > before.count, "the Exif block grew")
+    check(firstSize(after) == firstSize(before) + (after.count - before.count), "the first picture's length follows: \(firstSize(before)) -> \(firstSize(after))")
+
+    // The same with no Exif block yet: the edit adds a whole segment, marker and length included.
+    let plain = dir.appendingPathComponent("PICT0012.JPG")
+    try jpegWithMPF(plain, entries: true, withoutExif: true)
+    let plainBefore = try Data(contentsOf: plain)
+    try ExifTags.write(plain, orientation: 6)
+    let plainAfter = try Data(contentsOf: plain)
+    check(plainAfter.count > plainBefore.count, "an Exif block was added")
+    check(firstSize(plainAfter) == firstSize(plainBefore) + (plainAfter.count - plainBefore.count),
+          "the first picture's length follows an added segment: \(firstSize(plainBefore)) -> \(firstSize(plainAfter)), file \(plainBefore.count) -> \(plainAfter.count)")
+
+    let bad = dir.appendingPathComponent("PICT0011.JPG")
+    try jpegWithMPF(bad, entries: false)
+    let kept = try Data(contentsOf: bad)
+    do { try ExifTags.write(bad, orientation: 6); check(false, "must be refused") } catch { check(true, "refused") }
+    let now = try Data(contentsOf: bad)
+    check(now == kept, "and the photo is untouched")
+}
+
+// MARK: - Turning again while the first turn uploads
+
+test("a photo Fuji Keep just rewrote may be rewritten again while it uploads") {
+    check(mayRewrite(.uploaded, onThisMac: true, importerWaiting: false, editedHere: false), "uploaded")
+    check(mayRewrite(.local, onThisMac: true, importerWaiting: false, editedHere: false), "local")
+    check(!mayRewrite(.uploading, onThisMac: true, importerWaiting: false, editedHere: false), "first upload left alone")
+    check(!mayRewrite(.waiting, onThisMac: true, importerWaiting: false, editedHere: false), "first upload left alone, waiting")
+    check(mayRewrite(.uploading, onThisMac: true, importerWaiting: false, editedHere: true), "our own change uploading")
+    check(mayRewrite(.waiting, onThisMac: true, importerWaiting: false, editedHere: true), "our own change waiting")
+    check(!mayRewrite(.uploading, onThisMac: true, importerWaiting: true, editedHere: true), "the importer still has it")
+    check(!mayRewrite(.uploaded, onThisMac: false, importerWaiting: false, editedHere: true), "not on this Mac")
+    check(!mayRewrite(.missing, onThisMac: true, importerWaiting: false, editedHere: true), "missing")
+    check(!mayRewrite(.error("x"), onThisMac: true, importerWaiting: false, editedHere: true), "error")
+    let u = tempDir().appendingPathComponent("A.JPG")
+    check(!EditGenerations.shared.edited(u), "not edited yet")
+    EditGenerations.shared.bump(u)
+    check(EditGenerations.shared.edited(u), "edited after a write")
 }
 
 // MARK: - The importer's waiting uploads
@@ -1252,6 +1498,363 @@ test("scroll thumb: position follows the offset and stays inside the view") {
     let top = ScrollThumb.center(offset: 0, content: 4000, view: 800), bottom = ScrollThumb.center(offset: 3200, content: 4000, view: 800)
     check(abs(top - 80) < 0.01 && abs(bottom - 720) < 0.01, "ends: \(top) \(bottom)")
     check(ScrollThumb.center(offset: 0, content: 400_000, view: 800) == 14, "minimum thumb length")
+}
+
+/// A small gradient JPEG with no orientation and no camera, like the Charmera's.
+func makeJPEG(_ url: URL, width w: Int = 96, height h: Int = 64) {
+    let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+    let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: cs,
+                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    let g = CGGradient(colorsSpace: cs, colors: [CGColor(red: 1, green: 0.2, blue: 0.1, alpha: 1), CGColor(red: 0.1, green: 0.3, blue: 0.9, alpha: 1)] as CFArray, locations: [0, 1])!
+    ctx.drawLinearGradient(g, start: .zero, end: CGPoint(x: w, y: h), options: [])
+    ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1)); ctx.fill(CGRect(x: 10, y: 10, width: 20, height: 12))
+    let dest = CGImageDestinationCreateWithURL(url as CFURL, "public.jpeg" as CFString, 1, nil)!
+    CGImageDestinationAddImage(dest, ctx.makeImage()!, [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary)
+    CGImageDestinationFinalize(dest)
+}
+
+/// The decoded picture, not its orientation: to see that a tag edit left every pixel as it was.
+func pixels(_ url: URL) -> [UInt8] {
+    let src = CGImageSourceCreateWithURL(url as CFURL, nil)!
+    let img = CGImageSourceCreateImageAtIndex(src, 0, nil)!
+    var data = [UInt8](repeating: 0, count: img.width * img.height * 4)
+    data.withUnsafeMutableBytes { buf in
+        let ctx = CGContext(data: buf.baseAddress, width: img.width, height: img.height, bitsPerComponent: 8, bytesPerRow: img.width * 4,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.draw(img, in: CGRect(x: 0, y: 0, width: img.width, height: img.height))
+    }
+    return data
+}
+
+test("orientation: quarter turns compose and cycle") {
+    check(Orientation.turned(1, clockwise: 1) == 6 && Orientation.turned(6, clockwise: 1) == 3, "right turns")
+    check(Orientation.turned(1, clockwise: -1) == 8 && Orientation.turned(8, clockwise: 1) == 1, "left turn and back")
+    check(Orientation.turned(1, clockwise: 4) == 1 && Orientation.turned(1, clockwise: 2) == 3, "four and two")
+    check(Orientation.turned(2, clockwise: 1) == 7 && Orientation.turned(7, clockwise: 3) == 2, "mirrored")
+    check(Orientation.turned(0, clockwise: 1) == 6 && Orientation.turned(99, clockwise: 1) == 6, "no or odd tag counts as 1")
+    for o in 1...8 { check(Orientation.turned(Orientation.turned(o, clockwise: 1), clockwise: -1) == o, "round trip \(o)") }
+    check(Orientation.split(camera: "Kodak Charmera") == ("Kodak", "Charmera") && Orientation.split(camera: "Charmera") == ("Charmera", "Charmera"), "make and model")
+}
+
+test("exif tags: written without touching the picture, undone, modification time kept") {
+    let dir = tempDir("exif")
+    let url = dir.appendingPathComponent("IMG_0001.JPG")
+    makeJPEG(url)
+    let when = Date(timeIntervalSince1970: 1_700_000_000)
+    try fm.setAttributes([.modificationDate: when], ofItemAtPath: url.path)
+    let pixelsBefore = pixels(url)
+    let start = ExifTags.read(url)
+    check(start?.hasCamera == false && start?.orientation == nil || start?.orientation == 1, "starts with no camera: \(String(describing: start))")
+    let before = try ExifTags.write(url, orientation: 6, set: [.make: .text("Kodak"), .model: .text("Charmera"), .lens: .text("Fixed 6mm f/2.8")])
+    check(before.make == nil, "returns the old tags")
+    let after = ExifTags.read(url)
+    check(after?.orientation == 6 && after?.make == "Kodak" && after?.model == "Charmera" && after?.lens == "Fixed 6mm f/2.8", "tags written: \(String(describing: after))")
+    check(pixels(url) == pixelsBefore, "the picture is byte-for-byte what it was")
+    let mt = (try fm.attributesOfItem(atPath: url.path))[.modificationDate] as? Date
+    check(mt != nil && abs(mt!.timeIntervalSince(when)) < 1, "modification time kept")
+    let left = try fm.contentsOfDirectory(atPath: dir.path)
+    check(left.count == 1, "no temp file left: \(left)")
+    try ExifTags.restore(url, to: before, touched: [.make, .model, .lens], turned: true)
+    let back = ExifTags.read(url)
+    check(back?.make == nil && back?.model == nil && back?.lens == nil && (back?.orientation ?? 1) == 1, "undo: \(String(describing: back))")
+    check(pixels(url) == pixelsBefore, "still the same picture")
+    try ExifTags.write(url, set: [.make: .text("Kodak"), .model: .text("Charmera")])
+    let first = ExifTags.read(url)
+    try ExifTags.write(url, set: [.make: .text("Ricoh"), .model: .text("GR II")])
+    check(ExifTags.read(url)?.model == "GR II" && ExifTags.read(url)?.make == "Ricoh", "a name already there is replaced")
+    try ExifTags.restore(url, to: first!, touched: [.make, .model], turned: false)
+    check(ExifTags.read(url)?.model == "Charmera", "and restored")
+    let notJPEG = dir.appendingPathComponent("a.JPG"); try "not a picture".write(to: notJPEG, atomically: true, encoding: .utf8)
+    do { try ExifTags.write(notJPEG, orientation: 6); check(false, "a non-JPEG must be refused") } catch { check(true, "refused") }
+    let kept = try String(contentsOf: notJPEG, encoding: .utf8)
+    check(kept == "not a picture", "and left as it was")
+}
+
+test("properties: what is typed becomes a value, and what can't be one is refused") {
+    func num(_ p: PhotoProperty, _ s: String) -> Double? { if case .number(let n)? = p.parse(s) { return n }; return nil }
+    check(num(.aperture, "2.8") == 2.8 && num(.aperture, "f/2,8") == 2.8 && num(.aperture, "ƒ/2.8") == 2.8, "aperture, with or without f/, comma or point")
+    check(num(.aperture, "wide") == nil && num(.aperture, "0") == nil && num(.aperture, "nan") == nil, "not an aperture")
+    check(num(.shutter, "1/250") == 0.004 && num(.shutter, "1/250 s") == 0.004 && num(.shutter, "2 s") == 2 && num(.shutter, "0,5") == 0.5, "shutter")
+    check(num(.shutter, "1/0") == nil && num(.shutter, "1/") == nil && num(.shutter, "1/2/3") == nil && num(.shutter, "-1") == nil, "not a shutter speed")
+    check(num(.iso, "ISO 400") == 400 && num(.iso, "12.5") == nil && num(.iso, "70000") == nil, "ISO")
+    check(num(.bias, "−0.7 EV") == -0.7 && num(.bias, "+1") == 1, "exposure compensation")
+    check(num(.focal, "35mm") == 35 && num(.focal, "6 mm") == 6 && num(.focal35, "52.5") == nil, "focal length")
+    check(num(.altitude, "-12 m") == -12, "altitude")
+    check(PhotoProperty.coordinates.parse("48.8584, 2.2945") == .coordinates(latitude: 48.8584, longitude: 2.2945), "coordinates")
+    check(PhotoProperty.coordinates.parse("33.8568° S, 151.2153° E") == .coordinates(latitude: -33.8568, longitude: 151.2153), "as Maps copies them")
+    check(PhotoProperty.coordinates.parse("91, 0") == nil && PhotoProperty.coordinates.parse("48.8") == nil && PhotoProperty.coordinates.parse("a, b") == nil, "not coordinates")
+    check(PhotoProperty.taken.parse("2026-12-24 16:02:11") == .date("2026:12:24 16:02:11"), "a date")
+    check(PhotoProperty.taken.parse("yesterday") == nil && PhotoProperty.taken.parse("2026-13-40 10:00") == nil, "not a date")
+    check(PhotoProperty.make.parse("  Kodak ") == .text("Kodak") && PhotoProperty.make.parse("  ") == nil, "text is trimmed")
+}
+
+test("properties: the text shown reads back as the same value") {
+    let samples: [(PhotoProperty, PropertyValue)] = [
+        (.aperture, .number(2.8)), (.aperture, .number(8)), (.shutter, .number(1.0 / 250)), (.shutter, .number(2)), (.shutter, .number(0.5)),
+        (.iso, .number(12800)), (.bias, .number(-0.7)), (.bias, .number(0)), (.focal, .number(5.6)), (.focal35, .number(53)),
+        (.taken, .date("2026:12:24 16:02:11")), (.taken, .date("2026:03:29 02:30:00")), (.coordinates, .coordinates(latitude: -33.8568, longitude: 151.2153)),
+        (.altitude, .number(-12)), (.artist, .text("Élodie"))]
+    check((PhotoProperty.dateText("2026:12:24 16:02:11") ?? "").count <= 23, "the date fits its field: \(PhotoProperty.dateText("2026:12:24 16:02:11") ?? "nil")")
+    for (p, v) in samples { check(p.parse(p.typed(v))?.matches(v) == true && (p.unit.after.isEmpty || !p.typed(v).hasSuffix(p.unit.after)), "\(p) without its unit: \(p.typed(v))") }
+    for (p, v) in samples { check(p.parse(p.display(v))?.matches(v) == true, "\(p): \(p.display(v))") }
+}
+
+test("properties: search finds by name, group and other words") {
+    func ids(_ q: String) -> [PhotoProperty] { PhotoProperty.allCases.filter { $0.found(by: q) } }
+    check(ids("loc") == [.coordinates, .altitude] && ids("GPS lat") == [.coordinates], "location: \(ids("loc"))")
+    check(ids("focal") == [.focal, .focal35] && ids("photographer") == [.artist], "focal, photographer")
+    check(ids("").count == PhotoProperty.allCases.count && ids("zzz").isEmpty, "all, none")
+}
+
+test("properties: every one is written, read back, removed and undone, the picture untouched") {
+    let url = tempDir("props").appendingPathComponent("IMG_0003.JPG")
+    makeJPEG(url)
+    let picture = pixels(url)
+    let first: [PhotoProperty: PropertyValue] = [
+        .make: .text("Kodak"), .model: .text("Charmera"), .lens: .text("Fixed 6 mm"), .aperture: .number(2.8), .shutter: .number(1.0 / 250),
+        .iso: .number(400), .bias: .number(-0.7), .focal: .number(5.6), .focal35: .number(35), .taken: .date("2026:12:24 16:02:11"),
+        .coordinates: .coordinates(latitude: -33.8568, longitude: 151.2153), .altitude: .number(-12), .artist: .text("Élodie"),
+        .copyright: .text("© Élodie"), .caption: .text("By the sea")]
+    check(first.count == PhotoProperty.allCases.count, "the test covers every property")
+    for p in PhotoProperty.allCases {       // one by one, so a failure says which
+        let v = first[p]!
+        do { try ExifTags.write(url, set: [p: v]); check(true, "\(p)") } catch { check(false, "\(p) not written: \(error.localizedDescription)") }
+    }
+    let second: [PhotoProperty: PropertyValue] = [
+        .make: .text("Ricoh"), .model: .text("GR II"), .lens: .text("GR 18.3 mm"), .aperture: .number(8), .shutter: .number(2),
+        .iso: .number(100), .bias: .number(1), .focal: .number(18.3), .focal35: .number(28), .taken: .date("2025:01:02 03:04:05"),
+        .coordinates: .coordinates(latitude: 48.8584, longitude: -2.2945), .altitude: .number(35.5), .artist: .text("Sam"),
+        .copyright: .text("CC BY"), .caption: .text("On the hill")]
+    for (p, v) in second {
+        do {
+            let before = try ExifTags.write(url, set: [p: v])
+            check(ExifTags.read(url)?.values[p].map(v.matches) == true, "\(p) replaced")
+            try ExifTags.restore(url, to: before, touched: [p], turned: false)
+            check(first[p]!.matches(ExifTags.read(url)?.values[p]), "\(p) undone")
+        } catch { check(false, "\(p) not replaced: \(error.localizedDescription)") }
+    }
+    for p in PhotoProperty.allCases {
+        do {
+            let before = try ExifTags.write(url, remove: [p])
+            check(ExifTags.read(url)?.values[p] == nil, "\(p) removed")
+            try ExifTags.restore(url, to: before, touched: [p], turned: false)
+            check(first[p]!.matches(ExifTags.read(url)?.values[p]), "\(p) put back")
+        } catch {
+            check(false, "\(p) not removed: \(error.localizedDescription)")
+        }
+    }
+    check(pixels(url) == picture, "the picture is byte-for-byte what it was")
+}
+
+test("properties: credit goes into a photo that has no tags at all") {
+    for (p, v) in [(PhotoProperty.artist, "Élodie"), (.copyright, "© Élodie"), (.caption, "Été")] {
+        let url = tempDir("bare").appendingPathComponent("IMG_0004.JPG")
+        makeJPEG(url)
+        let before = try ExifTags.write(url, set: [p: .text(v)])
+        check(ExifTags.read(url)?.values[p] == .text(v), "\(p) written")
+        try ExifTags.restore(url, to: before, touched: [p], turned: false)
+        check(ExifTags.read(url)?.values[p] == nil, "\(p) undone")
+    }
+}
+
+/// An Exif block laid out as an X-T4 writes it: nearly full, a maker's note, a long blank copyright line, a thumbnail and,
+/// after it, data that no tag points at.
+func cameraBlock(size: Int = 65_460) -> [UInt8] {
+    var b = [UInt8](repeating: 0, count: size)
+    func put(_ at: Int, _ n: Int, _ bytes: Int) { for i in 0..<bytes { b[at + i] = UInt8(truncatingIfNeeded: n >> (8 * i)) } }
+    func text(_ at: Int, _ s: String) { for (i, c) in s.utf8.enumerated() { b[at + i] = c } }
+    func table(_ at: Int, _ entries: [(Int, Int, Int, Int)], next: Int = 0) {
+        put(at, entries.count, 2)
+        for (i, e) in entries.enumerated() {
+            let p = at + 2 + 12 * i
+            put(p, e.0, 2); put(p + 2, e.1, 2); put(p + 4, e.2, 4); put(p + 8, e.3, 4)
+        }
+        put(at + 2 + 12 * entries.count, next, 4)
+    }
+    text(0, "II*"); put(4, 8, 4)
+    table(8, [(0x010F, 2, 9, 200), (0x0110, 2, 5, 210), (0x0112, 3, 1, 1), (0x8298, 2, 512, 300), (0x8769, 4, 1, 900)], next: 2400)
+    text(200, "FUJIFILM"); text(210, "X-T4"); for i in 300..<811 { b[i] = 0x20 }
+    table(900, [(0x829A, 5, 1, 1000), (0x829D, 5, 1, 1008), (0x8827, 3, 1, 160), (0x9003, 2, 20, 1016), (0x927C, 7, 1180, 1200)])
+    put(1000, 1, 4); put(1004, 250, 4); put(1008, 28, 4); put(1012, 10, 4); text(1016, "2026:12:24 16:02:11")
+    for i in 1200..<2380 { b[i] = UInt8(truncatingIfNeeded: i &* 31 | 1) }; text(1200, "FUJIFILM")
+    table(2400, [(0x0201, 4, 1, 2500), (0x0202, 4, 1, 3000)])
+    for i in 2500..<size { b[i] = UInt8(truncatingIfNeeded: (i &* 7919) >> 3) }
+    return b
+}
+
+func cameraJPEG(_ url: URL) throws {
+    makeJPEG(url)
+    let plain = try Data(contentsOf: url), body = Array("Exif\0\0".utf8) + cameraBlock(), n = body.count + 2
+    var d = Data([0xFF, 0xD8, 0xFF, 0xE1, UInt8(n >> 8), UInt8(n & 0xFF)])
+    d.append(contentsOf: body)
+    // What makeJPEG wrote, without tags of its own.
+    var p = 2
+    while plain[p + 1] == 0xE1 || plain[p + 1] == 0xE0 { p += 2 + Int(plain[p + 2]) << 8 + Int(plain[p + 3]) }
+    d.append(plain.subdata(in: p..<plain.count))
+    try d.write(to: url)
+}
+
+test("exif block: a nearly full camera file keeps its maker's note and the data no tag points at") {
+    let url = tempDir("camera").appendingPathComponent("DSCF0001.JPG")
+    try cameraJPEG(url)
+    let original = try Data(contentsOf: url), picture = pixels(url)
+    check(ExifTags.read(url)?.model == "X-T4" && ExifTags.read(url)?.values[.aperture] == .number(2.8), "read: \(String(describing: ExifTags.read(url)))")
+    let blob = original.subdata(in: (12 + 5500)..<(12 + 65_460)), note = original.subdata(in: (12 + 1200)..<(12 + 2380))
+    let all: [PhotoProperty: PropertyValue] = [
+        .make: .text("Kodak"), .model: .text("Charmera, a much longer name"), .lens: .text("Fixed 6 mm"), .aperture: .number(5.6), .shutter: .number(2),
+        .iso: .number(800), .bias: .number(-0.7), .focal: .number(18.3), .focal35: .number(28), .taken: .date("2025:01:02 03:04:05"),
+        .coordinates: .coordinates(latitude: -33.8568, longitude: 151.2153), .altitude: .number(35.5), .artist: .text("Élodie"),
+        .copyright: .text("© Élodie"), .caption: .text("Test")]
+    let before = try ExifTags.write(url, orientation: 6, set: all)
+    let after = ExifTags.read(url)
+    check(after?.orientation == 6 && all.allSatisfy { $0.value.matches(after?.values[$0.key]) }, "every property written at once: \(String(describing: after))")
+    let now = try Data(contentsOf: url)
+    check(now.subdata(in: (12 + 5500)..<(12 + 65_460)) == blob && now.subdata(in: (12 + 1200)..<(12 + 2380)) == note, "same bytes at the same place")
+    check(pixels(url) == picture && now.count - original.count <= 67, "same picture, \(now.count - original.count) bytes more")
+    try ExifTags.restore(url, to: before, touched: Set(all.keys), turned: true)
+    let back = ExifTags.read(url)
+    check(PhotoProperty.allCases.allSatisfy { p in before.values[p].map { $0.matches(back?.values[p]) } ?? (back?.values[p] == nil) } && back?.orientation == 1, "undone")
+    let first = try Data(contentsOf: url)
+    check(first.subdata(in: (12 + 5500)..<(12 + 65_460)) == blob, "still the same bytes")
+    for _ in 0..<20 {       // room is reused, not used up
+        let b = try ExifTags.write(url, set: all)
+        try ExifTags.restore(url, to: b, touched: Set(all.keys), turned: false)
+    }
+    let bytes1 = try Data(contentsOf: url)
+    check(bytes1.count == first.count, "twenty more rounds don't grow the file")
+}
+
+test("exif block: no room means no change, and a damaged block is refused") {
+    let url = tempDir("full").appendingPathComponent("DSCF0002.JPG")
+    try cameraJPEG(url)
+    let original = try Data(contentsOf: url)
+    do { try ExifTags.write(url, set: [.caption: .text(String(repeating: "long ", count: 400))]); check(false, "2 KB can't fit") }
+    catch { check("\(error.localizedDescription)".contains("no room"), "\(error.localizedDescription)") }
+    let bytes2 = try Data(contentsOf: url)
+    check(bytes2 == original, "the file is as it was")
+    var bad = cameraBlock(); bad[4] = 0xFF; bad[5] = 0xFF
+    check((try? ExifBlock(bad)) == nil, "a directory outside the block")
+    bad = cameraBlock(); bad[8 + 2 + 8] = 0xFF; bad[8 + 2 + 9] = 0xFF
+    check((try? ExifBlock(bad)) == nil, "a value outside the block")
+    check((try? JPEGFile(Data([0xFF, 0xD8, 0xFF, 0xE1, 0xFF, 0xFF, 0]))) == nil && (try? JPEGFile(Data())) == nil, "a cut file")
+}
+
+test("exif block: a photo with no tags gets them, and undo gives back the very same file") {
+    let url = tempDir("none").appendingPathComponent("PICT0000.JPG")
+    try cameraJPEG(url)
+    var d = try Data(contentsOf: url)
+    d.removeSubrange(2..<(4 + Int(d[4]) << 8 + Int(d[5])))      // as the Kodak Charmera writes: no Exif at all
+    try d.write(to: url)
+    let set: [PhotoProperty: PropertyValue] = [.make: .text("Kodak"), .model: .text("Charmera"), .focal: .number(6), .coordinates: .coordinates(latitude: 48.8584, longitude: 2.2945)]
+    let before = try ExifTags.write(url, orientation: 6, set: set)
+    let after = ExifTags.read(url)
+    check(after?.orientation == 6 && set.allSatisfy { $0.value.matches(after?.values[$0.key]) }, "written")
+    try ExifTags.restore(url, to: before, touched: Set(set.keys), turned: true)
+    let bytes3 = try Data(contentsOf: url)
+    check(bytes3 == d, "byte for byte the file it was")
+}
+
+test("exif block: a second copy in XMP goes, the rest of the XMP stays") {
+    let url = tempDir("xmp").appendingPathComponent("IMG_0005.JPG")
+    try cameraJPEG(url)
+    let xmp = "http://ns.adobe.com/xap/1.0/\0<?xpacket begin=\"\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?><x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description rdf:about=\"\" xmlns:tiff=\"http://ns.adobe.com/tiff/1.0/\" xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\" tiff:Make=\"Old\" xmp:Rating=\"3\"><tiff:Model>Older</tiff:Model><dc:creator xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><rdf:Seq><rdf:li>Someone</rdf:li></rdf:Seq></dc:creator><exif:FNumber xmlns:exif='http://ns.adobe.com/exif/1.0/'/><tiff:ModelNote xmlns:n=\"a>b\">kept</tiff:ModelNote></rdf:Description></rdf:RDF></x:xmpmeta>" + String(repeating: String(repeating: " ", count: 99) + "\n", count: 118) + "<?xpacket end=\"w\"?>"     // spare room, as an X-T4 leaves
+    var d = try Data(contentsOf: url)
+    let n = xmp.utf8.count + 2, at = 4 + Int(d[4]) << 8 + Int(d[5])
+    d.insert(contentsOf: [0xFF, 0xE1, UInt8(n >> 8), UInt8(n & 0xFF)] + Array(xmp.utf8), at: at)
+    try d.write(to: url)
+    let size = d.count, start = Date()
+    try ExifTags.write(url, set: [.make: .text("Kodak"), .model: .text("Charmera"), .artist: .text("Ann"), .aperture: .number(4)])
+    check(Date().timeIntervalSince(start) < 2, "the spare room doesn't slow it down: \(Date().timeIntervalSince(start)) s")
+    let now = try Data(contentsOf: url)
+    check(["Someone", "dc:creator", "exif:FNumber"].allSatisfy { now.range(of: Data($0.utf8)) == nil } && now.range(of: Data("kept</tiff:ModelNote>".utf8)) != nil, "whole elements go, one with a longer name stays")
+    check(now.count - size < 200, "the packet keeps its length: \(now.count - size) bytes more")
+    check(ExifTags.read(url)?.make == "Kodak" && ExifTags.read(url)?.model == "Charmera", "the new names are read")
+    check(now.range(of: Data("tiff:Make=".utf8)) == nil && now.range(of: Data("Older".utf8)) == nil && now.range(of: Data("xmp:Rating=\"3\"".utf8)) != nil, "only those names went")
+}
+
+test("draft: only real changes count, and a selection's differing values stay until replaced") {
+    let one = SharedProperties.of([[.make: .text("Kodak"), .aperture: .number(2.8)]])
+    var d = PropertyDraft(folder: "/f", ids: ["a"])
+    d.type("Kodak", for: .make, recorded: one)
+    check(d.isEmpty, "the recorded text is no change")
+    d.type("4", for: .aperture, recorded: one); d.tidy(.aperture, recorded: one)
+    check(d.texts[.aperture] == "4" && d.changes(from: one) == [.aperture], "tidied when the field is left")
+    d.type("2.8", for: .aperture, recorded: one); d.tidy(.aperture, recorded: one)
+    check(d.isEmpty, "the same value typed another way is no change")
+    d.type("", for: .make, recorded: one)
+    check(d.edit(from: one)?.remove == [.make], "an emptied field removes the property")
+    d.type("x", for: .shutter, recorded: one)
+    check(d.isInvalid(.shutter) && d.edit(from: one) == nil, "nothing is written while a field is wrong")
+    d.revert(.shutter); d.revert(.make); d.add(.iso)
+    check(!d.isEmpty && d.changes(from: one).isEmpty, "an added row left empty is not a change")
+    let both = SharedProperties.of([[.make: .text("Kodak"), .iso: .number(100)], [.make: .text("Kodak")]])
+    check(both.values[.make] == .one(.text("Kodak")) && both.values[.iso] == .several && both.values[.lens] == nil, "shared, several, none")
+    var m = PropertyDraft(folder: "/f", ids: ["a", "b"])
+    m.type("", for: .iso, recorded: both); m.tidy(.iso, recorded: both)
+    check(m.edit(from: both)?.remove.isEmpty == true, "leaving a several-values field empty keeps them")
+    m.type("200", for: .iso, recorded: both)
+    check(m.edit(from: both)?.set == [.iso: .number(200)], "one value for all")
+    m.remove(.iso, recorded: both)
+    check(m.edit(from: both)?.remove == [.iso] && m.edit(from: both)?.set.isEmpty == true, "different values can be deleted too")
+}
+
+test("draft: deleting a property, and taking that back") {
+    let one = SharedProperties.of([[.make: .text("Kodak"), .aperture: .number(2.8)]])
+    var d = PropertyDraft(folder: "/f", ids: ["a"])
+    d.remove(.aperture, recorded: one)
+    check(d.hasEdits && d.changes(from: one) == [.aperture] && d.edit(from: one)?.remove == [.aperture], "deleted when saved")
+    d.revert(.aperture)
+    check(d.isEmpty, "taken back")
+    d.type("", for: .make, recorded: one); d.tidy(.make, recorded: one)
+    check(d.removed == [.make] && d.texts.isEmpty, "an emptied field, once left, is a deleted property")
+    d.type("Kodak", for: .make, recorded: one)
+    check(d.isEmpty, "typing it again keeps it")
+    d.add(.iso); d.type("200", for: .iso, recorded: one); d.remove(.iso, recorded: one)
+    check(d.isEmpty, "a row added by mistake goes, with what was typed in it")
+}
+
+test("adoptEdited: a mark survives Fuji Keep's own tag edit, and a foreign edit still clears it") {
+    let dir = tempDir("adopt")
+    let url = dir.appendingPathComponent("IMG_0002.JPG"); makeJPEG(url)
+    let s = Session(folder: dir)
+    try s.reload(importerHome: tempDir("imp"))
+    check(s.setMark(.pick, for: "img_0002"), "marked")
+    try ExifTags.write(url, orientation: 6)
+    s.adoptEdited(["img_0002"])
+    try s.reload(importerHome: tempDir("imp"))
+    check(s.marks["img_0002"] == .pick, "mark kept after Fuji Keep's edit")
+    makeJPEG(url, width: 64, height: 48)           // someone else replaced the file
+    try s.reload(importerHome: tempDir("imp"))
+    check(s.marks["img_0002"] == nil, "a different file clears it")
+}
+
+// FUJI_KEEP_TEST_PHOTO=/path/to/a.JPG: the same on a copy of a camera's own JPEG, for its maker's note (which generated
+// photos don't have). The photo itself is only read, to make the copy.
+if let path = ProcessInfo.processInfo.environment["FUJI_KEEP_TEST_PHOTO"] {
+    test("a copy of \((path as NSString).lastPathComponent): every property written and undone") {
+        let url = tempDir("photo").appendingPathComponent("COPY.JPG")
+        try fm.copyItem(at: URL(fileURLWithPath: path), to: url)
+        func all() -> [CFString: Any] {
+            let src = CGImageSourceCreateWithURL(url as CFURL, nil)!
+            return CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] ?? [:]
+        }
+        func notes() -> [String: NSObject] {
+            Dictionary(uniqueKeysWithValues: all().filter { ($0.key as String).hasPrefix("{Maker") }.map { ($0.key as String, $0.value as! NSObject) })
+        }
+        let picture = pixels(url), note = notes(), start = ExifTags.read(url)
+        print("     maker's notes: \(note.keys.sorted()), properties: \(start?.values.count ?? 0)")
+        let new: [PhotoProperty: PropertyValue] = [.make: .text("Kodak"), .model: .text("Charmera"), .lens: .text("Test"), .aperture: .number(5.6),
+            .shutter: .number(1.0 / 30), .iso: .number(800), .bias: .number(-0.7), .focal: .number(18.3), .focal35: .number(28),
+            .taken: .date("2025:01:02 03:04:05"), .coordinates: .coordinates(latitude: 48.8584, longitude: 2.2945), .altitude: .number(35.5),
+            .artist: .text("Élodie"), .copyright: .text("©"), .caption: .text("Test")]
+        let before = try ExifTags.write(url, orientation: 6, set: new)
+        check(new.allSatisfy { $0.value.matches(ExifTags.read(url)?.values[$0.key]) }, "all written in one go")
+        check(notes() == note && pixels(url) == picture, "maker's note and picture as they were")
+        try ExifTags.restore(url, to: before, touched: Set(new.keys), turned: true)
+        let back = ExifTags.read(url)
+        check(PhotoProperty.allCases.allSatisfy { p in start?.values[p].map { $0.matches(back?.values[p]) } ?? (back?.values[p] == nil) }, "all undone")
+        check(notes() == note && pixels(url) == picture, "and still as they were")
+    }
 }
 
 try? fm.removeItem(at: runRoot)
