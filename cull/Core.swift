@@ -1083,10 +1083,12 @@ final class KeptDates: @unchecked Sendable {
             guard let a = try? fm.attributesOfItem(atPath: path), let size = a[.size] as? Int, size == e.size,
                   let now = a[.modificationDate] as? Date else { dropped.append(path); continue }
             // Twice at most: every restoring is a change for the File Provider to sync, and it may stamp it again.
-            // Only a date stamped at or after our write is put back: an older one was set by someone else since (a repair
-            // made outside Fuji Keep, say), so the entry is let go.
-            if now.timeIntervalSince1970 < e.at - 2 { dropped.append(path); continue }
-            if abs(now.timeIntervalSince1970 - e.date) >= 1, (e.tries ?? 0) < 2 {
+            // Right after the write the file still has the kept date, which is older than the write: nothing to do. A date
+            // that differs from it is put back only if it was stamped at or after our write; an older one was set by
+            // someone else since (a repair made outside Fuji Keep, say), so the entry is let go.
+            let off = abs(now.timeIntervalSince1970 - e.date) >= 1
+            if off, now.timeIntervalSince1970 < e.at - 2 { dropped.append(path); continue }
+            if off, (e.tries ?? 0) < 2 {
                 entries[path]?.tries = (e.tries ?? 0) + 1
                 if (try? fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: e.date)], ofItemAtPath: path)) != nil {
                     restored.append(URL(fileURLWithPath: path).lastPathComponent)

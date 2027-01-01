@@ -470,6 +470,64 @@ test("a date set by someone else after our write is not overwritten") {
     check(abs((modified(url) ?? .distantPast).timeIntervalSince(repaired)) < 1, "the repaired date stays")
 }
 
+test("a date is put back after a reconcile right after the write, and again after a re-stamp") {
+    let dir = tempDir("keptdates-twice")
+    let url = dir.appendingPathComponent("PICT0009.JPG")
+    makeJPEG(url)
+    let when = Date(timeIntervalSince1970: 1_700_000_000)
+    try fm.setAttributes([.modificationDate: when], ofItemAtPath: url.path)
+    try ExifTags.write(url, orientation: 6)
+    check(KeptDates.shared.reconcile(folder: dir).isEmpty, "right after the write the date is the kept one: nothing to do")
+    try fm.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)        // the File Provider stamps it
+    check(KeptDates.shared.reconcile(folder: dir) == ["PICT0009.JPG"], "put back")
+    check(abs((modified(url) ?? .distantPast).timeIntervalSince(when)) < 1, "the old date is back")
+}
+
+/// A JPEG with an MPF segment after SOI, as a camera with several pictures in one file writes it.
+func jpegWithMPF(_ url: URL, entries: Bool) throws {
+    makeJPEG(url)
+    var d = try Data(contentsOf: url)
+    func le(_ v: Int, _ n: Int) -> [UInt8] { (0..<n).map { UInt8(truncatingIfNeeded: v >> (8 * $0)) } }
+    var b: [UInt8] = Array("MPF\0".utf8) + [0x49, 0x49, 0x2A, 0x00] + le(8, 4)
+    if entries {
+        b += le(3, 2)
+        b += le(0xB000, 2) + le(7, 2) + le(4, 4) + Array("0100".utf8)
+        b += le(0xB001, 2) + le(4, 2) + le(1, 4) + le(2, 4)
+        b += le(0xB002, 2) + le(7, 2) + le(32, 4) + le(50, 4)
+        b += le(0, 4)
+        b += le(0x20000002, 4) + le(d.count + 100, 4) + le(0, 4) + le(0, 4)          // the first picture, and its size
+        b += le(0, 4) + le(0, 4) + le(d.count + 100, 4) + le(0, 4)                  // the second
+    } else {
+        b += le(0, 2) + le(0, 4) + [UInt8](repeating: 0, count: 10)
+    }
+    let seg = [0xFF, 0xE2] + le(b.count + 2, 2).reversed() + b
+    d.insert(contentsOf: seg.map { UInt8($0) }, at: 2)
+    try d.write(to: url)
+}
+
+test("the length of the first picture in an MPF file follows the edit; an MPF that can't be followed is refused") {
+    let dir = tempDir("mpf")
+    let url = dir.appendingPathComponent("PICT0010.JPG")
+    try jpegWithMPF(url, entries: true)
+    let before = try Data(contentsOf: url)
+    try ExifTags.write(url, orientation: 6)
+    let after = try Data(contentsOf: url)
+    func firstSize(_ d: Data) -> Int {
+        // marker 0xFFE2 right after SOI, body "MPF\0", TIFF header at +4, MPEntry data at 50 from it, size at +4
+        let at = 2 + 4 + 4 + 50 + 4
+        return (0..<4).reduce(0) { $0 | Int(d[at + $1]) << (8 * $1) }
+    }
+    check(after.count > before.count, "the Exif block grew")
+    check(firstSize(after) == firstSize(before) + (after.count - before.count), "the first picture's length follows: \(firstSize(before)) -> \(firstSize(after))")
+
+    let bad = dir.appendingPathComponent("PICT0011.JPG")
+    try jpegWithMPF(bad, entries: false)
+    let kept = try Data(contentsOf: bad)
+    do { try ExifTags.write(bad, orientation: 6); check(false, "must be refused") } catch { check(true, "refused") }
+    let now = try Data(contentsOf: bad)
+    check(now == kept, "and the photo is untouched")
+}
+
 // MARK: - Turning again while the first turn uploads
 
 test("a photo Fuji Keep just rewrote may be rewritten again while it uploads") {

@@ -420,7 +420,7 @@ struct JPEGFile {
         }
         // A file with several pictures in it (MPF) records how long the first is.
         let delta = segments.reduce(0) { $0 + $1.body.count } - before
-        if delta != 0 { fixFirstPictureSize(by: delta) }
+        if delta != 0 { try fixFirstPictureSize(by: delta) }
     }
 
     /// Takes properties out of an XMP packet, whether written as attributes or as elements. Works on the bytes in one pass
@@ -485,11 +485,14 @@ struct JPEGFile {
         return b
     }
 
-    private mutating func fixFirstPictureSize(by delta: Int) {
+    /// A file with several pictures (MPF) says how long the first one is, and that grew or shrank with the edit: the
+    /// number is corrected, and when it can't be found or doesn't make sense the write is refused rather than
+    /// leaving a file whose second picture is out of step.
+    private mutating func fixFirstPictureSize(by delta: Int) throws {
         guard let i = segments.firstIndex(where: { $0.marker == 0xE2 && $0.body.starts(with: Array("MPF\0".utf8)) }) else { return }
         var b = segments[i].body
         let t = 4
-        guard b.count > t + 14 else { return }
+        guard b.count > t + 14 else { throw ExifError.malformed }
         let little = b[t] == 0x49
         func read(_ at: Int, _ size: Int) -> Int {
             guard at >= 0, at + size <= b.count else { return 0 }
@@ -497,12 +500,15 @@ struct JPEGFile {
             return (little ? s.reversed() : s).reduce(0) { $0 << 8 | Int($1) }
         }
         let dir = t + read(t + 4, 4), n = read(dir, 2)
+        var fixed = false
         for k in 0..<n where read(dir + 2 + 12 * k, 2) == 0xB002 {
             let at = t + read(dir + 2 + 12 * k + 8, 4) + 4
             let size = read(at, 4) + delta
-            guard at + 4 <= b.count, size > delta, size > 0 else { return }
+            guard at + 4 <= b.count, size > delta, size > 0 else { throw ExifError.malformed }
             for j in 0..<4 { b[at + j] = UInt8(truncatingIfNeeded: size >> (little ? 8 * j : 8 * (3 - j))) }
+            fixed = true
         }
+        guard fixed else { throw ExifError.malformed }
         segments[i].body = b
     }
 
