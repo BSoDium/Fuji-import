@@ -407,7 +407,8 @@ struct JPEGFile {
     /// photo doesn't say two things.
     mutating func apply(_ edits: [ExifEdit], xmpNames: [String]) throws {
         var block = try exif() ?? ExifBlock()
-        let before = segments.reduce(0) { $0 + $1.body.count }
+        // Whole segments (marker and length too), as a segment added or taken away changes the file by more than its body.
+        let before = segments.reduce(0) { $0 + $1.body.count + 4 }
         try block.apply(edits)
         if let i = exifIndex {
             if block.isEmpty { segments.remove(at: i) } else { segments[i].body = Self.exifMark + block.bytes }
@@ -419,7 +420,7 @@ struct JPEGFile {
             segments[i].body = Self.xmpMark + Self.strip(xmpNames, from: Array(segments[i].body.dropFirst(Self.xmpMark.count)))
         }
         // A file with several pictures in it (MPF) records how long the first is.
-        let delta = segments.reduce(0) { $0 + $1.body.count } - before
+        let delta = segments.reduce(0) { $0 + $1.body.count + 4 } - before
         if delta != 0 { try fixFirstPictureSize(by: delta) }
     }
 

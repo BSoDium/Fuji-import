@@ -484,9 +484,19 @@ test("a date is put back after a reconcile right after the write, and again afte
 }
 
 /// A JPEG with an MPF segment after SOI, as a camera with several pictures in one file writes it.
-func jpegWithMPF(_ url: URL, entries: Bool) throws {
+func jpegWithMPF(_ url: URL, entries: Bool, withoutExif: Bool = false) throws {
     makeJPEG(url)
     var d = try Data(contentsOf: url)
+    if withoutExif {           // take every APP1 out (before the picture data), so the edit has to add the Exif segment
+        var out = Data([0xFF, 0xD8]), p = 2
+        while p + 4 <= d.count, d[p] == 0xFF, d[p + 1] != 0xDA {
+            let n = Int(d[p + 2]) << 8 | Int(d[p + 3])
+            if d[p + 1] != 0xE1 { out.append(d.subdata(in: p..<(p + 2 + n))) }
+            p += 2 + n
+        }
+        out.append(d.subdata(in: p..<d.count))
+        d = out
+    }
     func le(_ v: Int, _ n: Int) -> [UInt8] { (0..<n).map { UInt8(truncatingIfNeeded: v >> (8 * $0)) } }
     var b: [UInt8] = Array("MPF\0".utf8) + [0x49, 0x49, 0x2A, 0x00] + le(8, 4)
     if entries {
@@ -520,6 +530,16 @@ test("the length of the first picture in an MPF file follows the edit; an MPF th
     }
     check(after.count > before.count, "the Exif block grew")
     check(firstSize(after) == firstSize(before) + (after.count - before.count), "the first picture's length follows: \(firstSize(before)) -> \(firstSize(after))")
+
+    // The same with no Exif block yet: the edit adds a whole segment, marker and length included.
+    let plain = dir.appendingPathComponent("PICT0012.JPG")
+    try jpegWithMPF(plain, entries: true, withoutExif: true)
+    let plainBefore = try Data(contentsOf: plain)
+    try ExifTags.write(plain, orientation: 6)
+    let plainAfter = try Data(contentsOf: plain)
+    check(plainAfter.count > plainBefore.count, "an Exif block was added")
+    check(firstSize(plainAfter) == firstSize(plainBefore) + (plainAfter.count - plainBefore.count),
+          "the first picture's length follows an added segment: \(firstSize(plainBefore)) -> \(firstSize(plainAfter)), file \(plainBefore.count) -> \(plainAfter.count)")
 
     let bad = dir.appendingPathComponent("PICT0011.JPG")
     try jpegWithMPF(bad, entries: false)
