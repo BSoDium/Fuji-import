@@ -392,7 +392,7 @@ test("a photo is written in place: the same file, its original kept aside until 
     check(ExifTags.read(url)?.orientation == 6, "turned")
 }
 
-test("a write stopped half way is put back; a photo changed elsewhere is left alone") {
+test("a write stopped half way is put back; a photo changed elsewhere is left alone, with its copy kept") {
     let dir = tempDir("recover"), home = tempDir("recover-home"), scratch = tempDir("recover-new")
     let url = dir.appendingPathComponent("PICT0006.JPG")
     makeJPEG(url)
@@ -402,23 +402,27 @@ test("a write stopped half way is put back; a photo changed elsewhere is left al
     try newData.write(to: newFile)
     WriteRecovery.dir = home
     defer { WriteRecovery.dir = nil }
+    let later = Date().addingTimeInterval(60)
     func left() throws -> Int { try fm.contentsOfDirectory(atPath: home.path).count }
 
     _ = try WriteRecovery.keep(url, new: newFile)
     try newData.prefix(100).write(to: url)                  // cut off half way
-    check(WriteRecovery.recover() == ["PICT0006.JPG"], "put back")
+    check(WriteRecovery.recover(launched: .distantPast).isEmpty, "a write of this launch is not touched")
+    var n = try left()
+    check(n == 3, "its copies stay")
+    check(WriteRecovery.recover(launched: later) == ["PICT0006.JPG"], "put back")
     var now = try Data(contentsOf: url)
     check(now == original, "as it was")
-    var n = try left()
-    check(n == 0, "copies and note removed")
+    n = try left()
+    check(n == 0, "copies and note removed once it is verified")
 
     _ = try WriteRecovery.keep(url, new: newFile)
     try Data().write(to: url)                               // emptied, nothing written yet
-    check(WriteRecovery.recover() == ["PICT0006.JPG"], "put back from empty")
+    check(WriteRecovery.recover(launched: later) == ["PICT0006.JPG"], "put back from empty")
 
     _ = try WriteRecovery.keep(url, new: newFile)
     try newData.write(to: url)                              // the write finished
-    check(WriteRecovery.recover().isEmpty, "a whole file is left as it is")
+    check(WriteRecovery.recover(launched: later).isEmpty, "a whole file is left as it is")
     now = try Data(contentsOf: url)
     check(now == newData, "and untouched")
     n = try left()
@@ -427,11 +431,45 @@ test("a write stopped half way is put back; a photo changed elsewhere is left al
     _ = try WriteRecovery.keep(url, new: newFile)
     let elsewhere = original + Data(repeating: 9, count: 30)     // a newer version synced in meanwhile
     try elsewhere.write(to: url)
-    check(WriteRecovery.recover().isEmpty, "a photo changed elsewhere is not overwritten")
+    check(WriteRecovery.recover(launched: later).isEmpty, "a photo changed elsewhere is not overwritten")
     now = try Data(contentsOf: url)
     check(now == elsewhere, "it stays as it is")
     n = try left()
-    check(n == 0, "copies let go")
+    check(n == 3, "and its copy is kept, in case it is needed")
+}
+
+test("the copy is let go only once the photo is verified back, and kept if it can't be put back") {
+    let dir = tempDir("restore"), scratch = tempDir("restore-new")
+    let url = dir.appendingPathComponent("PICT0007.JPG")
+    makeJPEG(url)
+    let original = try Data(contentsOf: url)
+    let newFile = scratch.appendingPathComponent("new.jpg")
+    try (original + Data(repeating: 7, count: 66)).write(to: newFile)
+    let backup = try WriteRecovery.keep(url, new: newFile)
+    try Data(original.prefix(50)).write(to: url)
+    try fm.setAttributes([.posixPermissions: 0o444], ofItemAtPath: url.path)        // it can't be written to
+    if geteuid() != 0 {
+        check(!WriteRecovery.restore(backup, to: url), "not put back")
+        check(fm.fileExists(atPath: backup.path), "so the copy stays")
+    }
+    try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path)
+    check(WriteRecovery.restore(backup, to: url), "put back")
+    let now = try Data(contentsOf: url)
+    check(now == original, "exactly as it was")
+    check(!fm.fileExists(atPath: backup.path), "and now the copy goes")
+}
+
+test("a date set by someone else after our write is not overwritten") {
+    let dir = tempDir("keptdates-repair")
+    let url = dir.appendingPathComponent("PICT0008.JPG")
+    makeJPEG(url)
+    let when = Date(timeIntervalSince1970: 1_700_000_000)
+    try fm.setAttributes([.modificationDate: when], ofItemAtPath: url.path)
+    try ExifTags.write(url, orientation: 6)
+    let repaired = Date(timeIntervalSince1970: 1_650_000_000)      // set right outside Fuji Keep, older than our write
+    try fm.setAttributes([.modificationDate: repaired], ofItemAtPath: url.path)
+    check(KeptDates.shared.reconcile(folder: dir).isEmpty, "nothing restored")
+    check(abs((modified(url) ?? .distantPast).timeIntervalSince(repaired)) < 1, "the repaired date stays")
 }
 
 // MARK: - Turning again while the first turn uploads

@@ -583,6 +583,7 @@ final class CullModel: ObservableObject {
     init() {
         KeptDates.shared.store = AppSupport.dir.appendingPathComponent("kept-dates.json")
         WriteRecovery.dir = AppSupport.dir.appendingPathComponent("write-recovery")
+        _ = WriteRecovery.launched
         Task.detached(priority: .utility) { WriteRecovery.recover() }
         Self.current = self
         WidgetCounts.shared.follow(self)     // the desktop widget: see widget/README.md
@@ -1522,7 +1523,7 @@ final class CullModel: ObservableObject {
         }
         editBusy = true
         status = "Writing…"
-        let blocked = s.uploading
+        let importerHome = s.importerDirectory
         Task.detached(priority: .userInitiated) { [weak self] in
             var written: [TagEdit] = []
             var rawOnly = 0, notReady = 0, unchanged = 0
@@ -1530,7 +1531,8 @@ final class CullModel: ObservableObject {
             for p in targets {
                 guard let url = p.jpeg else { rawOnly += 1; continue }
                 let state = CullModel.cloudState(url)
-                guard mayRewrite(state, onThisMac: FullImages.isLocal(url), importerWaiting: blocked.blocks(url),
+                // The importer's list is read again for each photo: a card can be put in while a batch is being written.
+                guard mayRewrite(state, onThisMac: FullImages.isLocal(url), importerWaiting: ImporterState.uploading(home: importerHome).blocks(url),
                                  editedHere: EditGenerations.shared.edited(url)) else { notReady += 1; continue }
                 guard let tags = ExifTags.read(url) else { failed.append("\(p.stem): can't read it"); continue }
                 guard let t = plan(tags) else { unchanged += 1; continue }
@@ -1588,13 +1590,14 @@ final class CullModel: ObservableObject {
         guard !editBusy, let s = session, let step = editUndo.popLast() else { return }
         editBusy = true
         status = "Undoing…"
-        let blocked = s.uploading
+        let importerHome = s.importerDirectory
         Task.detached(priority: .userInitiated) { [weak self] in
             var restored: [String] = [], left: [TagEdit] = []
             for e in step {
-                // As when it was written: never while the cloud drive is still uploading the file.
+                // The same rule as for the edit itself (a photo Fuji Keep rewrote may be rewritten while that is uploading).
                 let state = CullModel.cloudState(e.url)
-                guard state == .uploaded || state == .local, !blocked.blocks(e.url) else { left.append(e); continue }
+                guard mayRewrite(state, onThisMac: FullImages.isLocal(e.url), importerWaiting: ImporterState.uploading(home: importerHome).blocks(e.url),
+                                 editedHere: true) else { left.append(e); continue }
                 do {
                     try ExifTags.restore(e.url, to: e.before, touched: e.touched, turned: e.turned)
                     EditGenerations.shared.bump(e.url)
@@ -1615,8 +1618,8 @@ final class CullModel: ObservableObject {
                 self.editIsLatest = !self.editUndo.isEmpty
                 self.canUndo = self.editIsLatest || (self.session?.canUndo ?? false)
                 self.status = l.isEmpty ? "Undone: \(r.count == 1 ? "1 photo" : "\(r.count) photos") back as they were."
-                    : r.isEmpty ? "Not undone yet: still uploading. Press ⌘Z again once it's done."
-                    : "\(r.count) undone, \(l.count) still uploading. Press ⌘Z again for the rest."
+                    : r.isEmpty ? "Not undone yet: still syncing. Press ⌘Z again in a moment."
+                    : "\(r.count) undone, \(l.count) still syncing. Press ⌘Z again for the rest."
             }
         }
     }

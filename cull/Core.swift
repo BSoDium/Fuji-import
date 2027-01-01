@@ -300,6 +300,8 @@ final class Session {
     /// Every photo whose mark the last `undo` took back: one for a single mark, all of them for a batch.
     private(set) var lastUndoneMarkIDs: [String] = []
     private var importerHome = ImporterState.home
+    /// Where the importer keeps its list of waiting uploads, for a check made just before a file is touched.
+    var importerDirectory: URL { importerHome }
 
     private enum Step {
         case mark(id: String, old: Mark?, oldSignature: String?)
@@ -859,10 +861,11 @@ struct ExifTags: Equatable {
     }
 
     /// Writes the tags that are given (`remove` takes properties away, the rest stay) into a JPEG, changing those tags
-    /// and nothing else in it (see ExifBlock.swift). The new file is made next to the original, read back and checked (the
-    /// tags as asked, every other property the same, and byte for byte the same picture, maker's note and other data), and
-    /// only then swapped in atomically. The modification time is kept, so the photo stays where it was in the day it was
-    /// taken. Returns the tags the file had before, for undo.
+    /// and nothing else in it (see ExifBlock.swift). The new file is built outside the folder, read back and checked (the
+    /// tags as asked, every other property the same, and byte for byte the same picture, maker's note and other data),
+    /// and only then copied over the photo IN PLACE, with the date it had before (see KeptDates): the original is kept
+    /// aside until the result has been read back byte for byte, and put back if anything fails (see WriteRecovery).
+    /// Returns the tags the file had before, for undo.
     @discardableResult
     static func write(_ url: URL, orientation: Int? = nil, set: [PhotoProperty: PropertyValue] = [:],
                       remove: Set<PhotoProperty> = []) throws -> ExifTags {
@@ -918,12 +921,17 @@ struct ExifTags: Equatable {
         let backup = try WriteRecovery.keep(url, new: tmp)
         do {
             try overwriteInPlace(tmp, url)
-            guard ((try? fm.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0) == new, read(url) != nil else {
+            // What is in the photo now must be exactly what was meant to be written: same bytes, not just the same
+            // size and a file that opens.
+            guard let now = try? Data(contentsOf: url), now == changed.data, read(url) != nil else {
                 throw WriteError.checkFailed("it didn't read back right")
             }
         } catch {
-            try? overwriteInPlace(backup, url)      // back to what it was
-            WriteRecovery.finish(backup)
+            // The copy aside goes only once the photo is verified to be back as it was; if it can't be put back (a full
+            // disk, say), the copy and its note stay, and the next start of Fuji Keep tries again.
+            guard WriteRecovery.restore(backup, to: url) else {
+                throw WriteError.notWritten("\(error.localizedDescription); the original is kept in Fuji Keep's write-recovery folder")
+            }
             throw error
         }
         WriteRecovery.finish(backup)
@@ -948,16 +956,19 @@ func overwriteInPlace(_ src: URL, _ dst: URL) throws {
 }
 
 /// A photo is overwritten in place, which a crash or a full disk can stop half way, so its original is copied aside
-/// first, with the file that is being written, and both are removed only when the new file has been read back. What is
-/// left over after a crash is looked at the next time Fuji Keep starts: a photo that is the new file whole is let go;
-/// one that is only the beginning of the new file (or empty) is put back from its copy; anything else was changed by
-/// something else since (a newer version that Nextcloud synced, say), so it is left exactly as it is.
+/// first, with the file that is being written. Both are removed only once the photo is known to be right: the new
+/// file whole, or the original put back and checked byte for byte. What is left over after a crash is looked at the
+/// next time Fuji Keep starts: a photo that is the new file whole is let go; one that is empty or only the beginning
+/// of the new file is put back from its copy; anything else was changed by something else since (a newer version that
+/// Nextcloud synced, say), so it is left exactly as it is, and the copy stays.
 enum WriteRecovery {
     /// Where the copies and their notes are kept (the app sets it); nil in the tests: a temporary folder, no notes.
     static var dir: URL?
-    private struct Note: Codable { var path: String, backup: String, new: String }
+    /// When this launch began. Notes made after it belong to writes of this launch, which are not finished yet.
+    static let launched = Date()
+    private struct Note: Codable { var path: String, backup: String, new: String, at: Double }
 
-    /// Returns the copy of the original, to give to `finish` (or `overwriteInPlace` to put back).
+    /// Returns the copy of the original, to give to `restore` or `finish`.
     static func keep(_ url: URL, new: URL, fileManager fm: FileManager = .default) throws -> URL {
         let base = dir ?? fm.temporaryDirectory.appendingPathComponent("fuji-keep-recovery")
         try fm.createDirectory(at: base, withIntermediateDirectories: true)
@@ -966,7 +977,8 @@ enum WriteRecovery {
         try fm.copyItem(at: url, to: backup)
         if dir != nil {
             try fm.copyItem(at: new, to: copyOfNew)
-            try JSONEncoder().encode(Note(path: url.path, backup: backup.path, new: copyOfNew.path)).write(to: note(backup), options: .atomic)
+            let n = Note(path: url.path, backup: backup.path, new: copyOfNew.path, at: Date().timeIntervalSince1970)
+            try JSONEncoder().encode(n).write(to: note(backup), options: .atomic)
         }
         return backup
     }
@@ -977,24 +989,34 @@ enum WriteRecovery {
         try? fm.removeItem(at: note(backup))
     }
 
-    /// Photos put back from their copy because a write did not finish.
+    /// Puts the copy back over the photo and lets it go only if the photo now holds exactly its bytes.
     @discardableResult
-    static func recover(fileManager fm: FileManager = .default) -> [String] {
+    static func restore(_ backup: URL, to file: URL, fileManager fm: FileManager = .default) -> Bool {
+        guard (try? overwriteInPlace(backup, file)) != nil || !fm.fileExists(atPath: file.path) && (try? fm.copyItem(at: backup, to: file)) != nil,
+              let now = try? Data(contentsOf: file), let was = try? Data(contentsOf: backup), now == was else { return false }
+        finish(backup, fileManager: fm)
+        return true
+    }
+
+    /// Photos put back from their copy because a write did not finish. Only notes made before this launch began.
+    @discardableResult
+    static func recover(launched: Date = WriteRecovery.launched, fileManager fm: FileManager = .default) -> [String] {
         guard let base = dir, let names = try? fm.contentsOfDirectory(atPath: base.path) else { return [] }
         var restored: [String] = []
         for n in names where n.hasSuffix(".json") {
             let u = base.appendingPathComponent(n)
-            guard let d = try? Data(contentsOf: u), let note = try? JSONDecoder().decode(Note.self, from: d) else { continue }
+            guard let d = try? Data(contentsOf: u), let note = try? JSONDecoder().decode(Note.self, from: d),
+                  note.at < launched.timeIntervalSince1970 else { continue }
             let file = URL(fileURLWithPath: note.path), backup = URL(fileURLWithPath: note.backup)
-            if let now = try? Data(contentsOf: file), let wanted = try? Data(contentsOf: URL(fileURLWithPath: note.new)),
-               now != wanted, wanted.starts(with: now), fm.fileExists(atPath: backup.path),
-               (try? overwriteInPlace(backup, file)) != nil {
-                restored.append(file.lastPathComponent)
-            } else if !fm.fileExists(atPath: file.path), fm.fileExists(atPath: backup.path),
-                      (try? fm.copyItem(at: backup, to: file)) != nil {
-                restored.append(file.lastPathComponent)          // the file itself is gone
+            guard let wanted = try? Data(contentsOf: URL(fileURLWithPath: note.new)), fm.fileExists(atPath: backup.path) else {
+                finish(backup, fileManager: fm); continue      // nothing to compare with or to put back
             }
-            finish(backup, fileManager: fm)
+            let now = try? Data(contentsOf: file)
+            if let now, now == wanted { finish(backup, fileManager: fm); continue }          // the write had finished
+            if now == nil || wanted.starts(with: now!) {                                    // missing, empty or cut off
+                if restore(backup, to: file, fileManager: fm) { restored.append(file.lastPathComponent) }
+            }
+            // else: changed by something else since: left as it is, and the copy stays
         }
         return restored
     }
@@ -1061,6 +1083,9 @@ final class KeptDates: @unchecked Sendable {
             guard let a = try? fm.attributesOfItem(atPath: path), let size = a[.size] as? Int, size == e.size,
                   let now = a[.modificationDate] as? Date else { dropped.append(path); continue }
             // Twice at most: every restoring is a change for the File Provider to sync, and it may stamp it again.
+            // Only a date stamped at or after our write is put back: an older one was set by someone else since (a repair
+            // made outside Fuji Keep, say), so the entry is let go.
+            if now.timeIntervalSince1970 < e.at - 2 { dropped.append(path); continue }
             if abs(now.timeIntervalSince1970 - e.date) >= 1, (e.tries ?? 0) < 2 {
                 entries[path]?.tries = (e.tries ?? 0) + 1
                 if (try? fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: e.date)], ofItemAtPath: path)) != nil {
