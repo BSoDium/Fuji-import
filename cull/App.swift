@@ -5,6 +5,7 @@ import CoreImage
 import ImageIO
 import QuartzCore
 import SwiftUI
+import Vision
 
 // MARK: - Previews (the JPEG, or a RAW's embedded preview when the RAW is on this Mac)
 
@@ -367,6 +368,8 @@ final class CullModel: ObservableObject {
     /// A drag is drawing a selection rectangle over the grid: the tap that ends it isn't a click, and the grid
     /// doesn't scroll to the photo in focus while it changes under the pointer.
     var marqueeActive = false
+    /// Counts the taps tiles took, so a tap on the grid as a whole can tell whether a tile had it (see GridPane).
+    var tileTaps = 0
     @Published var loupe = false {
         didSet {
             if loupe { multi = []; anchor = nil }     // full screen shows one photo: marks go on that one
@@ -441,13 +444,28 @@ final class CullModel: ObservableObject {
     @Published private(set) var cloudRevision = 0
     private(set) var fileCloud: [URL: CloudState] = [:]
     private var cloudBusy = false
+    /// Files just moved to the Trash, as the Trash copy's URL. In a cloud folder the removal reaches the server after
+    /// the move; while the Trash copy still reads as uploading, it counts as one more pending upload in the title, so
+    /// the title doesn't say "Uploaded" while Nextcloud is still working on the deletion.
+    private var trashWatch: [URL: Date] = [:]
+    /// A file can still read as uploaded for a moment right after the move: it counts as pending at least this long.
+    nonisolated static let trashGrace: TimeInterval = 1.5
+    /// A removal Nextcloud hasn't settled in this long is no longer shown (the title never hangs on it).
+    nonisolated static let trashGiveUp: TimeInterval = 120
     @Published private(set) var sharpness: [String: Double] = [:] { didSet { layoutRevision &+= 1 } }
     @Published private(set) var hints: [String: Sharpness.Hint] = [:]
     private var measuring = Set<String>()
     /// Scores measured but not yet published: they are handed to the grid together, a few times a second, so a
     /// fast scroll through bursts doesn't relayout the grid for every frame measured.
-    private var measured: [String: Double] = [:]
+    private var measured: [String: (whole: Double, subject: Double?)] = [:]
+    /// Every frame's two scores; `sharpness` (what the grid reads) is derived per burst from them.
+    private var wholeScores: [String: Double] = [:], subjectScores: [String: Double] = [:]
     private var flushScheduled = false
+    /// The frames waiting to be measured, newest request last: a worker takes the newest first, so after a long fling the
+    /// photos the grid stopped on come before the backlog behind it.
+    private let scoreJobs = ScoreStack()
+    /// Every frame asked for, and those whose JPEG could not be measured (for FUJI_CULL_SCORE_CHECK).
+    private var requested = Set<String>(), unmeasurable = Set<String>()
     private let measureQueue: OperationQueue = {
         let q = OperationQueue()
         q.maxConcurrentOperationCount = 2
@@ -463,6 +481,19 @@ final class CullModel: ObservableObject {
             keepSelectionVisible()
         }
     }
+    /// What K keeps of a RAW+JPEG pair (Settings). A photo with one file is just kept.
+    @Published var keepKind: KeepKind = KeepKind(rawValue: UserDefaults.standard.string(forKey: KeepKind.key) ?? "") ?? .both {
+        didSet { UserDefaults.standard.set(keepKind.rawValue, forKey: KeepKind.key) }
+    }
+    /// K: keeps the selected photo as `keepKind` says. For a selection, each photo that has both files gets it;
+    /// a lone file is kept as it is.
+    func keep() {
+        guard !trashBusy else { return }
+        if bulk { markSelection(keepKind.mark, loneAs: .pick); return }
+        guard let p = selected else { mark(.pick); return }
+        mark(keepKind.mark(for: p))
+    }
+
     /// The longest pause between two frames of one burst, in seconds.
     @Published var burstGap: Double = {
         let v = UserDefaults.standard.double(forKey: Stacks.gapKey)
@@ -512,7 +543,8 @@ final class CullModel: ObservableObject {
     /// Snapshot runs share the installed app's settings: what they switch for a picture isn't kept.
     nonisolated static let keepsSettings = ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT"] == nil
     /// The grid's width while the details panel is closed (see GridPane), kept across full screen.
-    @Published var gridSettledWidth: CGFloat = 0
+    // Not @Published: it is written on every step of a window resize, and publishing it made the whole window (toolbar, status bar, panel) run its bodies again and lay out twice per step.
+    var gridSettledWidth: CGFloat = 0
     @Published var status = ""
     /// The last arrow key was an auto-repeat (a key held down): the grid then follows the selection without animating
     /// each step, which would lag behind a fast run of them. Not published: only read when the selection changes.
@@ -711,13 +743,24 @@ final class CullModel: ObservableObject {
 
     /// The photos the arrow keys step through: the grid's entries (a closed stack is one step), or in the loupe
     /// every photo shown, frame by frame, so a burst can be compared at 100%.
-    var navigationIDs: [String] { loupe ? shownIDs : entries.map(\.id) }
+    var navigationIDs: [String] {
+        if loupe { return shownIDs }
+        if let c = navigationCache, c.rev == layoutRevision { return c.value }
+        let value = entries.map(\.id)
+        navigationCache = (layoutRevision, value)
+        return value
+    }
+    private var navigationCache: (rev: Int, value: [String])?
 
     /// The grid entry the selection is in: itself, or the closed stack hiding it.
     var selectedEntry: Stacks.Entry? {
         guard let sel = selection else { return nil }
-        return entries.first { $0.photos.contains(sel) }
+        if let c = selectedEntryCache, c.rev == layoutRevision, c.selection == sel { return c.value }
+        let value = entries.first { $0.holds(sel) }
+        selectedEntryCache = (layoutRevision, sel, value)
+        return value
     }
+    private var selectedEntryCache: (rev: Int, selection: String, value: Stacks.Entry?)?
 
     func photo(_ id: String) -> Photo? { index[id].map { photos[$0] } }
 
@@ -904,6 +947,7 @@ final class CullModel: ObservableObject {
         guard !cloudBusy, !photos.isEmpty else { return }
         cloudBusy = true
         let items = photos.map { ($0.id, $0.members) }
+        let watch = trashWatch
         let drive = folder.flatMap { CloudDrive.name($0.path) } ?? "Nextcloud"
         Task.detached(priority: .utility) {
             var files: [URL: CloudState] = [:], perPhoto: [String: CloudState] = [:]
@@ -912,11 +956,27 @@ final class CullModel: ObservableObject {
                 for (u, st) in zip(urls, states) { files[u] = st }
                 perPhoto[id] = SyncSummary.worst(states)
             }
-            var summary = SelfSnapshot.syncOverride ?? SyncSummary(Array(files.values))
+            var removing: [URL: CloudState] = [:], settled: [URL] = []
+            let now = Date()
+            for (u, since) in watch {
+                let st = CullModel.cloudState(u), age = now.timeIntervalSince(since)
+                // Only a Trash copy in the cloud folder is followed; one that left, was emptied, or is local isn't.
+                if age > CullModel.trashGiveUp || !(st.isPending || st.isError || (st == .uploaded && age < CullModel.trashGrace)) {
+                    settled.append(u)
+                } else {
+                    removing[u] = st == .uploaded ? .uploading : st
+                }
+            }
+            var summary = SelfSnapshot.syncOverride ?? SyncSummary(Array(files.values) + Array(removing.values))
             summary.drive = drive
             let byFile = files, byPhoto = perPhoto      // constants for the main actor (Swift 6 capture rule)
+            let done = settled, stillWatching = !removing.isEmpty
             await MainActor.run {
                 self.cloudBusy = false
+                for u in done { self.trashWatch[u] = nil }
+                if stillWatching {      // check again soon, the 15 s timer would show the end late
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.refreshCloud() }
+                }
                 self.fileCloud = byFile
                 if self.cloud != byPhoto { self.cloud = byPhoto }
                 if self.syncSummary != summary { self.syncSummary = summary }
@@ -1062,6 +1122,24 @@ final class CullModel: ObservableObject {
         }
     }
 
+    /// A drag out of the grid started on tile `id`: an unselected tile is selected first (alone), as in the Finder;
+    /// a tile of the selection takes the whole selection along. The files to carry (see Bulk.dragFiles).
+    func dragOutFiles(from id: String, preferRaw: Bool) -> [URL] {
+        guard !loupe, !marqueeActive else { return [] }
+        if !isSelected(id) { multi = []; anchor = nil; selection = id }
+        let sel: Set<String> = multi.isEmpty ? [id] : multi
+        return Bulk.dragFiles(selected: sel, entries: entries, preferRaw: preferRaw, photo: photo)
+    }
+
+    /// A click on empty space in the grid deselects everything, as clicking away does in the Finder (arrow keys then
+    /// start from the first photo). With ⌘ or Shift the selection is left alone.
+    func clickEmpty() {
+        guard !marqueeActive, !loupe, !multi.isEmpty || selection != nil else { return }
+        guard NSEvent.modifierFlags.isDisjoint(with: [.command, .shift]) else { return }
+        deselectAll()
+        selection = nil
+    }
+
     /// Shift-arrows: the selection grows (or shrinks) from where it started to the photo the arrow leads to.
     func extend(_ by: Int, rows: Bool) {
         guard !loupe else { if rows { moveRow(by) } else { move(by) }; return }
@@ -1138,6 +1216,7 @@ final class CullModel: ObservableObject {
         bursts = Sharpness.bursts(photos, gap: burstGap)
         burstOf = [:]
         for b in bursts { for id in b { burstOf[id] = b } }
+        sharpness = Sharpness.effective(whole: wholeScores, subject: subjectScores, bursts: bursts)
         hints = Sharpness.hints(bursts: bursts, scores: sharpness)
     }
 
@@ -1273,19 +1352,32 @@ final class CullModel: ObservableObject {
     /// the loupe's relative figure), and each one decodes the JPEG at 1600 px.
     func requestSharpness(_ p: Photo) {
         guard let burst = burstOf[p.id], burst.count >= 2 else { return }
-        for id in burst where sharpness[id] == nil && measured[id] == nil && !measuring.contains(id) {
+        for id in burst where wholeScores[id] == nil && measured[id] == nil && !measuring.contains(id) {
             guard let url = photo(id)?.jpeg else { continue }
-            measuring.insert(id)
+            measuring.insert(id); requested.insert(id)
+            scoreJobs.push(id, url, photo(id)?.raw)
             measureQueue.addOperation { [weak self] in
-                let v = FullImages.sharpness(url)
+                // The decoding takes the cores the scrolling needs: it waits for the grid to be still.
+                while ScrubState.isScrolling { Thread.sleep(forTimeInterval: 0.1) }
+                guard let job = self?.scoreJobs.pop() else { return }
+                let v = FullImages.sharpness(job.url, raw: job.raw)
                 DispatchQueue.main.async {
                     guard let self else { return }
-                    self.measuring.remove(id)
-                    if let v { self.measured[id] = v; self.scheduleFlush() }
+                    self.measuring.remove(job.id)
+                    if let v { self.measured[job.id] = v; self.scheduleFlush() } else { self.unmeasurable.insert(job.id) }
                 }
             }
         }
     }
+
+    /// For FUJI_CULL_SCORE_CHECK: the frames asked for, how many have a score, how many could not be measured, and what is
+    /// still pending.
+    func scoreCounts() -> (requested: Int, scored: Int, unmeasurable: Int, measuring: Int, unflushed: Int) {
+        (requested.count, requested.filter { wholeScores[$0] != nil }.count, unmeasurable.count, measuring.count, measured.count)
+    }
+
+    /// Whether scores are still being measured or waiting to be handed to the grid (the resize benchmark waits it out).
+    var isMeasuring: Bool { !measuring.isEmpty || !measured.isEmpty || flushScheduled }
 
     private func scheduleFlush() {
         guard !flushScheduled else { return }
@@ -1293,11 +1385,17 @@ final class CullModel: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
             guard let self else { return }
             self.flushScheduled = false
+            // Not while the window is being dragged or the grid is scrolling: the grid redrawing for scores made it slower still. Next turn.
+            if NSApp.windows.contains(where: \.inLiveResize) || ScrubState.isScrolling { self.scheduleFlush(); return }
             let batch = self.measured
             self.measured = [:]
             guard !batch.isEmpty else { return }
             self.keepingCover {
-                self.sharpness.merge(batch) { _, new in new }
+                for (id, v) in batch {
+                    self.wholeScores[id] = v.whole
+                    self.subjectScores[id] = v.subject
+                }
+                self.sharpness = Sharpness.effective(whole: self.wholeScores, subject: self.subjectScores, bursts: self.bursts)
                 self.updateHints()
             }
         }
@@ -1568,7 +1666,8 @@ final class CullModel: ObservableObject {
     /// ⇧P: keeps the selected frame of a burst and marks every other frame of it Delete both, as one step (one ⌘Z
     /// takes it all back). Only marks change: nothing is moved to the Trash until ⌘⌫ lists it. A frame that was picked
     /// stays picked, and the status line says so. In the grid the selected closed stack stands for its cover.
-    func keepOnlyThisFrame() {
+    /// ⇧J and ⇧R do the same but keep only that frame's JPEG or only its RAW (`as`), for a burst shot to edit one file.
+    func keepOnlyThisFrame(as keepMark: Mark? = nil) {
         guard !trashBusy, let s = session else { return }
         if bulk {
             status = "Select one photo of the burst to keep. Several are selected."
@@ -1587,7 +1686,13 @@ final class CullModel: ObservableObject {
             NSSound.beep()
             return
         }
-        let plan = Bulk.keepOne(p.id, in: frames, marks: marks, toEdit: toEdit)
+        let keepMark = keepMark ?? keepKind.mark(for: p)
+        guard Session.valid(keepMark, for: p) else {
+            status = "\(p.stem) has only one file, so \(keepMark.label) doesn't apply to it."
+            NSSound.beep()
+            return
+        }
+        let plan = Bulk.keepOne(p.id, in: frames, marks: marks, toEdit: toEdit, as: keepMark)
         guard !plan.changes.isEmpty else {
             status = "\(p.stem) is already the one kept from its burst."
             return
@@ -1605,7 +1710,8 @@ final class CullModel: ObservableObject {
         }
         if editing != toEdit { toEdit = editing; saveReview() }
         let n = plan.removing.count
-        var line = "Kept \(p.stem). \(n) other frame\(n == 1 ? " is" : "s are") of the burst marked Delete both"
+        let what = keepMark == .jpegOnly ? "the JPEG of " : keepMark == .rawOnly ? "the RAW of " : ""
+        var line = "Kept \(what)\(p.stem). \(n) other frame\(n == 1 ? " is" : "s are") of the burst marked Delete both"
         if !plan.left.isEmpty {
             line += ". Left as they were (kept, kept as one file or on To Edit): " + Bulk.names(plan.left.compactMap { photo($0)?.stem })
         }
@@ -1650,11 +1756,11 @@ final class CullModel: ObservableObject {
     /// it clears it, as for one photo. Photos the mark can't apply to are left as they were and named in the status
     /// line. The selection stays where it is (no moving on, unlike one photo). Only marks change: nothing is moved
     /// to the Trash here; ⌘⌫ still lists every photo marked for removal before anything moves.
-    func markSelection(_ m: Mark?) {
+    func markSelection(_ m: Mark?, loneAs: Mark? = nil) {
         guard let s = session, !trashBusy else { return }
         let ids = selectedPhotoIDs
         guard !ids.isEmpty else { return }
-        let plan = Bulk.plan(m, photos: ids.compactMap(photo), marks: marks)
+        let plan = Bulk.plan(m, photos: ids.compactMap(photo), marks: marks, loneAs: loneAs)
         let before = marks
         let changed = s.setMarks(plan.changes.map { (id: $0.id, mark: $0.mark) })
         // To Edit follows each photo's new mark, as for one photo; worked out on copies and published once.
@@ -2047,7 +2153,11 @@ final class CullModel: ObservableObject {
                 + s.clearedAsChanged.sorted().prefix(3).joined(separator: ", ") + (n > 3 ? ", …" : "") + ")."
         }
         status = msg
+        let at = Date()
+        for t in r.moved { if let u = t.inTrash { trashWatch[u] = at } }
         sync()
+        refreshCloud()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.refreshCloud() }     // in case a check was already running
         if r.denied == nil, !r.stopped, r.failed.isEmpty { finishPass(marked: markedBeforeMove) }
         keepSelectionVisible()
         if let d = r.denied { lastDenial = d; trashStep = .denied(d) } else if !r.moved.isEmpty { lastDenial = nil }
@@ -2755,6 +2865,10 @@ final class ScrubState {
     @ObservationIgnored var lastContent: CGFloat = 0
     /// The grid's, for the self-snapshot's report.
     static weak var current: ScrubState?
+    /// When the grid last moved, and whether it is moving now (it moved within the last 0.3 s): work that would redraw the
+    /// grid waits for it to be still, as it does for a window being resized.
+    nonisolated(unsafe) static var lastMoved: CFTimeInterval = 0
+    nonisolated static var isScrolling: Bool { CACurrentMediaTime() - lastMoved < 0.3 }
     @ObservationIgnored let pinned = ProcessInfo.processInfo.environment["FUJI_CULL_SNAPSHOT_SCRUB"] != nil
 
     /// Shown while the person scrolls (wheel, trackpad, scroll bar), not while the grid scrolls itself to follow the
@@ -2779,6 +2893,7 @@ final class ScrubState {
 
     func update(offset: CGFloat, content: CGFloat, view: CGFloat, stamp: Int, key: Int, index make: () -> ScrubIndex) {
         guard view > 0, content > 0 else { return }
+        if abs(offset - lastOffset) > 0.5 { ScrubState.lastMoved = CACurrentMediaTime() }
         ScrubState.current = self; lastOffset = offset; lastContent = content
         if index?.stamp != stamp || index?.key != key { index = (stamp, key, make()) }
         // The row at the top edge. In points against the rows' own heights: the lazy grid's reported height is an
@@ -2859,8 +2974,8 @@ extension View {
 
 struct GridPane: View {
     @EnvironmentObject var model: CullModel
-    /// Every tile takes part, by photo id: a tile that moves to another row slides there, and a stack's frames
-    /// come out of (and go back into) its cover.
+    /// Only the tiles of a burst take part (see PileMatch), by photo id: a stack's frames come out of (and go back
+    /// into) its cover. A plain photo that moves to another row is just laid out there.
     @Namespace private var pile
     private let tile: CGFloat = 210, gap: CGFloat = 10
     /// The grid's width while the details panel is closed. As in the Finder, opening the panel doesn't reflow the
@@ -2878,9 +2993,13 @@ struct GridPane: View {
     @GestureState private var dragging = false
     /// Where the grid is scrolled to, for the label beside the scroll bar.
     @State private var scrub = ScrubState()
+    /// Bumped when the settled width is set on purpose while the body isn't about to run again (it is no longer published,
+    /// so writing it doesn't redraw the grid): Fit Photos to Window with the details panel open.
+    @State private var settleStamp = 0
 
     var body: some View {
         GeometryReader { geo in
+            let _ = settleStamp
             let width = (model.showInfo || model.panelClosing) ? max(geo.size.width, settledWidth) : geo.size.width
             let cols = max(1, Int((width - 2 * gap + gap) / (tile + gap)))
             let tileWidth = max(100, floor((width - 2 * gap - CGFloat(cols - 1) * gap) / CGFloat(cols)))
@@ -2931,6 +3050,17 @@ struct GridPane: View {
                         }
                     }
                     .simultaneousGesture(marqueeDrag)
+                    // Every tap on the grid reaches this (the grid's shape takes the gaps too); one that a tile took
+                    // has counted itself in `tileTaps` by the end of the same event, so what is left is a tap on empty
+                    // space. Needs no tile places, so it works wherever the grid scrolls and reflows. (A layer
+                    // behind the tiles never got the tap: the grid's own shape claims it first.)
+                    .simultaneousGesture(TapGesture().onEnded {
+                        let taps = model.tileTaps
+                        DispatchQueue.main.async {
+                            DragLog.write("grid tap: tile took it \(model.tileTaps != taps)")
+                            if model.tileTaps == taps { model.clickEmpty() }
+                        }
+                    })
                     .onChange(of: dragging) { _, now in if !now { endMarquee() } }
                 }
                 .modifier(GridChips())
@@ -2941,13 +3071,14 @@ struct GridPane: View {
                 // sideways offset, so after Fit Photos to Window the grid sat shifted right, half under the panel.
                 .id(sideways)
                 .onAppear {   // not again on each new scroll view
+                    FileDragSource.shared.watch()
                     if settledWidth == 0 || (!model.showInfo && !model.panelClosing) { settledWidth = geo.size.width }
                 }
                 .onChange(of: geo.size.width) { _, w in if !model.showInfo && !model.panelClosing { settledWidth = w } }
                 .onChange(of: model.panelClosing) { _, closing in
                     if !closing && !model.showInfo { settledWidth = geo.size.width }   // slid out: the width it ended at
                 }
-                .onChange(of: model.refit) { _, _ in settledWidth = geo.size.width }   // like the Finder's Clean Up
+                .onChange(of: model.refit) { _, _ in settledWidth = geo.size.width; settleStamp &+= 1 }   // like the Finder's Clean Up
                 // On the next turn, against the layout as it is then: a stack opened by the same change (revealSelection)
                 // has no rows to scroll to yet.
                 // Animated for a step to a nearby photo only: an animated scroll to a far row of the lazy grid stops short.
@@ -3056,12 +3187,13 @@ struct GridPane: View {
                         }
                     }
                 }
-                .matchedGeometryEffect(id: p.id, in: pile)
+                .modifier(PileMatch(id: p.id, entry: entry, pile: pile))
                 .task { model.requestSharpness(p) }
                 // Select on the first click at once, as the Finder does: a plain single-tap gesture
                 // next to a double-tap one waits out the double-click interval before it fires.
-                .onTapGesture(count: 2) { model.deselectAll(); model.selection = p.id; model.loupe = true }
-                .simultaneousGesture(TapGesture().onEnded { model.click(p.id) })
+                .onTapGesture(count: 2) { model.tileTaps &+= 1; model.deselectAll(); model.selection = p.id; model.loupe = true }
+                .simultaneousGesture(TapGesture().onEnded { model.tileTaps &+= 1; model.click(p.id) })
+                .simultaneousGesture(fileDrag(p.id))
                 .contextMenu { TileMenu(id: p.id) }
                 .modifier(ReportsFrame(id: p.id, store: tileFrames))
         }
@@ -3070,10 +3202,14 @@ struct GridPane: View {
     /// A drag over the grid selects the tiles it covers, as in the Finder: with ⌘ or Shift held it adds them to the
     /// selection. Only tiles laid out on screen (and just around it) are hit: the grid doesn't scroll by itself.
     private var marqueeDrag: some Gesture {
-        DragGesture(minimumDistance: 6, coordinateSpace: .named(TileFrames.space))
+        // Longer than the tiles' own file drag (8), so a drag that starts on a tile is theirs even when the tile's
+        // place isn't known: by then the file drag is under way and this one stands down.
+        DragGesture(minimumDistance: 10, coordinateSpace: .named(TileFrames.space))
             .updating($dragging) { _, state, _ in state = true }
             .onChanged { v in
                 if marquee == nil {
+                    // A drag that starts on a tile carries its file out (see fileDrag) instead.
+                    guard !FileDragSource.shared.live, !fileDragStartsOnTile(v.startLocation) else { return }
                     let mods = NSEvent.modifierFlags
                     marqueeBase = mods.contains(.command) || mods.contains(.shift) ? model.selectionForMarquee : []
                     model.marqueeActive = true
@@ -3085,6 +3221,24 @@ struct GridPane: View {
             }
             .onEnded { _ in endMarquee() }
     }
+
+    /// A drag that starts on a tile carries the photo's file (the selection's, when the tile is part of it) to other
+    /// apps, as the Finder does for files. It is copy-only: nothing is moved. Needs the tiles' places (macOS 15+),
+    /// without them a drag over a tile still draws the selection rectangle.
+    private func fileDrag(_ id: String) -> some Gesture {
+        DragGesture(minimumDistance: 8, coordinateSpace: .named(TileFrames.space))
+            .onChanged { _ in
+                guard !FileDragSource.shared.live, !tileFrames.frames.isEmpty else {
+                    DragLog.write("tile drag \(id): live \(FileDragSource.shared.live), frames \(tileFrames.frames.count)")
+                    return
+                }
+                let urls = model.dragOutFiles(from: id, preferRaw: NSEvent.modifierFlags.contains(.option))
+                FileDragSource.shared.begin(urls)
+            }
+    }
+
+    /// Whether a drag began on a tile (its place is known, macOS 15 and later).
+    private func fileDragStartsOnTile(_ p: CGPoint) -> Bool { !tileFrames.frames.isEmpty && tileFrames.contains(p) }
 
     /// The drag finished or was cancelled: the rectangle goes, and clicks count again.
     private func endMarquee() {
@@ -3131,6 +3285,18 @@ struct GridPane: View {
 final class TileFrames {
     static let space = "cull.grid"
     var frames: [String: CGRect] = [:]
+    private var owners: [String: UUID] = [:]
+
+    /// A tile reports its place. `owner` is the one view instance: when a lazy grid replaces a tile's view (a stack
+    /// opening, rows shifting), the new instance can report before the old one disappears, and the old one's exit must
+    /// not erase the new one's place: that left whole tiles "not there", so a drag on them drew the selection rectangle.
+    func set(_ id: String, _ r: CGRect, owner: UUID) { frames[id] = r; owners[id] = owner }
+    func remove(_ id: String, owner: UUID) {
+        guard owners[id] == owner else { return }
+        frames[id] = nil; owners[id] = nil
+    }
+
+    func contains(_ p: CGPoint) -> Bool { frames.values.contains { $0.contains(p) } }
 
     /// The tiles the rectangle touches, top to bottom.
     func hit(_ r: CGRect) -> [String] {
@@ -3138,17 +3304,106 @@ final class TileFrames {
     }
 }
 
+/// A few lines about drags and clicks in the grid, written only while `defaults write <app id> debugDrag -bool YES`
+/// is set, to ~/Library/Application Support/FujiCull/drag-debug.log. For finding out why a gesture did nothing.
+enum DragLog {
+    static func write(_ s: @autoclosure () -> String) {
+        guard UserDefaults.standard.bool(forKey: "debugDrag"),
+              let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appendingPathComponent("FujiCull")
+        else { return }
+        let line = "\(Date().formatted(.iso8601)) \(s())\n"
+        let url = dir.appendingPathComponent("drag-debug.log")
+        if let h = try? FileHandle(forWritingTo: url) { h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close() }
+        else { try? Data(line.utf8).write(to: url) }
+    }
+}
+
+/// Starts the drag of files out of the grid, with AppKit: SwiftUI's own drag carries one item only. Copy only, so a
+/// drop onto a folder of the same disk copies instead of moving. The files are the photos' own: never touched.
+final class FileDragSource: NSObject, NSDraggingSource {
+    static let shared = FileDragSource()
+    private(set) var live = false
+    /// The latest left-button event of the app: a drag session needs the mouse event that starts it. SwiftUI may
+    /// call a gesture back after the event has been handled, when NSApp.currentEvent is already something else
+    /// (the drag then silently never started), so the events are noted as they arrive.
+    private var lastMouse: NSEvent?
+    private var monitor: Any?
+
+    /// Starts noting mouse events; called once when the grid appears.
+    func watch() {
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged]) { [weak self] e in
+            self?.lastMouse = e
+            return e
+        }
+    }
+
+    func begin(_ urls: [URL]) {
+        let current = NSApp.currentEvent.flatMap { $0.type == .leftMouseDragged ? $0 : nil }
+        guard !urls.isEmpty, let event = current ?? lastMouse, NSEvent.pressedMouseButtons & 1 != 0,
+              let view = event.window?.contentView else {
+            DragLog.write("begin refused: urls \(urls.count), event \(String(describing: (NSApp.currentEvent ?? lastMouse)?.type.rawValue)), pressed \(NSEvent.pressedMouseButtons)")
+            return
+        }
+        DragLog.write("begin: \(urls.count) files, from \(current == nil ? "noted" : "current") event")
+        let at = view.convert(event.locationInWindow, from: nil)
+        let items = urls.enumerated().map { i, url -> NSDraggingItem in
+            let item = NSDraggingItem(pasteboardWriter: url as NSURL)
+            let side: CGFloat = 96
+            let icon: NSImage
+            if i < 3, let thumb = Self.thumbnail(url, side: side) { icon = thumb } else { icon = NSWorkspace.shared.icon(forFile: url.path) }
+            let size = icon.size
+            let o = CGFloat(min(i, 3)) * 6
+            item.setDraggingFrame(NSRect(x: at.x - size.width / 2 + o, y: at.y - size.height / 2 - o, width: size.width, height: size.height), contents: icon)
+            return item
+        }
+        live = true
+        let session = view.beginDraggingSession(with: items, event: event, source: self)
+        session.draggingFormation = .pile
+        session.animatesToStartingPositionsOnCancelOrFail = true
+    }
+
+    /// A small picture of the photo for under the pointer; nil for a RAW or anything ImageIO can't scale quickly.
+    private static func thumbnail(_ url: URL, side: CGFloat) -> NSImage? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageIfAbsent: true, kCGImageSourceThumbnailMaxPixelSize: side * 2,
+                                     kCGImageSourceCreateThumbnailWithTransform: true]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
+        let w = CGFloat(cg.width) / 2, h = CGFloat(cg.height) / 2
+        return NSImage(cgImage: cg, size: NSSize(width: w, height: h))
+    }
+
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation { .copy }
+
+    func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) { live = false }
+}
+
 /// A tile tells TileFrames where it is (macOS 15 and later; without it the drag selects nothing, clicks still do).
 struct ReportsFrame: ViewModifier {
     let id: String
     let store: TileFrames
+    @State private var owner = UUID()
     func body(content: Content) -> some View {
         if #available(macOS 15, *) {
             content
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(TileFrames.space)) } action: { store.frames[id] = $0 }
-                .onDisappear { store.frames[id] = nil }
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(TileFrames.space)) } action: { store.set(id, $0, owner: owner) }
+                .onDisappear { store.remove(id, owner: owner) }
         } else {
             content
+        }
+    }
+}
+
+/// Only photos that are, or hold, a burst take part in the pile animation of opening and closing a stack: every
+/// other tile in the namespace made each layout pass slower for no gain.
+struct PileMatch: ViewModifier {
+    let id: String
+    let entry: Stacks.Entry
+    let pile: Namespace.ID
+    func body(content: Content) -> some View {
+        switch entry {
+        case .photo: content
+        case .stack, .frame: content.matchedGeometryEffect(id: id, in: pile)
         }
     }
 }
@@ -3562,28 +3817,35 @@ final class FullImages: @unchecked Sendable {
         return img
     }
 
-    /// Where the camera focused: the JPEG's AF area ({ExifAux} AFInfo), else its Fujifilm maker note, else the
-    /// RAF's AF area, but only if the RAF is already on this Mac: reading an online-only file would make Nextcloud
-    /// download it. nil if not recorded.
+    /// Where the camera focused, as its maker records it (FocusPoint.area: Fujifilm and Sony; nothing for others):
+    /// from the JPEG, else from the RAW, but only if the RAW is already on this Mac: reading an online-only file
+    /// would make Nextcloud download it. nil if not recorded.
     static func focusArea(jpeg: URL?, raw: URL?) -> FocusArea? {
-        func properties(_ url: URL) -> [CFString: Any]? {
-            guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
-            return CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]
-        }
-        if let jpeg, let p = properties(jpeg) {
-            let orientation = p[kCGImagePropertyOrientation] as? Int ?? 1
-            if let a = FocusPoint.area(exifAux: p[kCGImagePropertyExifAuxDictionary] as? [String: Any],
-                                       orientation: orientation) { return a }
-            if let c = FocusPoint.normalised(makerFuji: p[kCGImagePropertyMakerFujiDictionary] as? [String: Any],
-                                             width: p[kCGImagePropertyPixelWidth] as? Int ?? 0,
-                                             height: p[kCGImagePropertyPixelHeight] as? Int ?? 0,
-                                             orientation: orientation) { return FocusArea(center: c, size: nil) }
-        }
-        if let raw, isLocal(raw), let p = properties(raw) {
-            return FocusPoint.area(exifAux: p[kCGImagePropertyExifAuxDictionary] as? [String: Any],
-                                   orientation: p[kCGImagePropertyOrientation] as? Int ?? 1)
-        }
+        if let jpeg, let a = focusArea(in: jpeg) { return a }
+        if let raw, isLocal(raw) { return focusArea(in: raw) }
         return nil
+    }
+
+    static func focusArea(in url: URL) -> FocusArea? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let p = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] else { return nil }
+        return focusArea(url, properties: p)
+    }
+
+    /// The same, from properties already read (the details panel has them).
+    static func focusArea(_ url: URL, properties p: [CFString: Any]) -> FocusArea? {
+        let tiff = p[kCGImagePropertyTIFFDictionary] as? [CFString: Any] ?? [:]
+        return FocusPoint.area(make: tiff[kCGImagePropertyTIFFMake] as? String,
+                               model: tiff[kCGImagePropertyTIFFModel] as? String,
+                               exifAux: p[kCGImagePropertyExifAuxDictionary] as? [String: Any],
+                               makerFuji: p[kCGImagePropertyMakerFujiDictionary] as? [String: Any],
+                               width: p[kCGImagePropertyPixelWidth] as? Int ?? 0,
+                               height: p[kCGImagePropertyPixelHeight] as? Int ?? 0,
+                               orientation: p[kCGImagePropertyOrientation] as? Int ?? 1) {
+            guard let h = try? FileHandle(forReadingFrom: url) else { return nil }
+            defer { try? h.close() }
+            return try? h.read(upToCount: SonyFocus.headBytes)
+        }
     }
 
     /// False for a file whose content isn't on this Mac (SF_DATALESS: online only in Nextcloud), or that can't be read.
@@ -3600,9 +3862,32 @@ final class FullImages: @unchecked Sendable {
     }
 
     /// The sharpness score of a JPEG, measured on a 1600-pixel version (fine enough to tell a missed focus).
-    static func sharpness(_ url: URL) -> Double? {
+    /// Where the subject is decides what is measured: the face nearest the camera's focus area, else a window
+    /// around that area, else the whole frame (see Sharpness.region).
+    /// Both scores: the whole frame's, and the subject's where a face or focus area was found. A burst is compared
+    /// on one of them for every frame (Sharpness.effective), never a mix.
+    static func sharpness(_ url: URL, raw: URL? = nil) -> (whole: Double, subject: Double?)? {
         guard let g = gray1600(url) else { return nil }
-        return Sharpness.score(gray: g.0, width: g.1, height: g.2, tile: 48)
+        let whole = Sharpness.score(gray: g.0, width: g.1, height: g.2, tile: 48)
+        let focus = focusArea(jpeg: url, raw: raw)
+        let faces = faceRects(gray: g.0, width: g.1, height: g.2)
+        let subject = Sharpness.region(faces: faces, focus: focus).map { Sharpness.score(gray: g.0, width: g.1, height: g.2, region: $0) }
+        return (whole, subject)
+    }
+
+    /// Faces Vision finds in the 8-bit luminance picture, normalised with a top-left origin.
+    static func faceRects(gray: [UInt8], width w: Int, height h: Int) -> [CGRect] {
+        guard let provider = CGDataProvider(data: Data(gray) as CFData),
+              let img = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: w,
+                                space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGBitmapInfo(rawValue: 0),
+                                provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+        else { return [] }
+        let request = VNDetectFaceRectanglesRequest()
+        guard (try? VNImageRequestHandler(cgImage: img, options: [:]).perform([request])) != nil else { return [] }
+        return (request.results ?? []).map { f in
+            let b = f.boundingBox          // Vision's origin is bottom-left
+            return CGRect(x: b.minX, y: 1 - b.maxY, width: b.width, height: b.height)
+        }
     }
 
     /// The JPEG, upright, at most 1600 pixels, as 8-bit luminance.
@@ -4165,7 +4450,7 @@ enum Details {
             }
             let o = props[kCGImagePropertyOrientation] as? Int ?? 1
             if let r = Orientation.label(o) { pic.append(.init(label: "Orientation", value: r)) }
-            if let a = FocusPoint.area(exifAux: aux, orientation: o) {
+            if let a = FullImages.focusArea(url, properties: props) {
                 pic.append(.init(label: "Focus point", value: String(format: "%.0f%% across, %.0f%% down", a.center.x * 100, a.center.y * 100)))
             } else {
                 pic.append(.init(label: "Focus point", value: "Not recorded (F shows the sharpest area)"))
@@ -4232,7 +4517,7 @@ struct ActionRow: View {
                     }
                 }
                 Spacer(minLength: 8)
-                KeyCap(key: key, title: nil, onAccent: checked)
+                if !key.isEmpty { KeyCap(key: key, title: nil, onAccent: checked) }
             }
             .font(.subheadline)
             .foregroundStyle(checked ? Color.white : Color.primary)
@@ -4317,7 +4602,7 @@ struct InfoPanel: View {
             ForEach(Mark.allCases, id: \.self) { m in
                 let st = Self.style(m)
                 ActionRow(icon: .symbol(st.symbol), title: m.label(for: p).replacingOccurrences(of: "Delete both", with: "Delete JPEG and RAW"),
-                          key: m == .pick ? "K" : m == .reject ? "X" : m == .jpegOnly ? "J" : "R",
+                          key: m == .reject ? "X" : m == model.keepKind.mark(for: p) ? "K" : m == .pick ? "" : m == .jpegOnly ? "J" : "R",
                           checked: !model.bulk && model.marks[p.id] == m, destructive: m == .reject, tip: st.tip) { model.mark(m) }
                     .disabled(model.bulk || !Session.valid(m, for: p))
             }
@@ -5175,6 +5460,7 @@ enum KeyList {
     static let groups: [(title: String, keys: [(String, String)])] = [
         ("Mark", [("K  .", "Keep both files"), ("X  ⌫", "Delete JPEG and RAW"), ("J", "Keep the JPEG only"), ("R", "Keep the RAW only"), ("U", "Clear the mark"),
                   ("⇧K", "Keep this frame, delete the rest of its burst"),
+                  ("⇧J / ⇧R", "The same, keeping only this frame's JPEG / RAW"),
                   ("E", "Keep it and add to To Edit, or take it off")]),
         ("Select", [("⌘A", "Select all"), ("⇧ ←  →  ↑  ↓", "Select more"), ("⌘-click, ⇧-click", "Add a photo, or a run"),
                     ("Drag", "Select what the rectangle covers"), ("Esc", "Select one photo again")]),
@@ -5769,8 +6055,10 @@ struct ContentView: View {
             case "k", "p", ".":      // P, the key's old name (Pick), still works; "." is Photos' Favorite
                 switch KeepKey.action(characters: press.characters, shift: press.modifiers.contains(.shift)) {
                 case .keepOnlyThisFrame?: model.keepOnlyThisFrame()
-                default: model.mark(.pick)
+                default: model.keep()
                 }
+            case "j" where press.modifiers.contains(.shift): model.keepOnlyThisFrame(as: .jpegOnly)
+            case "r" where press.modifiers.contains(.shift): model.keepOnlyThisFrame(as: .rawOnly)
             case "x": model.mark(.reject)
             case "j": model.mark(.jpegOnly)
             case "r": model.mark(.rawOnly)
@@ -5860,6 +6148,8 @@ struct FujiCullApp: App {
                 Button("Keep RAW Only") { model.mark(.rawOnly) }
                 Button("Clear Mark") { model.mark(nil) }
                 Button("Keep Only This Frame of the Burst") { model.keepOnlyThisFrame() }
+                Button("Keep Only This Frame, JPEG Only") { model.keepOnlyThisFrame(as: .jpegOnly) }
+                Button("Keep Only This Frame, RAW Only") { model.keepOnlyThisFrame(as: .rawOnly) }
                 Divider()
                 Button("Open or Close Stack") { withAnimation(Motion.stack) { model.toggleStack() } }.disabled(!model.stackBursts || model.loupe)
                 Divider()
@@ -5955,6 +6245,19 @@ struct SettingsView: View {
                 }
                 Toggle("Show photos sorted earlier", isOn: $model.showSorted)
                     .disabled(model.newStyle != .sections)
+            }
+            Section {
+                Picker("K keeps", selection: $model.keepKind) {
+                    ForEach(KeepKind.allCases) { k in Text(k.title).tag(k) }
+                }
+            } header: {
+                Text("Keeping")
+            } footer: {
+                Text("What K and ⇧K keep of a photo with both a JPEG and a RAW. The other file is marked for the Trash, "
+                     + "and nothing moves until you confirm with ⌘⌫. J and R always keep only the JPEG or only the RAW, "
+                     + "and the Photo menu's Keep Both keeps both. A photo with one file is simply kept.")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Section {
                 Toggle("Stack bursts", isOn: $model.stackBursts)
@@ -6153,6 +6456,211 @@ enum ScrollBench {
     }
 }
 
+/// A stack of frames to measure, safe to use from the measuring threads.
+final class ScoreStack: @unchecked Sendable {
+    struct Job { let id: String; let url: URL; let raw: URL? }
+    private let lock = NSLock()
+    private var jobs: [Job] = []
+    func push(_ id: String, _ url: URL, _ raw: URL?) { lock.lock(); jobs.append(Job(id: id, url: url, raw: raw)); lock.unlock() }
+    func pop() -> Job? { lock.lock(); defer { lock.unlock() }; return jobs.popLast() }
+}
+
+/// For development: FUJI_CULL_SCORE_CHECK=1 (with FUJI_CULL_SNAPSHOT, on the demo) starts three flings in a row one second
+/// after launch, while the first scores are still being worked out, then waits for the scoring to finish and says how
+/// many frames of bursts got a score. Scores are held back while the grid scrolls, so this shows none went missing.
+@MainActor enum ScoreCheck {
+    static func run(window: NSWindow, model: CullModel, done: @escaping (String) -> Void) {
+        var log = ""
+        func fling(_ n: Int) {
+            guard n > 0 else { wait(Date()); return }
+            let c = model.scoreCounts()
+            log += "before fling: \(c.scored) of \(c.requested) asked for are scored, \(c.measuring) measuring, \(c.unflushed) waiting\n"
+            ScrollBench.run(window: window, seconds: 2.5, speed: 4000) { _ in fling(n - 1) }
+        }
+        func wait(_ since: Date) {
+            let c = model.scoreCounts()
+            if !model.isMeasuring || Date().timeIntervalSince(since) > 90 {
+                // Every frame asked for is scored, or could not be measured: none was dropped on the way.
+                let ok = !model.isMeasuring && c.requested > 0 && c.scored + c.unmeasurable == c.requested
+                log += String(format: "score check: %d frames asked for, %d scored, %d could not be measured, %d measuring, %d waiting, %.1f s after the last fling: %@\n",
+                              c.requested, c.scored, c.unmeasurable, c.measuring, c.unflushed, Date().timeIntervalSince(since), ok ? "ok" : "FAIL")
+                done(log); return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { wait(since) }
+        }
+        fling(3)
+    }
+}
+
+/// For development: FUJI_CULL_REFIT_CHECK=1 (with FUJI_CULL_SNAPSHOT, on the demo): opens the details panel, narrows the
+/// window, and says how many columns the grid had before, with the panel open and the window narrowed, and after Fit
+/// Photos to Window. After it the grid must have fewer columns than just before it.
+@MainActor
+enum RefitCheck {
+    static func run(window: NSWindow, model: CullModel, done: @escaping (String) -> Void) {
+        func width(_ w: Double) { var f = window.frame; f.size.width = w; window.setFrame(f, display: true) }
+        func later(_ s: Double, _ f: @escaping () -> Void) { DispatchQueue.main.asyncAfter(deadline: .now() + s, execute: f) }
+        width(1700)
+        later(2) {
+            NotificationCenter.default.post(name: SelfSnapshot.details, object: nil)
+            later(2.5) {
+                let wide = model.columns
+                width(1000)
+                later(2) {
+                    let narrowed = model.columns
+                    model.refit += 1
+                    later(2) {
+                        let refitted = model.columns
+                        done("refit check: \(wide) columns wide, \(narrowed) narrowed with the panel open, \(refitted) after Fit Photos to Window: \(refitted < narrowed ? "ok" : "FAIL, the grid kept its columns")\n")
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// For development: FUJI_CULL_RESIZE_BENCH=1 (with FUJI_CULL_SNAPSHOT, on the demo) first scrolls the grid through every
+/// row (so they are all laid out, as after a while of looking through a big folder), then drags the window's width
+/// back and forth between 900 and 1700 pt in 6 pt steps, and reports how long each step took until the window was
+/// laid out and drawn: what resizing, or the window opening at its saved size, feels like.
+@MainActor
+enum ResizeBench {
+    static func run(window: NSWindow, done: @escaping (String) -> Void) {
+        func scrollViews(_ v: NSView) -> [NSScrollView] { ((v as? NSScrollView).map { [$0] } ?? []) + v.subviews.flatMap(scrollViews) }
+        // The library may still be loading: look for the grid for up to 30 s.
+        func find() -> NSScrollView? {
+            guard let content = window.contentView else { return nil }
+            return scrollViews(content).filter { ($0.documentView?.frame.height ?? 0) > 500 }
+                .max(by: { ($0.documentView?.frame.height ?? 0) < ($1.documentView?.frame.height ?? 0) })
+        }
+        func attempt(_ n: Int) {
+            if let sv = find() { start(sv) }
+            else if n < 60 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { attempt(n + 1) } }
+            else {
+                let names = window.contentView.map { scrollViews($0).map { "\(Int($0.documentView?.frame.height ?? -1))" } } ?? []
+                done("resize bench: no scroll view (found \(names))\n")
+            }
+        }
+        func start(_ sv: NSScrollView) {
+        run2(sv)
+        }
+        func run2(_ sv: NSScrollView) {
+        let height = sv.documentView?.frame.height ?? 0
+        let page = max(200, sv.contentView.bounds.height * 0.8)
+        // Down through everything, a page every few turns, so the lazy grid lays out each row once.
+        func scrollStep(_ y: Double) {
+            if y > height {
+                sv.contentView.scroll(to: .zero); sv.reflectScrolledClipView(sv.contentView)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { sweepAll() }
+                return
+            }
+            sv.contentView.scroll(to: NSPoint(x: 0, y: y)); sv.reflectScrolledClipView(sv.contentView)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { scrollStep(y + page) }
+        }
+        var report = ""
+        func sweep(_ label: String, then next: @escaping () -> Void) {
+            var times: [Double] = []
+            let lo = 900.0, hi = 1700.0, stepW = 6.0
+            var widths: [Double] = []
+            var w = hi
+            while w > lo { w -= stepW; widths.append(w) }
+            while w < hi { w += stepW; widths.append(w) }
+            widths += widths.prefix(66)   // down again a little
+            let before = window.frame
+            func go(_ i: Int) {
+                guard i < widths.count else {
+                    var f = before; f.size.width = hi; window.setFrame(f, display: true)
+                    let s = times.sorted()
+                    func pct(_ p: Double) -> Double { s.isEmpty ? 0 : s[min(s.count - 1, Int(Double(s.count) * p))] * 1000 }
+                    let over = s.filter { $0 > 1.0 / 30 }.count, over60 = s.filter { $0 > 1.0 / 55 }.count
+                    let mean = s.isEmpty ? 0 : s.reduce(0, +) / Double(s.count) * 1000
+                    report += String(format: "resize bench %@: %d steps, document %.0f pt, step p50 %.1f ms p95 %.1f ms worst %.0f ms mean %.1f ms (%.0f fps), %d over 18 ms, %d over 33 ms\n",
+                                     label, s.count, height, pct(0.5), pct(0.95), (s.last ?? 0) * 1000, mean, mean > 0 ? 1000 / mean : 0, over60, over)
+                    next()
+                    return
+                }
+                let t0 = CACurrentMediaTime()
+                var f = before; f.size.width = widths[i]
+                window.setFrame(f, display: true)
+                window.displayIfNeeded()
+                // One more turn of the run loop: SwiftUI's own update after the resize.
+                DispatchQueue.main.async { times.append(CACurrentMediaTime() - t0); go(i + 1) }
+            }
+            go(0)
+        }
+        // First while scores and thumbnails are still being made (as when a folder has just been opened), then
+        // once they are all done (as when looking through it).
+        func settle(_ n: Int, then next: @escaping () -> Void) {
+            if (CullModel.current?.isMeasuring ?? false) && n < 120 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { settle(n + 1, then: next) } }
+            else { DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: next) }
+        }
+        func sweepAll() {
+            sweep("busy") { settle(0) { sweep("idle") { done(report) } } }
+        }
+        scrollStep(0)
+        }
+        attempt(0)
+    }
+}
+
+/// For development: FUJI_CULL_SELECT_BENCH=60 (with FUJI_CULL_SNAPSHOT and the demo) clicks that many photos on screen
+/// in turn, as fast as the app takes them, and reports how long each took until the window had been updated.
+@MainActor
+enum SelectBench {
+    static func run(model: CullModel, count: Int, done: @escaping (String) -> Void) {
+        final class Run: @unchecked Sendable { var total: [Double] = []; var call: [Double] = [] }
+        let r = Run()
+        let ids = Array(model.shownIDs.prefix(60))
+        guard !ids.isEmpty else { done("select bench: no photos\n"); return }
+
+        func step(_ i: Int) {
+            guard i < count else {
+                func pct(_ p: Double) -> Double { let s = r.total.sorted(); return s.isEmpty ? 0 : s[min(s.count - 1, Int(Double(s.count) * p))] * 1000 }
+                let calls = r.call.sorted()
+                done(String(format: "select bench: %d clicks, until drawn p50 %.1f ms p95 %.1f ms worst %.1f ms; click() itself p50 %.2f ms\n",
+                            count, pct(0.5), pct(0.95), (r.total.max() ?? 0) * 1000, (calls.isEmpty ? 0 : calls[calls.count / 2]) * 1000))
+                return
+            }
+            let t0 = CACurrentMediaTime()
+            model.click(ids[(i * 7) % ids.count])
+            r.call.append(CACurrentMediaTime() - t0)
+            DispatchQueue.main.async { DispatchQueue.main.async { r.total.append(CACurrentMediaTime() - t0); step(i + 1) } }
+        }
+        step(0)
+    }
+}
+
+/// For development: FUJI_CULL_ARROW_BENCH=N (with FUJI_CULL_SNAPSHOT, on the demo) holds the right arrow key down for N steps, one
+/// every 33 ms as the key repeats, and FUJI_CULL_MARQUEE_BENCH=N drags a selection rectangle down the grid in N steps of a
+/// few photos; each reports the time from the step until the window was updated, and the steps that took over 33 ms.
+@MainActor
+enum HoldBench {
+    static func run(model: CullModel, count: Int, marquee: Bool, done: @escaping (String) -> Void) {
+        final class Run: @unchecked Sendable { var total: [Double] = [] }
+        let r = Run()
+        let ids = model.shownIDs
+        guard ids.count > 10 else { done("hold bench: no photos\n"); return }
+        if marquee { model.marqueeActive = true } else { model.arrowRepeating = true }
+        func step(_ i: Int) {
+            guard i < count else {
+                if marquee { model.marqueeActive = false } else { model.arrowRepeating = false }
+                let s = r.total.sorted()
+                func pct(_ p: Double) -> Double { s.isEmpty ? 0 : s[min(s.count - 1, Int(Double(s.count) * p))] * 1000 }
+                done(String(format: "%@ bench: %d steps, until drawn p50 %.1f ms p95 %.1f ms worst %.1f ms, %d over 33 ms\n",
+                            marquee ? "marquee" : "arrow", count, pct(0.5), pct(0.95), (s.last ?? 0) * 1000, s.filter { $0 > 1.0 / 30 }.count))
+                return
+            }
+            let t0 = CACurrentMediaTime()
+            if marquee { model.selectByMarquee(base: [], hit: Array(ids.prefix(min(ids.count, 3 + i * 4)))) } else { model.move(1) }
+            DispatchQueue.main.async { DispatchQueue.main.async {
+                r.total.append(CACurrentMediaTime() - t0)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.033) { step(i + 1) }
+            } }
+        }
+        step(0)
+    }
+}
+
 /// For development: FUJI_CULL_MARK_BENCH=40 (with FUJI_CULL_SNAPSHOT, and FUJI_CULL_HOME or the demo) presses mark
 /// keys that many times, as fast as the app takes them, and reports how long each took until the window had been
 /// updated: what marking through a card feels like.
@@ -6332,6 +6840,20 @@ enum SelfSnapshot {
                 model.demoMarkRandom(f)
                 report += "marked \(model.count(.removing)) to remove, \(model.count(.picks)) picks; grid chips \(ChipStyle.grid(scrolling: false).rawValue)\n"
             }
+            if let n = Int(env["FUJI_CULL_SELECT_BENCH"] ?? ""), let model = CullModel.current {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    SelectBench.run(model: model, count: n) { r in report += r; done() }
+                }
+                return
+            }
+            for (key, isMarquee) in [("FUJI_CULL_ARROW_BENCH", false), ("FUJI_CULL_MARQUEE_BENCH", true)] {
+                if let n = Int(env[key] ?? ""), let model = CullModel.current {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                        HoldBench.run(model: model, count: n, marquee: isMarquee) { r in report += r; done() }
+                    }
+                    return
+                }
+            }
             if let n = Int(env["FUJI_CULL_MARK_BENCH"] ?? ""), let model = CullModel.current {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                     MarkBench.run(model: model, count: n) { r in report += r; done() }
@@ -6343,6 +6865,24 @@ enum SelfSnapshot {
             if env["FUJI_CULL_ROUNDTRIP"] == "1", let model = CullModel.current {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                     RoundTrip.run(window: window, model: model) { r in report += r; done() }
+                }
+                return
+            }
+            if env["FUJI_CULL_REFIT_CHECK"] == "1", let model = CullModel.current {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    RefitCheck.run(window: window, model: model) { r in report += r; done() }
+                }
+                return
+            }
+            if env["FUJI_CULL_RESIZE_BENCH"] == "1" {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    ResizeBench.run(window: window) { r in report += r; done() }
+                }
+                return
+            }
+            if env["FUJI_CULL_SCORE_CHECK"] == "1", let model = CullModel.current {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    ScoreCheck.run(window: window, model: model) { r in report += r; done() }
                 }
                 return
             }

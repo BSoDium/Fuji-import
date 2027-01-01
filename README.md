@@ -23,7 +23,7 @@ Drag the files into a synced folder and the Finder says "done" long before your 
 
 Fuji Import is built around that gap. It copies the card, then keeps watching until the cloud drive itself reports every file as uploaded, and only then says "safe to format". Nothing is ever written to the card, and nothing in your photo folder is overwritten.
 
-It was written for a Fujifilm X-T4 and a Nextcloud folder. It reads upload state through macOS's File Provider, so any cloud drive that shows up in the Finder sidebar should work, and cards from [other cameras](docs/how-it-works.md#other-cameras) should too. Only Fujifilm and Nextcloud have been tried with the real thing.
+It was written for a Fujifilm X-T4 and a Nextcloud folder. It reads upload state through macOS's File Provider, so any cloud drive that shows up in the Finder sidebar should work, and cards from other cameras, Sony included, should too ([Supported cameras](#supported-cameras)). Only Fujifilm and Nextcloud have been tried with the real thing.
 
 ## What happens when you insert a card
 
@@ -72,7 +72,7 @@ On macOS 27.3 or later the same progress also appears as a **live activity** in 
 | **Your 32 GB card is fully uploaded** | The upload finished after you took the card out. Fuji Import can't see the card any more, so format it only if you haven't shot on it since (its last photo in playback should be the one named). Or put it back in and let it check. |
 | **Your 32 GB card is safe to format** | Every photo on it is on your cloud drive and the card is ejected. |
 | **32 GB card safe to format, not ejected** | Safe, but macOS couldn't eject it (or the Mac was locked). Eject it in the Finder first. |
-| **No photos on your 32 GB card** | Nothing to import: no `DCIM` folder, or an empty one. If you shot something, check which slot the camera saved to. Shown once per insertion, with an **Eject Card** button. |
+| **No photos on your 32 GB card** | Nothing to import: no `DCIM` folder, or an empty one. If you shot something, check which slot the camera saved to. If the card holds files of a kind Fuji Import doesn't copy, it says so instead ("can't copy anything from your card") and never calls the card empty. Shown once per insertion, with an **Eject Card** button. |
 | **Don't format your 32 GB card** | Something went wrong. An alert stays up until you close it. |
 | **Check before formatting your 32 GB card** | Some files may not be on your cloud drive: a video type Fuji Import doesn't copy, or a photo you deleted before it finished uploading. The message lists them. |
 
@@ -141,7 +141,26 @@ It comes with a desktop widget showing how many photos are left to sort: open th
 - Apple's free **Command Line Tools**. The installer builds Fuji Import on your Mac with the Python and Swift they contain. If they're missing, the installer asks macOS to offer them: click **Install** and allow about 1 GB of download and 10 minutes or more. Already installed Xcode? Then you have them. To get them ahead of time, open Terminal and run `xcode-select --install`.
 - About 10 minutes, and an internet connection for the first install.
 
-### Steps
+### With Homebrew
+
+If you use [Homebrew](https://brew.sh) (it's free, and also needs Apple's Command Line Tools, which Fuji Import needs too), two commands install the apps:
+
+```sh
+brew install --cask bsodium/fuji/fuji-import bsodium/fuji/fuji-keep
+fuji-import-setup
+```
+
+- The first command downloads both apps. Fuji Keep is optional: leave it out if you only want the importer. It needs a Mac with Apple silicon, so on an Intel Mac install only `bsodium/fuji/fuji-import`.
+- The second command is the same installer as in the steps below: it asks for your photo folder and sets up the background check. Run it once.
+- Fuji Keep's cask removes the "downloaded from the internet" flag from the app, so there's no *Not Opened* message to get past. `fuji-import-setup` runs from Terminal, so macOS doesn't block it either.
+- Homebrew asks you to trust a third-party tap. Naming the casks in full, as above, trusts just those two. If you ran `brew tap bsodium/fuji` first and Homebrew refuses to load it, run `brew trust bsodium/fuji`.
+- Already installed Fuji Keep by hand? Homebrew stops at "there is already an App". Delete it from Applications first (your marks are kept), or add `--force`.
+- **Update:** `brew upgrade` updates Fuji Keep. For Fuji Import, run `fuji-import-setup` again afterwards: it rebuilds the app and keeps your settings and history. A new release can take up to 6 hours to reach the tap.
+- **Remove:** run `fuji-import-remove` first (it removes the app and the background check), then `brew uninstall --cask fuji-import fuji-keep`. Homebrew alone doesn't remove what the installer built, and your photos and settings backup are never touched either way.
+
+What the casks run is in the [tap](https://github.com/BSoDium/Homebrew-fuji); it's short.
+
+### Steps without Homebrew
 
 1. **Download.** Go to the [latest release](https://github.com/BSoDium/Fuji-import/releases/latest) and click **Fuji-Import-….zip** under *Assets*. Your Mac unzips it into a **Fuji Import** folder in Downloads (if it doesn't, double-click the zip).
 2. **Run the installer.** In that folder, double-click **Install Fuji Import**.
@@ -195,6 +214,22 @@ This removes the "downloaded from the internet" mark that macOS puts on these fi
 
    Folder somewhere else? Type `xattr -dr com.apple.quarantine ` (with the space at the end), drag the folder or app from the Finder into the Terminal window, and press Return.
 3. Double-click the installer or the app as usual. It now opens without the warning.
+
+## Supported cameras
+
+**Tested with a real camera:** Fujifilm X-T4 only (photos, RAW+JPEG, video). That is the camera Fuji Import is made with.
+
+**Expected to work, not yet tried with a real camera:** every other Fujifilm, and cards from other makes, which were only tried as virtual cards laid out the way those cameras write them ([details](docs/how-it-works.md#other-cameras)):
+
+| Make | Fuji Import | Fuji Keep |
+|---|---|---|
+| Fujifilm (other models) | Photos (RAF, JPEG, HEIF) and video | RAW+JPEG pairs; focus point as on the X-T4 |
+| Sony | Photos (ARW, ARQ, JPEG, HEIF) in `DCIM/100MSDCF`, and video: XAVC clips in `PRIVATE/M4ROOT`, older MP4 in `MP_ROOT`, AVCHD clips. A card with only video is found too. Clip metadata files (`.XML`) stay on the card | ARW+JPEG pairs, an ARW alone from its preview. Focus point from Sony's own data, checked on sample files of eight Sony models, landscape photos only for now |
+| Canon, Nikon, Panasonic, OM System, Pentax, Leica, Ricoh, GoPro, DJI | Photos and video in `DCIM` | RAW+JPEG pairs; no focus point (F zooms on the sharpest area instead) |
+
+Whatever the camera, a file Fuji Import doesn't recognise is never skipped quietly: the card is then not called safe to format, and the message names the file.
+
+If you try another camera, please [say how it went](https://github.com/BSoDium/Fuji-import/issues/new/choose), even if all was well.
 
 ## Remove Fuji Import
 

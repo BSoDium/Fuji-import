@@ -509,6 +509,197 @@ class CardContents(Importer):
         self.assertEqual(self.dest_files(), ["DSCF0001.RAF"])
 
 
+class Sony(Importer):
+    """Sony cards as the cameras lay them out (from Sony's help guides and ExifTool's notes; no real Sony card tried):
+    photos in DCIM/100MSDCF, XAVC video in PRIVATE/M4ROOT with clip metadata, thumbnails and an index beside it,
+    older or AVCHD-mode video in PRIVATE/AVCHD."""
+    extensions = None
+
+    def setUp(self):
+        super().setUp()
+        self.config(extensions=self.f.DEFAULT_EXTENSIONS)
+        self.f.filesystem = lambda vol: "exfat"
+
+    def sony_card(self, name="CARD", photos=True, proxies=False, shot=T0):
+        root = self.vols / name
+        if photos:
+            d = self.card(name=name, folder="100MSDCF")
+            for n in ("DSC00001.ARW", "DSC00001.JPG", "DSC00002.ARW", "DSC00002.HIF", "DSC00003.ARQ"):
+                self.photo(d, n)
+        m4 = root / "PRIVATE/M4ROOT"
+        for sub in ("CLIP", "THMBNL", "GENERAL", "SUB"):
+            (m4 / sub).mkdir(parents=True, exist_ok=True)
+        for n in ("MEDIAPRO.XML", "STATUS.BIN"):
+            self.photo(m4, n)
+        for i in (1, 2):
+            self.photo(m4 / "CLIP", f"C000{i}.MP4", when=shot + 60 * i)
+            self.photo(m4 / "CLIP", f"C000{i}M01.XML")
+            self.photo(m4 / "THMBNL", f"C000{i}T01.JPG")
+            if proxies:
+                self.photo(m4 / "SUB", f"C000{i}S03.MP4")
+        (root / "PRIVATE/SONY").mkdir(parents=True)
+        self.photo(root / "PRIVATE/SONY", "SONYCARD.IND")
+        (root / "AVF_INFO").mkdir()
+        for n in ("AVIN0001.BNP", "AVIN0001.INP", "AVIN0001.INT"):
+            self.photo(root / "AVF_INFO", n)
+        return root
+
+    def test_photos_and_xavc_clips_are_imported_and_the_card_is_safe(self):
+        self.sony_card(proxies=True)
+        self.run_app()
+        self.assertEqual(self.dest_files(), ["C0001.MP4", "C0001S03.MP4", "C0002.MP4", "C0002S03.MP4",
+                                             "DSC00001.ARW", "DSC00001.JPG", "DSC00002.ARW", "DSC00002.HIF",
+                                             "DSC00003.ARQ"])
+        self.assertEqual(self.state(), "safe")
+        self.assertEqual(self.warnings(""), 0)
+        rec = self.f.read_cards().popitem()[1]
+        self.assertEqual(rec["skipped"], [])
+        self.assertEqual((rec["photos"], rec["last"], rec["clips"]), (3, "100-0003", False))  # playback: stills
+
+    def test_a_clip_not_uploaded_keeps_the_card_unsafe(self):
+        self.sony_card()
+        self.uploading(self.dest / "C0002.MP4")
+        self.run_app()
+        self.assertEqual(self.state(), "uploading")
+        self.assertNotIn("is safe to format", self.log())
+
+    def test_video_only_card_without_dcim(self):
+        """A camera used only for video may leave no DCIM folder: the card is still found, and named by its last clip."""
+        self.sony_card(photos=False, proxies=True)
+        self.run_app()
+        self.assertEqual(self.dest_files(), ["C0001.MP4", "C0001S03.MP4", "C0002.MP4", "C0002S03.MP4"])
+        self.assertEqual(self.state(), "safe")
+        rec = self.f.read_cards().popitem()[1]
+        self.assertEqual((rec["last"], rec["clips"]), ("C0002", True))
+        self.assertEqual(self.f.last_photo(rec), "Last clip: C0002, " +
+                         time.strftime("%-d %b %H:%M", time.localtime(T0 + 120)) + ".")
+
+    def test_video_folders_on_a_mac_disk_are_ignored(self):
+        self.f.filesystem = lambda vol: "apfs"
+        self.sony_card(photos=False)
+        self.run_app()
+        self.assertEqual(self.dest_files(), [])
+        self.assertEqual(self.states(), [])
+
+    def test_video_type_left_out_of_the_settings(self):
+        self.sony_card()
+        self.config(extensions=[e for e in self.f.DEFAULT_EXTENSIONS if e != "mp4"])
+        self.run_app()
+        self.assertEqual(self.state(), "unimported")
+        self.assertEqual(self.f.read_cards().popitem()[1]["skipped"], ["PRIVATE/M4ROOT/CLIP/C0001.MP4",
+                                                                       "PRIVATE/M4ROOT/CLIP/C0002.MP4"])
+
+    def test_unknown_files_in_the_video_folders_fail_closed(self):
+        root = self.sony_card()
+        self.photo(root / "PRIVATE/M4ROOT/CLIP", "C0003.XYZ")             # an unknown format
+        self.photo(root / "PRIVATE/M4ROOT/THMBNL", "C0003T01.MP4")        # not a thumbnail
+        (root / "PRIVATE/M4ROOT/NEWFOLDER").mkdir()
+        self.photo(root / "PRIVATE/M4ROOT/NEWFOLDER", "C0004.MP4")         # video in a folder not known
+        self.photo(root / "PRIVATE", "STILL.JPG")                          # a JPEG outside DCIM and THMBNL
+        self.run_app()
+        self.assertEqual(self.state(), "unimported")
+        self.assertEqual(self.f.read_cards().popitem()[1]["skipped"], [
+            "PRIVATE/STILL.JPG", "PRIVATE/M4ROOT/CLIP/C0003.XYZ", "PRIVATE/M4ROOT/NEWFOLDER/C0004.MP4",
+            "PRIVATE/M4ROOT/THMBNL/C0003T01.MP4"])
+        self.assertNotIn("is safe to format", self.log())
+
+    def test_photos_and_clips_name_the_last_clip_too(self):
+        """A clip taken after the last photo doesn't change it: messages name the last clip as well."""
+        self.sony_card(shot=T0 + 3600)                                      # clips an hour after the photos
+        self.run_app()
+        rec = self.f.read_cards().popitem()[1]
+        at = lambda t: time.strftime("%-d %b %H:%M", time.localtime(t))
+        self.assertEqual((rec["last"], rec["last_clip"]), ("100-0003", "C0002"))
+        self.assertEqual(self.f.last_photo(rec), f"Last photo: 100-0003, {at(T0)}. Last clip: C0002, {at(T0 + 3720)}.")
+        notes = []
+        self.f.notify = lambda headline, detail="", kind="start", card=None, *a, **kw: notes.append((headline, detail))
+        shutil.rmtree(self.vols / "CARD")                                   # taken out once uploaded
+        self.f.announce_safe(rec, None)
+        self.assertIn("is fully uploaded", notes[-1][0])
+        self.assertIn("if you haven't shot on it since", notes[-1][1])
+        self.assertIn(f"its last photo in the camera should still be 100-0003, {at(T0)} and its last clip C0002, {at(T0 + 3720)}",
+                      notes[-1][1])
+
+    def test_video_folder_names_match_without_case(self):
+        self.sony_card(photos=False)
+        os.rename(self.vols / "CARD/PRIVATE/M4ROOT/CLIP", self.vols / "CARD/PRIVATE/M4ROOT/clip")
+        os.rename(self.vols / "CARD/PRIVATE/M4ROOT", self.vols / "CARD/PRIVATE/m4root")
+        self.assertEqual(sorted(p.name for p, _, _ in self.f.card_files(self.vols / "CARD", self.f.load_config())),
+                         ["C0001.MP4", "C0002.MP4"])
+
+    def test_unreadable_video_folder_keeps_the_photos(self):
+        self.sony_card()
+        real = Path.iterdir
+        def iterdir(path):
+            if path.name == "M4ROOT":
+                raise PermissionError("no")
+            return real(path)
+        with unittest.mock.patch.object(Path, "iterdir", iterdir):
+            roots = [r.name for r in self.f.media_roots(self.vols / "CARD")]
+        self.assertEqual(roots, ["DCIM"])
+
+    def test_toy_camera_photos_are_not_clips(self):
+        d = self.vols / "CARD/SPIDCIM/100PHOTO"
+        d.mkdir(parents=True)
+        self.photo(d, "PICT0001.JPG")
+        info = self.f.card_info(self.vols / "CARD", self.f.load_config())
+        self.assertIsNone(info.get("last_clip"))
+        self.assertFalse(info.get("clips"))
+
+    def test_photo_only_card_says_photos_only(self):
+        self.photo(self.card(folder="100MSDCF"), "DSC00001.ARW")
+        self.run_app()
+        rec = self.f.read_cards().popitem()[1]
+        self.assertIsNone(rec["last_clip"])
+        notes = []
+        self.f.notify = lambda headline, detail="", kind="start", card=None, *a, **kw: notes.append((headline, detail))
+        self.f.announce_safe(rec, None)
+        self.assertIn("if you haven't shot on it since", notes[-1][1])
+        self.assertNotIn("clip", notes[-1][1])
+
+    def test_clips_with_an_empty_or_folderless_dcim_are_found(self):
+        self.sony_card(name="EMPTY", photos=False)
+        (self.vols / "EMPTY/DCIM").mkdir()                                  # empty DCIM
+        self.sony_card(name="ODD", photos=False, shot=T0 + 86400)
+        (self.vols / "ODD/DCIM/MISC").mkdir(parents=True)                   # no camera folder in it
+        self.run_app()
+        self.assertEqual(self.states(), ["safe", "safe"])
+        self.assertEqual(len([n for n in self.dest_files() if n.startswith("C000")]), 4, self.dest_files())
+
+    def test_older_sony_mp4_in_mp_root(self):
+        d = self.vols / "CARD/MP_ROOT/100ANV01"
+        d.mkdir(parents=True)
+        self.photo(d, "MAH00001.MP4")
+        self.photo(d, "MAH00001.THM")
+        self.run_app()
+        self.assertEqual(self.dest_files(), ["MAH00001.MP4"])
+        self.assertEqual(self.state(), "safe")
+        self.assertEqual(self.f.read_cards().popitem()[1]["last"], "100-0001")
+
+    def test_avchd(self):
+        self.photo(self.card(folder="100MSDCF"), "DSC00001.JPG")
+        root = self.vols / "CARD/PRIVATE/AVCHD/BDMV"
+        for sub in ("STREAM", "CLIPINF", "PLAYLIST"):
+            (root / sub).mkdir(parents=True)
+        self.photo(root / "STREAM", "00000.MTS")
+        self.photo(root / "STREAM", "00001.MTS")
+        self.photo(root / "CLIPINF", "00000.CPI")
+        self.photo(root / "PLAYLIST", "00000.MPL")
+        self.photo(root, "INDEX.BDM")
+        self.photo(root, "MOVIEOBJ.BDM")
+        self.run_app()
+        self.assertEqual(self.dest_files(), ["00000.MTS", "00001.MTS", "DSC00001.JPG"])
+        self.assertEqual(self.state(), "safe")
+
+    def test_clips_from_two_cards_with_the_same_names_are_both_kept(self):
+        """Clip numbers can start again on another card: neither clip is overwritten or skipped."""
+        self.sony_card(name="A", photos=False)
+        self.sony_card(name="B", photos=False, shot=T0 + 86400)
+        self.run_app()
+        self.assertEqual(len([n for n in self.dest_files() if n.startswith("C0001")]), 2, self.dest_files())
+        self.assertEqual(self.states(), ["safe", "safe"])
+
+
 class OtherCameras(Importer):
     """Cards from other makes, laid out as their cameras do (DCF: DCIM/100XXXXX). None tested with a real camera."""
     extensions = None       # the defaults a new install gets
@@ -558,6 +749,43 @@ class OtherCameras(Importer):
         self.photo(self.card(name="RENAMED", folder="MYPHOTOS"), "DSCF0002.RAF")
         self.run_app()
         self.assertEqual(self.dest_files(), ["DSCF0001.RAF", "DSCF0002.RAF"])
+
+    def charmera(self, name="NO NAME"):
+        """A Kodak Charmera: pictures straight in DCIM (no camera folder), a few more in SPIDCIM."""
+        dcim = self.vols / name / "DCIM"
+        dcim.mkdir(parents=True)
+        spi = self.vols / name / "SPIDCIM"
+        spi.mkdir()
+        return dcim, spi
+
+    def test_camera_writing_straight_into_dcim_is_imported(self):
+        dcim, spi = self.charmera()
+        self.photo(dcim, "PICT0000.jpg")
+        self.photo(dcim, "MOVI0011.avi", when=T0 + 5)
+        self.photo(spi, "SPI00.jpg", when=T0 + 9)
+        self.f.extensions = None
+        self.config(extensions=self.f.DEFAULT_EXTENSIONS)
+        self.run_app()
+        self.assertEqual(self.dest_files(), ["MOVI0011.avi", "PICT0000.jpg", "SPI00.jpg"])
+        self.assertNotIn("No photos on your", self.log())
+
+    def test_flat_dcim_on_a_mac_disk_or_without_media_is_not_a_card(self):
+        dcim, _ = self.charmera("Backup")
+        self.photo(dcim, "PICT0000.jpg")
+        dcim2, _ = self.charmera("EMPTYISH")
+        (dcim2 / "notes.xyz").write_bytes(b"x")
+        self.f.removable = lambda vol: vol.name != "Backup"
+        self.run_app()
+        self.assertEqual(self.dest_files(), [])
+
+    def test_unknown_files_in_a_flat_dcim_never_make_the_card_safe(self):
+        dcim, spi = self.charmera()
+        self.photo(dcim, "PICT0000.jpg")
+        self.photo(dcim, "CLIP0001.xyz")        # a format nobody listed
+        self.run_app()
+        self.assertEqual(self.dest_files(), ["PICT0000.jpg"])
+        self.assertNotIn("safe to format", self.log())
+        self.assertIn("CLIP0001.xyz", self.log())
 
     def test_not_a_camera_card(self):
         self.photo(self.card(name="Backup_SSD", folder="Camera"), "IMG_0001.JPG")   # phone-style folder
@@ -628,29 +856,6 @@ class OtherCameras(Importer):
 class NotImported(Importer):
     """Media the app doesn't import stays on the card: the card is never called safe, it asks to check."""
     extensions = ["jpg", "raf", "mp4"]
-
-    def test_sony_video_outside_dcim(self):
-        self.f.filesystem = lambda vol: "exfat"
-        d = self.card(folder="100MSDCF")
-        self.photo(d, "DSC00001.JPG")
-        clip = self.vols / "CARD/PRIVATE/M4ROOT/CLIP"
-        clip.mkdir(parents=True)
-        self.photo(clip, "C0001.MP4")
-        self.run_app()
-        self.assertEqual(self.dest_files(), ["DSC00001.JPG"])
-        self.assertEqual(self.state(), "unimported")
-        self.assertEqual(self.warnings("Fuji Import doesn't copy 1 file on it (PRIVATE/M4ROOT/CLIP/C0001.MP4)"), 1)
-        self.assertNotIn("safe to format", self.log())
-
-    def test_avchd(self):
-        self.photo(self.card(folder="100_PANA"), "P1000001.JPG")
-        stream = self.vols / "CARD/PRIVATE/AVCHD/BDMV/STREAM"
-        stream.mkdir(parents=True)
-        self.photo(stream, "00000.MTS")
-        self.photo(stream, "00001.MTS")
-        self.run_app()
-        self.assertEqual(self.state(), "unimported")
-        self.assertIn("Fuji Import doesn't copy 2 files on it", self.log())
 
     def test_type_left_out_of_the_settings(self):
         d = self.card()
@@ -1479,10 +1684,12 @@ class NoPhotos(Importer):
 
     def test_other_files_are_named(self):
         vol = self.blank()
-        (vol / "PRIVATE" / "M4ROOT" / "CLIP").mkdir(parents=True)
-        (vol / "PRIVATE" / "M4ROOT" / "CLIP" / "C0001.MP4").write_bytes(b"x")
+        (vol / "PRIVATE" / "OTHER").mkdir(parents=True)
+        (vol / "PRIVATE" / "OTHER" / "C0001.MP4").write_bytes(b"x")
         self.run_app()
-        self.assertIn("It has 1 file Fuji Import doesn't copy (PRIVATE/M4ROOT/CLIP/C0001.MP4)", self.log())
+        self.assertIn("has 1 file it doesn't copy (PRIVATE/OTHER/C0001.MP4)", self.log())
+        self.assertIn("can't copy anything from your", self.log())
+        self.assertNotIn("No photos on your", self.log())
 
     def test_usb_stick_is_not_told_but_not_looked_at_again(self):
         self.bus = "USB"
@@ -2550,6 +2757,148 @@ class StatusFeed(CardsComeOut):
             self.f.main()
         return out.getvalue()
 
+
+
+class SeveralCards(CardsComeOut):
+    """A second card put in while the first is being copied, or while it uploads: each has its own row and its own
+    verdict, the first comes out as soon as it is copied, and nothing is shared that could mix two cards up."""
+
+    def two_cards(self, n=3):
+        a, b = self.card("CARD"), self.card("CARD2")
+        for i in range(1, n + 1):
+            self.photo(a, f"DSCF{i:04d}.RAF")
+            self.photo(b, f"DSCF{i + 100:04d}.RAF")
+        return a, b
+
+    def cards_status(self):
+        return json.loads((self.home / "status.json").read_text())["cards"]
+
+    def watch_copies(self, on_first_of):
+        """Calls on_first_of[folder name](tmp) just before the first file of that card is copied."""
+        real, seen = self.f.copy_verified, set()
+
+        def copy(src, tmp):
+            card = src.parents[2].name
+            if card in on_first_of and card not in seen:
+                seen.add(card)
+                on_first_of[card](tmp)
+            return real(src, tmp)
+        self.f.copy_verified = copy
+
+    def test_the_first_card_comes_out_before_the_second_is_copied(self):
+        self.two_cards()
+        self.uploads("uploading")
+        out = {}
+        self.watch_copies({"CARD2": lambda tmp: out.update(ejects=self.ejects, there=(self.vols / "CARD").exists())})
+        self.run_app()
+        self.assertEqual(out, {"ejects": 1, "there": False})
+        self.assertEqual(self.ejects, 2)
+        self.assertEqual(self.states(), ["uploading", "uploading"])
+
+    def test_the_second_card_waits_in_its_own_row_while_the_first_copies(self):
+        self.two_cards()
+        self.uploads("uploading")
+        seen = {}
+
+        def look(tmp):
+            seen.update(self.cards_status())
+        self.watch_copies({"CARD": look})
+        self.run_app()
+        phases = {i: v["phase"] for i, v in seen.items()}
+        self.assertEqual(sorted(phases.values()), ["copying", "waiting"], phases)
+        queued = next(v for v in seen.values() if v["phase"] == "waiting")
+        self.assertEqual(queued["copy_total"], 3)
+        self.assertIn("is next", queued["title"])
+        self.assertTrue(queued["note"])
+        final = {v["phase"] for v in self.cards_status().values()}
+        self.assertEqual(final, {"uploading"})      # nobody is left waiting once everything is copied
+
+    def test_a_card_with_nothing_new_is_not_called_waiting(self):
+        self.two_cards()
+        self.run_app()
+        rec = next(iter(self.f.read_cards().values()))
+        before = self.log().count("is next")
+        self.assertFalse(self.f.queue_card(self.out / "CARD2", rec, self.f.load_config()))
+        self.assertEqual(self.log().count("is next"), before)
+
+    def test_a_card_put_in_while_another_run_is_busy_is_told_it_is_waiting_once(self):
+        self.photo(self.card(), "DSCF0001.RAF")
+        self.f.HOME_DIR.mkdir(parents=True, exist_ok=True)
+        import fcntl
+        with (self.home / "lock").open("w") as lock:     # a run that is copying another card
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.run_app()
+            self.run_app()                               # the 5-minute start: not told again
+            s = self.status_of_only_card()
+            self.assertEqual(s["phase"], "waiting")
+            self.assertEqual(s["copy_total"], 1)
+            self.assertEqual(self.log().count("is next"), 1)
+        self.assertEqual(self.dest_files(), [])           # that run did not copy anything itself
+
+    def test_a_card_the_busy_run_has_just_started_is_not_called_waiting(self):
+        """Two cards put in together: the second start must not write "waiting" over a copy that has begun."""
+        self.photo(self.card(), "DSCF0001.RAF")
+        rec = {"id": "x", "capacity": 32e9}
+        self.f.status_set(rec, "copying", "Importing from your 32 GB card", "1 file")
+        self.f.say_waiting(rec, 1, "Nextcloud")
+        self.assertEqual(self.cards_status()["x"]["phase"], "copying")
+        self.assertNotIn("is next", self.log())
+
+    def test_service_runs_do_not_tell_a_card_is_waiting(self):
+        self.photo(self.card(), "DSCF0001.RAF")
+        import fcntl
+        with (self.home / "lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.run_app("--check")
+            self.run_app("--backup")
+        self.assertNotIn("is next", self.log())
+
+    def test_a_card_in_line_stays_fresh_while_the_other_copies(self):
+        """The window drops a waiting row that has not been touched for a while (a run that ended); the run that is
+        copying touches it with every file."""
+        rec, line = {"id": "x", "capacity": 32e9}, {"id": "y", "capacity": 64e9}
+        self.f.status_set(rec, "copying", "Importing", "")
+        self.f.say_waiting(line, 5, "Nextcloud")
+        with self.f.status_db() as data:
+            data["cards"]["y"]["updated"] -= 1000
+        self.f.status_count(rec, copied=1)
+        self.assertLess(time.time() - self.cards_status()["y"]["updated"], 5)
+
+    def test_a_waiting_card_that_is_taken_out_stops_waiting(self):
+        self.photo(self.card(), "DSCF0001.RAF")
+        import fcntl
+        with (self.home / "lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.run_app()
+        shutil.move(str(self.vols / "CARD"), str(self.out / "CARD"))
+        self.f.clear_waiting()
+        self.assertNotEqual(self.status_of_only_card()["phase"], "waiting")
+
+    def status_of_only_card(self):
+        c = self.cards_status()
+        self.assertEqual(len(c), 1, c)
+        return next(iter(c.values()))
+
+    def test_each_card_copies_through_a_folder_of_its_own(self):
+        a, b = self.card("CARD"), self.card("CARD2")
+        self.photo(a, "DSCF0001.RAF", b"a" * 3000)
+        self.photo(b, "DSCF0001.RAF", b"b" * 3001)       # the same name on both
+        parents = []
+        real = self.f.copy_verified
+        self.f.copy_verified = lambda src, tmp: (parents.append(tmp.parent), real(src, tmp))[1]
+        self.run_app()
+        self.assertEqual(len(set(parents)), 2)
+        self.assertTrue(all(p.parent == self.f.STAGING for p in parents))
+        self.assertEqual(len(self.dest_files()), 2)       # both photos kept, one under a new name
+        self.assertEqual(list(self.f.STAGING.iterdir()), [])
+
+    def test_staging_left_by_a_crash_is_cleared_at_the_next_start(self):
+        left = self.f.STAGING / "abc123"
+        left.mkdir(parents=True)
+        (left / "DSCF0001.RAF").write_bytes(b"half")
+        (self.f.STAGING / "old.JPG").write_bytes(b"half")
+        self.run_app()
+        self.assertEqual(list(self.f.STAGING.iterdir()), [])
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

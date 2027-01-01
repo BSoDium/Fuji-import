@@ -44,12 +44,23 @@ CHECKS_LOOKED = HOME_DIR / "checks-looked-at"   # touched when files to check we
 # A new install's file types: Fujifilm's, then the common RAW, photo and video formats of other makes.
 # Keep in step with install.sh, which adds any missing ones to an existing config.
 DEFAULT_EXTENSIONS = ["jpg", "jpeg", "raf", "hif", "heif", "heic", "mov", "mp4", "wav",
-                      "dng", "cr2", "cr3", "crw", "nef", "nrw", "arw", "srf", "sr2", "orf", "ori", "rw2", "pef",
+                      "dng", "cr2", "cr3", "crw", "nef", "nrw", "arw", "arq", "srf", "sr2", "orf", "ori", "rw2", "pef",
                       "srw", "x3f", "3fr", "fff", "iiq", "rwl", "erf", "mrw", "kdc", "dcr", "gpr",
                       "tif", "tiff", "insp", "insv", "mts", "m2ts", "avi", "mxf", "crm", "lrv"]
-# Any other file on the card that isn't imported (a type left out of the settings, an unknown format, video kept
-# outside DCIM as Sony and AVCHD cameras do) means the card is not safe to format. Only these camera housekeeping
-# files (thumbnails, catalogues, print orders, clip indexes) are left out without a word.
+# Folders whose files of those types are imported: DCIM (photos, and video for most makes), and the clip folders of
+# cameras that keep video outside it: Sony's XAVC (M4ROOT: CLIP holds the clips, SUB their proxies when the camera
+# records them), older Sony MP4 (MP_ROOT/100ANV01/MAH00001.MP4, with .THM thumbnails) and AVCHD (Sony, Panasonic
+# and others: STREAM holds the .MTS clips; the rest of the AVCHD tree is indexes and playlists, which only play back
+# on the camera and are housekeeping below). Sony's per-clip metadata (CLIP/C0001M01.XML) stays on the card as
+# housekeeping: the clip plays and edits without it.
+MEDIA_DIRS = [("DCIM",), ("PRIVATE", "M4ROOT", "CLIP"), ("PRIVATE", "M4ROOT", "SUB"),
+              ("PRIVATE", "AVCHD", "BDMV", "STREAM"), ("AVCHD", "BDMV", "STREAM"), ("MP_ROOT",)]
+# Sony's clip thumbnails (C0001T01.JPG), made by the camera from the clip: left out without a word, like other
+# housekeeping, but only there and only as JPEG.
+THUMBNAIL_DIRS = {("PRIVATE", "M4ROOT", "THMBNL"): {"jpg", "jpeg"}}
+# Any other file on the card that isn't imported (a type left out of the settings, an unknown format, a file in a
+# folder Fuji Import doesn't know) means the card is not safe to format. Only these camera housekeeping files
+# (thumbnails, catalogues, print orders, clip indexes and metadata) are left out without a word.
 HOUSEKEEPING = {"thm", "ctg", "bin", "dat", "xml", "mrk", "ind", "inf", "lst", "bdm", "mpl", "cpi", "bim", "smi",
                 "bnp", "inp", "int", "dsc", "txt", "log", "ini", "db"}
 CARD_FILESYSTEMS = {"msdos", "exfat"}   # what cameras format cards with (FAT32 for SDHC, exFAT for SDXC)
@@ -105,7 +116,7 @@ def status_db():
         os.replace(tmp, STATUS)
 
 
-def status_set(rec, phase, title="", detail="", note=None, drive=None):
+def status_set(rec, phase, title="", detail="", note=None, drive=None, unless=()):
     """The window's and live activity's picture of a card: the same words as its notification. Never raises (a
     window must not stop an import). phase: inserted | copying | uploading | safe | uploaded | problem. "safe" comes
     only from notify() with kind \"safe\" (unless the call says otherwise) or an explicit phase=\"safe\", i.e. from the
@@ -113,11 +124,15 @@ def status_set(rec, phase, title="", detail="", note=None, drive=None):
     verdict for a card that is out of the reader: fully uploaded, but not called safe to format.
     note: the part of detail the window shows under the headline, when the rest of detail only repeats what its copy
     and upload rows already show (counts); "" for nothing. drive: the cloud drive's name, for the upload row. Neither
-    changes what the card's state says."""
+    changes what the card's state says.
+    unless: phases that this write gives way to, decided under the lock (another run may have just written one);
+    returns False then, and True otherwise."""
     try:
         with status_db() as data:
             old = data["cards"].get(rec["id"], {})
-            began = phase == "copying" and old.get("phase") not in ("inserted", "copying")
+            if old.get("phase") in unless:
+                return False
+            began = phase == "copying" and old.get("phase") not in ("inserted", "waiting", "copying")
             e = {} if began else dict(old)      # a new import starts its numbers from zero
             e.update(name=card_name(rec), phase=phase, title=title, detail=detail, updated=time.time())
             if began or phase == "inserted" or "session" not in e:      # a card put in, or an import: a new activity
@@ -135,20 +150,24 @@ def status_set(rec, phase, title="", detail="", note=None, drive=None):
             data["cards"][rec["id"]] = e
     except Exception as ex:     # OSError, a damaged file, a card record without a size
         log(f"status not written: {ex}")
+    return True
 
 
-def status_count(rec, drive=None, **counts):
+def status_count(rec, drive=None, only_phase=None, **counts):
     """Progress numbers for the window's rows and the ring (copied, copy_total, uploaded, upload_total), and the cloud
     drive's name for the upload row. Only numbers: this never changes what a card's state says, so a full bar is never
     taken for \"safe\"."""
     try:
         with status_db() as data:
             e = data["cards"].get(rec["id"])
-            if e is not None:
+            if e is not None and only_phase in (None, e.get("phase")):
                 e.update({k: int(v) for k, v in counts.items() if k in ("copied", "copy_total", "uploaded", "upload_total")})
                 if drive:
                     e["drive"] = str(drive)
                 e["updated"] = time.time()
+            for w in data["cards"].values():    # a card in line is still in line while this one is copied
+                if w.get("phase") == "waiting":
+                    w["updated"] = time.time()
     except Exception as ex:
         log(f"status not written: {ex}")
 
@@ -166,27 +185,29 @@ def status_left(rec, left):
         log(f"status not written: {ex}")
 
 
-def notify(headline, detail="", kind="start", card=None, actions=(), phase=None, note=None, drive=None):
+def notify(headline, detail="", kind="start", card=None, actions=(), phase=None, note=None, drive=None,
+           status_unless=()):
     """Show where things stand. Each card has one notification that is updated in place (grouped per card).
     kind: start (banner), progress (silent update), safe (banner + sound), problem (an alert that stays until it is
     closed, because a missed problem must not lead to a formatted card; the card's notification is only updated
     quietly, so the problem is not shown twice).
     actions: buttons, as "review=<folder>" (Review Photos, opens Fuji Keep there) or "eject=<card id>" (Eject Card).
     An older Fuji Import.app ignores them; the plain fallback has none.
-    note, drive: for the progress window only (see status_set); the notification always gets the whole detail."""
+    note, drive: for the progress window only (see status_set); the notification always gets the whole detail.
+    status_unless: phases that make this give way altogether (see status_set); no notification then either."""
     problem = kind == "problem"
-    log(("PROBLEM: " if problem else "") + headline + (f". {detail}" if detail else "")
-        + (f" [{', '.join(a.split('=')[0] for a in actions)}]" if actions else ""))
     if card:
         phase = phase or ("problem" if problem else "safe" if kind == "safe" else "copying" if headline.startswith("📥")
                           else "uploading" if headline.startswith("☁️") else None)
-        if phase:
-            status_set(card, phase, headline.lstrip("📥☁️✅⚠️ "), detail, note, drive)
+        if phase and status_set(card, phase, headline.lstrip("📥☁️✅⚠️⏳ "), detail, note, drive, status_unless) is False:
+            return      # another run has written a later word for this card: neither a picture nor a banner
+    log(("PROBLEM: " if problem else "") + headline + (f". {detail}" if detail else "")
+        + (f" [{', '.join(a.split('=')[0] for a in actions)}]" if actions else ""))
     if QUIET:
         return
     key = f"card-{card['id']}" if card else "general"
     # In the app's notification the words carry the state; the plain fallback keeps the headline's emoji.
-    title = headline.lstrip("📥☁️✅⚠️ ")
+    title = headline.lstrip("📥☁️✅⚠️⏳ ")
     sent = False
     if NOTIFIER.exists():
         try:
@@ -678,11 +699,60 @@ def removable(vol):
     return bool(info.get("RemovableMedia") or info.get("Removable"))
 
 
+def video_only_layout(vol):
+    """Camera video folders (Sony XAVC or MP4, AVCHD), as a camera used only for video can leave a card."""
+    return any(find_dir(vol, d[:2]) for d in MEDIA_DIRS[1:])
+
+
+def dcim_like(name):
+    return "DCIM" in name.upper().replace(" ", "")
+
+
+def media_roots(card):
+    """Where a card keeps its media: DCIM, and any other top-level folder named like it (a Kodak Charmera also has
+    SPIDCIM, or SPI DCIM on other firmware; found by name, case and spaces aside), then the video folders of cameras
+    that keep clips outside DCIM (Sony XAVC and MP4, AVCHD)."""
+    card = Path(card)
+    try:
+        roots = sorted(d for d in card.iterdir() if d.is_dir() and not d.name.startswith(".") and dcim_like(d.name))
+    except OSError:
+        return []
+    for d in MEDIA_DIRS[1:]:
+        found = find_dir(card, d)                   # one unreadable video folder must not hide the photos
+        if found:
+            roots.append(found)
+    return roots
+
+
+def find_dir(base, parts):
+    """base/parts, each folder matched by name without regard to case (a card read on a case-sensitive disk)."""
+    try:
+        for part in parts:
+            base = next((c for c in Path(base).iterdir() if c.is_dir() and c.name.upper() == part), None)
+            if base is None:
+                return None
+        return base
+    except OSError:
+        return None
+
+
+def flat_media(dcim):
+    """Pictures lying straight in DCIM, with no camera folder: toy and keychain cameras (Kodak Charmera, many
+    action cams) write PICT0001.jpg and MOVI0002.avi there."""
+    return any(f.is_file() and not f.name.startswith(".") and f.suffix.lower().lstrip(".") in DEFAULT_EXTENSIONS
+               for f in dcim.iterdir())
+
+
 def cards():
     for vol in sorted(VOLUMES.iterdir()):
         dcim = vol / "DCIM"
         try:
-            if vol.is_symlink() or not dcim.is_dir():
+            if vol.is_symlink():
+                continue
+            if not dcim.is_dir():
+                # Video only (Sony XAVC or AVCHD folders, no DCIM): the same checks as other makes' cards.
+                if video_only_layout(vol) and filesystem(vol) in CARD_FILESYSTEMS and removable(vol):
+                    yield vol
                 continue
             subdirs = [d for d in dcim.iterdir() if d.is_dir()]
             # Fujifilm folders are named 100_FUJI etc.; also accept renamed folders that contain RAF files.
@@ -691,32 +761,47 @@ def cards():
                 yield vol
             # Other makes: a camera folder (100CANON, 100MSDCF…) on a card formatted by a camera. A Mac disk holding
             # a copy of an old card (APFS, HFS+) is not a card.
-            elif any(DCF_FOLDER.match(d.name) for d in subdirs) and filesystem(vol) in CARD_FILESYSTEMS \
-                    and removable(vol):
+            # A DCIM that is empty or has no camera folder (a camera used only for video) counts when video folders
+            # are there.
+            elif (any(DCF_FOLDER.match(d.name) for d in subdirs) or video_only_layout(vol)) \
+                    and filesystem(vol) in CARD_FILESYSTEMS and removable(vol):
+                yield vol
+            # Cameras that write straight into DCIM: same safeguards, and a media file must be there.
+            elif flat_media(dcim) and filesystem(vol) in CARD_FILESYSTEMS and removable(vol):
                 yield vol
         except OSError as e:
             log(f"Cannot read {vol}: {e}")
 
 
+def in_media_dir(rel_parts):
+    """Whether a file (its path on the card, as parts) is in a folder whose media is imported."""
+    return bool(rel_parts) and (dcim_like(rel_parts[0]) and len(rel_parts) > 1
+                                or any(tuple(p.upper() for p in rel_parts[:len(d)]) == d for d in MEDIA_DIRS[1:]))
+
+
 def card_files(card, cfg):
     exts = {e.lower() for e in cfg["extensions"]}
-    for src in sorted((card / "DCIM").rglob("*")):
-        if src.is_file() and not src.name.startswith(".") and src.suffix.lower().lstrip(".") in exts:
-            s = src.stat()
-            yield src, f"{src.name}|{s.st_size}|{int(s.st_mtime)}", s
+    for root in media_roots(card):
+        for src in sorted(root.rglob("*")):
+            if src.is_file() and not src.name.startswith(".") and src.suffix.lower().lstrip(".") in exts:
+                s = src.stat()
+                yield src, f"{src.name}|{s.st_size}|{int(s.st_mtime)}", s
 
 
 def skipped_files(card, cfg):
-    """Files on the card that are not imported: outside DCIM, or of a type not in the settings or unknown.
+    """Files on the card that are not imported: outside DCIM and the camera video folders, or of a type not in the
+    settings or unknown.
     Fails closed: only hidden files and known camera housekeeping files are left out."""
     exts = {e.lower() for e in cfg["extensions"]}
     found = []
     for base, dirs, names in os.walk(card):
         dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d != "System Volume Information")
-        in_dcim = Path(base).relative_to(card).parts[:1] == ("DCIM",)
+        parts = Path(base).relative_to(card).parts
+        thumbs = THUMBNAIL_DIRS.get(tuple(p.upper() for p in parts), set())
         for n in sorted(names):
             ext = Path(n).suffix.lower().lstrip(".")
-            if not n.startswith(".") and ext not in HOUSEKEEPING and not (in_dcim and ext in exts):
+            if not n.startswith(".") and ext not in HOUSEKEEPING and ext not in thumbs \
+                    and not (in_media_dir(parts + (n,)) and ext in exts):
                 found.append(str(Path(base, n).relative_to(card)))
     return found
 
@@ -866,7 +951,19 @@ def card_info(card, cfg):
     total = shutil.disk_usage(card).total
     files = list(card_files(card, cfg))
     skipped = skipped_files(card, cfg)
-    frames = sorted({(src.parent.name, src.stem): src for src, _, _ in files}.items())
+    # What to check in the camera's playback: the last photo in DCIM, or for a card with only video, the last clip.
+    def top(f, n=1):
+        return tuple(p.upper() for p in f[0].relative_to(card).parts[:n])
+    def in_dcim(f):
+        return dcim_like(top(f)[0])
+    shown = [f for f in files if in_dcim(f)] or \
+        [f for f in files if top(f, 3) != ("PRIVATE", "M4ROOT", "SUB")]       # proxies are not in playback
+    clips = bool(shown) and not in_dcim(shown[0])
+    frames = sorted({(src.parent.name, src.stem): src for src, _, _ in shown}.items())
+    # Photos and clips on one card: the last clip too, since a clip taken later doesn't change the last photo (and
+    # many cameras play back stills and video apart).
+    video = [] if clips else [f for f in files if not in_dcim(f) and top(f, 3) != ("PRIVATE", "M4ROOT", "SUB")]
+    last_clip = max(video, key=lambda f: (f[2].st_mtime, f[0].name), default=None)
     disk = info.get("ParentWholeDisk")
     hw = hardware_serial(disk) if disk else None
     # Identity: the card's own serial when the reader reports it. Fujifilm cameras format cards without a volume
@@ -885,7 +982,10 @@ def card_info(card, cfg):
         "insertion": insertion_id(disk) if disk else None,
         "volume": card.name, "capacity": total, "photos": len(frames),
         "first": frame(frames[0][1]) if frames else None, "last": frame(frames[-1][1]) if frames else None,
-        "last_shot": max((s.st_mtime for _, _, s in files), default=None),
+        "last_shot": max((s.st_mtime for _, _, s in shown), default=None),
+        "clips": clips,                                 # only video on it: first/last are clip names
+        "last_clip": frame(last_clip[0]) if last_clip else None,     # photos and video: the newest clip
+        "last_clip_shot": last_clip[2].st_mtime if last_clip else None,
         "keys": [k for _, k, _ in files],
         "skipped": skipped,
     }
@@ -951,7 +1051,10 @@ def last_photo(rec):
     if not rec["photos"]:
         return "No photos on the card."
     shot = time.strftime("%-d %b %H:%M", time.localtime(rec["last_shot"]))
-    return f"Last photo: {rec['last']}, {shot}."
+    out = f"Last {'clip' if rec.get('clips') else 'photo'}: {rec['last']}, {shot}."
+    if rec.get("last_clip"):
+        out += f" Last clip: {rec['last_clip']}, {time.strftime('%-d %b %H:%M', time.localtime(rec['last_clip_shot']))}."
+    return out
 
 
 EJECT_TRIES = 4                                                     # Spotlight or a viewer often lets go in seconds
@@ -1004,7 +1107,7 @@ def mounted(rec, cfg):
     may be said about it from the old scan. True if it is in, as scanned."""
     mount = Path(rec.get("mount", ""))
     try:
-        if not rec.get("mount") or not (mount / "DCIM").is_dir():
+        if not rec.get("mount") or not media_roots(mount):
             return None
         info = card_info(mount, cfg)
     except OSError:
@@ -1102,9 +1205,13 @@ def announce_safe(rec, result, earlier=False, cfg=None, clicked=False):
     if result is None:
         rec["eject_pending"] = False
         n = len(rec.get("keys", []))
-        last = (f"its last photo in the camera should still be {rec['last']}, "
-                f"{time.strftime('%-d %b %H:%M', time.localtime(rec['last_shot']))}" if rec.get("photos")
+        def at(t):
+            return time.strftime('%-d %b %H:%M', time.localtime(t))
+        last = (f"its last {'clip' if rec.get('clips') else 'photo'} in the camera should still be {rec['last']}, "
+                f"{at(rec['last_shot'])}" if rec.get("photos")
                 else "it should still be empty in the camera")
+        if rec.get("photos") and rec.get("last_clip"):
+            last += f" and its last clip {rec['last_clip']}, {at(rec['last_clip_shot'])}"
         notify(f"✅ Your {name} is fully uploaded",
                f"All {files(n)} imported on {when(rec.get('seen', time.time()))} are on {drive_of(cfg)}. Format it "
                f"only if you haven't shot on it since: {last}. Not sure? Insert the card to check.",
@@ -1291,7 +1398,7 @@ def refresh_cards(cfg, quiet=False):
 def card_like(vol, info):
     """A card in a reader (or a camera), as opposed to a USB stick that happens to be FAT: it has a DCIM folder, or
     the reader says what it is (the built-in one is "Secure Digital"; USB ones usually name SD or a card reader)."""
-    if (vol / "DCIM").is_dir() or info.get("BusProtocol") in CARD_BUSES:
+    if media_roots(vol) or info.get("BusProtocol") in CARD_BUSES:
         return True
     return bool(CARD_HINT.search(f"{info.get('MediaName', '')} {info.get('IORegistryEntryName', '')}"))
 
@@ -1320,9 +1427,10 @@ def tell_no_photos(vol, cfg, rec=None, result=KEPT_IN):
         return
     others = skipped_files(vol, cfg)
     detail = f"Nothing to import from {vol.name}. If you took photos, check which card the camera saved them to."
-    if others:
-        detail += (f" It has {files(len(others))} Fuji Import doesn't copy ({', '.join(others[:2])}"
-                   f"{'…' if len(others) > 2 else ''}).")
+    if others:     # not "no photos": there are files, of a kind it doesn't know. Never call that card empty.
+        headline = f"Fuji Import can't copy anything from your {card_name(rec)}"
+        detail = (f"{vol.name} has {files(len(others))} it doesn't copy ({', '.join(others[:2])}"
+                  f"{'…' if len(others) > 2 else ''}). Don't format it before you've looked.")
     notify(headline, detail, "start", rec, button)
 
 
@@ -1423,7 +1531,89 @@ def open_cull(folder):
 
 # ---------------------------------------------------------------- import
 
+def to_copy(card, cfg):
+    """How many files on the card are not imported yet."""
+    seen = read_ledger(cfg)
+    return sum(1 for _, key, _ in card_files(card, cfg) if key not in seen)
+
+
+WAITING_NOTE = "Keep it in. It starts when the card before it is copied."
+
+
+def say_waiting(rec, n, drive, mount=None):
+    """The words and the numbers of a card in line. Gives way to a card that another run has just started copying."""
+    notify(f"⏳ Your {card_name(rec)} is next", f"{files(n)} to copy. " + WAITING_NOTE, "start", rec,
+                  phase="waiting", note=WAITING_NOTE, drive=drive, status_unless=("waiting", "copying"))
+    status_count(rec, drive, only_phase="waiting", copied=0, copy_total=n, uploaded=0, upload_total=n)
+    if mount:
+        try:
+            with status_db() as data:
+                if data["cards"].get(rec["id"], {}).get("phase") == "waiting":
+                    data["cards"][rec["id"]]["mount"] = str(mount)    # to tell when it was taken out while waiting
+        except Exception as ex:
+            log(f"status not written: {ex}")
+
+
+def queue_card(card, rec, cfg, n=None):
+    """A card in line behind one that is being copied: say so, with its own row and one notification, so it is known
+    to be taken into account. Returns whether it was told (nothing to copy: nothing to wait for)."""
+    n = to_copy(card, cfg) if n is None else n
+    if not n:
+        return False
+    say_waiting(rec, n, drive_of(cfg), card)
+    return True
+
+
+def clear_waiting():
+    """A card that was taken out while it waited for its turn is no longer waiting."""
+    try:
+        with status_db() as data:
+            for e in data["cards"].values():
+                if e.get("phase") == "waiting" and not media_roots(e.get("mount", "")):
+                    e["phase"], e["title"], e["detail"] = "inserted", "", ""
+    except Exception as ex:
+        log(f"status not written: {ex}")
+
+
+def tell_waiting(cfg):
+    """Run by a start that finds another run busy (a card put in while one is copying or uploading): the busy run
+    copies it in its turn, and this says so, once, for a card put in just now. Writes only the progress picture."""
+    try:
+        phases = {k: v.get("phase") for k, v in json.loads(STATUS.read_text()).get("cards", {}).items()}
+    except (OSError, ValueError):
+        phases = {}
+    try:
+        known = read_cards()
+        for card in cards():
+            info = card_info(card, cfg)
+            old = known.get(info["id"], {})
+            fresh = (old.get("insertion") != info["insertion"] if info["insertion"]
+                     else time.time() - old.get("seen", 0) > 400)
+            if fresh and phases.get(info["id"]) not in ("waiting", "copying"):
+                queue_card(card, {**old, **info}, cfg)
+    except Exception as ex:     # a picture only: never an error for a card that is being imported
+        log(f"waiting not shown: {ex}")
+
+
+def card_staging(rec):
+    """Partial copies of one card, in a folder of its own: two cards can hold a file with the same name."""
+    d = STAGING / hashlib.sha1(rec["id"].encode()).hexdigest()[:10]
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
 def import_card(card, rec, folder, cfg):
+    stage = card_staging(rec)
+    try:
+        return copy_card(card, rec, folder, cfg, stage)
+    finally:
+        try:
+            stage.rmdir()       # empty unless something went wrong; anything left is cleared at the next start
+        except OSError:
+            pass
+
+
+def copy_card(card, rec, folder, cfg, stage):
     seen = read_ledger(cfg)
     todo = [(src, key, s.st_size) for src, key, s in card_files(card, cfg) if key not in seen]
     name = card_name(rec)
@@ -1441,7 +1631,7 @@ def import_card(card, rec, folder, cfg):
     status_count(rec, drive_of(cfg), copied=0, copy_total=len(todo), uploaded=0, upload_total=len(todo))
     batch = new_batch(rec, folder)
     for src, key, _ in todo:
-        tmp = STAGING / src.name
+        tmp = stage / src.name
         try:
             h = copy_verified(src, tmp)
             dst, new = place(tmp, src, h, folder)
@@ -1799,12 +1989,14 @@ def main():
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
+        if not {"--check", "--backup", "--choose-folder"} & set(sys.argv):     # a card put in, not a service run
+            tell_waiting(cfg)
         return
     migrate_state()
     manual = "--manual" in sys.argv and not AUTO_MARK.exists()
     AUTO_MARK.unlink(missing_ok=True)
     for leftover in STAGING.iterdir():          # partial copies from a crash or power loss
-        leftover.unlink()
+        shutil.rmtree(leftover, ignore_errors=True) if leftover.is_dir() else leftover.unlink()
     if "--choose-folder" in sys.argv:
         choose_folder(cfg)
         return
@@ -1846,6 +2038,7 @@ def main():
             if more is None:
                 return
             imported = imported or more
+        clear_waiting()
         photo_less_cards(cfg)
         waiting = check_uploads(cfg)
         tell_copied(cfg, copied)
@@ -1871,7 +2064,7 @@ def import_cards(cfg, done, copied, manual):
         new = [c for c in cards() if c not in done or rescan_needed(c, cfg)]
         if not new:
             break
-        seen = {}
+        seen, recs = {}, {}
         for card in new:
             recognise(card, cfg)
         for card in new:            # record what is on each card first, so its state is right even if we stop
@@ -1883,6 +2076,7 @@ def import_cards(cfg, done, copied, manual):
                 seen[card] = (rec.get("insertion") != info["insertion"] if info["insertion"]
                               else time.time() - rec.get("seen", 0) > 400)
                 rec.update(info, seen=time.time(), mount=str(card))
+                recs[card] = dict(rec)
                 if seen[card] or manual:
                     log(f"{card_name(rec)} inserted ({card.name}, id {info['id']}): {rec['photos']} photos, "
                         f"{rec['first']} → {rec['last']}")
@@ -1892,7 +2086,15 @@ def import_cards(cfg, done, copied, manual):
         if not folder:
             notify("⚠️ Import cancelled", "No folder chosen. Your card wasn't changed.", "problem")
             return None
-        for card in new:
+        clear_waiting()
+        count = {c: to_copy(c, cfg) for c in new}
+        ahead = False
+        for card in new:            # in line behind a card that has files to copy: say so now, not when its turn comes
+            if count[card]:
+                if ahead:
+                    queue_card(card, recs[card], cfg, count[card])
+                ahead = True
+        for n, card in enumerate(new):
             done.add(card)
             info = card_info(card, cfg)
             with card_db() as data:
@@ -1916,7 +2118,10 @@ def import_cards(cfg, done, copied, manual):
             verify_card(rec, folder, cfg)
             rec = refresh_cards(cfg, quiet=True)["cards"][info["id"]]
             if rec["state"] == "uploading" and (result and result[0] and ok or result is None and (seen[card] or manual)):
-                if info["id"] not in copied:
+                if any(count[c] for c in new[n + 1:]):
+                    announce(rec, cfg)          # another card is next: this one comes out now, not when that is copied
+                    keep_eject_pending(rec)
+                elif info["id"] not in copied:
                     copied.append(info["id"])   # told after the next upload check (tell_copied)
             elif result is None and (seen[card] or manual) and not rec["keys"] and not rec.get("skipped"):
                 tell_no_photos(card, cfg, rec)      # a camera folder, but empty: not "safe to format", not ejected

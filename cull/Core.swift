@@ -15,7 +15,7 @@ enum FileKinds {
     /// The half that previews are made from.
     static let preview: Set<String> = ["jpg", "jpeg", "hif", "heif", "heic"]
     /// Keep in step with DEFAULT_EXTENSIONS in fuji_import.py (its RAW formats).
-    static let raw: Set<String> = ["raf", "dng", "cr2", "cr3", "crw", "nef", "nrw", "arw", "srf", "sr2", "orf", "ori",
+    static let raw: Set<String> = ["raf", "dng", "cr2", "cr3", "crw", "nef", "nrw", "arw", "arq", "srf", "sr2", "orf", "ori",
                                    "rw2", "pef", "srw", "x3f", "3fr", "fff", "iiq", "rwl", "erf", "mrw", "kdc", "dcr",
                                    "gpr"]
 }
@@ -572,6 +572,30 @@ enum EditFollow {
 /// A selection of several grid entries, and what a mark or E does to all of it. Pure: the app's model applies it.
 /// What a key of the mark group means, apart from its modifiers: "." (Photos' Favorite) is Keep whatever Shift says,
 /// since on some layouts (AZERTY) a full stop needs Shift; only K and P (its old name) with Shift keep one frame of a burst.
+/// What K (and ⇧K) keep of a RAW+JPEG pair: both files, or only one of them. A photo with a single file is
+/// always just kept, whatever this says.
+enum KeepKind: String, CaseIterable, Identifiable {
+    case both, jpeg, raw
+    static let key = "keepKind"
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .both: return "JPEG and RAW (default)"
+        case .jpeg: return "JPEG only"
+        case .raw: return "RAW only"
+        }
+    }
+    var mark: Mark {
+        switch self {
+        case .both: return .pick
+        case .jpeg: return .jpegOnly
+        case .raw: return .rawOnly
+        }
+    }
+    /// The mark K gives `p`: the chosen one where the photo has both files, else a plain keep.
+    func mark(for p: Photo) -> Mark { p.hasPair ? mark : .pick }
+}
+
 enum KeepKey {
     enum Action: Equatable { case keep, keepOnlyThisFrame }
     static func action(characters: String, shift: Bool) -> Action? {
@@ -591,6 +615,22 @@ enum Bulk {
         guard !selected.isEmpty else { return [] }
         var out: [String] = []
         for e in entries where e.photos.contains(where: selected.contains) { out += e.photos }
+        return out
+    }
+
+    /// The files a drag out of the grid carries: one per selected entry, in grid order. A pair gives its JPEG (what
+    /// other apps open), or its RAW with `preferRaw`; a lone RAW gives the RAW. A closed stack is one thing and gives
+    /// all its frames, as dragging a stack out of Photos does (open it to take one frame). Plain file references:
+    /// nothing is moved or changed.
+    static func dragFiles(selected: Set<String>, entries: [Stacks.Entry], preferRaw: Bool = false,
+                          photo: (String) -> Photo?) -> [URL] {
+        var out: [URL] = []
+        for e in entries where e.photos.contains(where: selected.contains) {
+            for id in e.photos {
+                guard let p = photo(id) else { continue }
+                if let u = preferRaw ? (p.raw ?? p.jpeg) : (p.jpeg ?? p.raw) { out.append(u) }
+            }
+        }
         return out
     }
 
@@ -641,9 +681,11 @@ enum Bulk {
         var left: [String] = []
     }
 
-    static func keepOne(_ keep: String, in frames: [String], marks: [String: Mark], toEdit: Set<String> = []) -> KeepOne {
+    /// `as` is what the kept frame becomes: Keep Both (⇧K), or only its JPEG (⇧J) or only its RAW (⇧R).
+    static func keepOne(_ keep: String, in frames: [String], marks: [String: Mark], toEdit: Set<String> = [],
+                        as keepMark: Mark = .pick) -> KeepOne {
         var r = KeepOne()
-        if marks[keep] != .pick { r.changes.append(Plan.Change(id: keep, mark: .pick)) }
+        if marks[keep] != keepMark { r.changes.append(Plan.Change(id: keep, mark: keepMark)) }
         for id in frames where id != keep {
             switch marks[id] {
             case .pick?, .jpegOnly?, .rawOnly?: r.left.append(id)
@@ -660,19 +702,26 @@ enum Bulk {
     /// What a mark key does to the selection's photos. As for one photo, the same key again clears it: when every
     /// photo that can take the mark already has it, the mark comes off them all. Otherwise every photo that can take
     /// it gets it, and those that can't (keeping one half of a lone file) are left as they are and listed.
-    static func plan(_ mark: Mark?, photos: [Photo], marks: [String: Mark]) -> Plan {
+    /// `loneAs`: what a photo that can't take the mark gets instead of being left out (K with "JPEG only" chosen
+    /// gives a lone file a plain keep).
+    static func plan(_ mark: Mark?, photos: [Photo], marks: [String: Mark], loneAs: Mark? = nil) -> Plan {
         var plan = Plan()
         guard let m = mark else {
             plan.changes = photos.filter { marks[$0.id] != nil }.map { Plan.Change(id: $0.id, mark: nil) }
             return plan
         }
-        let able = photos.filter { Session.valid(m, for: $0) }
-        plan.skipped = photos.filter { !Session.valid(m, for: $0) }.map(\.id)
-        if !able.isEmpty, able.allSatisfy({ marks[$0.id] == m }) {
+        let targets: [(photo: Photo, mark: Mark)] = photos.compactMap { p in
+            if Session.valid(m, for: p) { return (p, m) }
+            if let l = loneAs, Session.valid(l, for: p) { return (p, l) }
+            return nil
+        }
+        let covered = Set(targets.map { $0.photo.id })
+        plan.skipped = photos.filter { !covered.contains($0.id) }.map(\.id)
+        if !targets.isEmpty, targets.allSatisfy({ marks[$0.photo.id] == $0.mark }) {
             plan.clears = true
-            plan.changes = able.map { Plan.Change(id: $0.id, mark: nil) }
+            plan.changes = targets.map { Plan.Change(id: $0.photo.id, mark: nil) }
         } else {
-            plan.changes = able.filter { marks[$0.id] != m }.map { Plan.Change(id: $0.id, mark: m) }
+            plan.changes = targets.filter { marks[$0.photo.id] != $0.mark }.map { Plan.Change(id: $0.photo.id, mark: $0.mark) }
         }
         return plan
     }
@@ -1063,6 +1112,40 @@ enum Sharpness {
         return tiles[min(tiles.count - 1, Int(Double(tiles.count - 1) * percentile))]
     }
 
+    /// The sharpness of one part of the picture: `region` is normalised 0...1 (top-left origin), the face or the
+    /// camera's focus area. Frames of a burst are compared where the subject is, so a sharp background can't make a
+    /// frame whose subject is soft look sharp. Tiles are smaller (a face is a small part of the frame) and the whole
+    /// region counts, with a lower percentile than the whole-frame score. Falls back to the whole frame when the
+    /// region is too small to hold a tile.
+    static func score(gray: [UInt8], width w: Int, height h: Int, region: CGRect) -> Double {
+        let x0 = max(0, Int((region.minX * Double(w)).rounded(.down))), y0 = max(0, Int((region.minY * Double(h)).rounded(.down)))
+        let x1 = min(w, Int((region.maxX * Double(w)).rounded(.up))), y1 = min(h, Int((region.maxY * Double(h)).rounded(.up)))
+        let rw = x1 - x0, rh = y1 - y0
+        guard rw >= 24, rh >= 24, gray.count >= w * h else { return score(gray: gray, width: w, height: h) }
+        var crop = [UInt8](repeating: 0, count: rw * rh)
+        for y in 0..<rh { for x in 0..<rw { crop[y * rw + x] = gray[(y0 + y) * w + x0 + x] } }
+        return score(gray: crop, width: rw, height: rh, tile: 16, percentile: 0.75)
+    }
+
+    /// The part of the picture to judge: the face nearest the camera's focus area (the largest face when the camera
+    /// recorded none), else the focus area itself grown to a window the size of a head, else nil (whole frame).
+    /// Rectangles are normalised, top-left origin.
+    static func region(faces: [CGRect], focus: FocusArea?) -> CGRect? {
+        func clamp(_ r: CGRect) -> CGRect { r.intersection(CGRect(x: 0, y: 0, width: 1, height: 1)) }
+        if !faces.isEmpty {
+            let face: CGRect
+            if let f = focus {
+                face = faces.min { hypot($0.midX - f.center.x, $0.midY - f.center.y) < hypot($1.midX - f.center.x, $1.midY - f.center.y) }!
+            } else {
+                face = faces.max { $0.width * $0.height < $1.width * $1.height }!
+            }
+            return clamp(face.insetBy(dx: -face.width * 0.1, dy: -face.height * 0.1))
+        }
+        guard let f = focus else { return nil }
+        let side = max(0.12, (f.size.map { max($0.width, $0.height) } ?? 0) * 2.5)
+        return clamp(CGRect(x: f.center.x - side / 2, y: f.center.y - side / 2, width: side, height: side))
+    }
+
     /// Where the picture holds the most fine detail: the centre of the best tile, normalised to 0...1 (top-left
     /// origin). The fallback for F when the camera didn't record its focus point. nil for a flat picture.
     static func sharpestSpot(gray: [UInt8], width w: Int, height h: Int, tile: Int = 48) -> CGPoint? {
@@ -1117,6 +1200,18 @@ enum Sharpness {
     enum Hint: Equatable { case sharpest, soft }
 
     /// Within each burst of two or more whose scores are all known: the sharpest frame, and frames well below it.
+    /// The scores one burst is judged by. `whole` is every frame's whole-frame score; `subject` the score of the face
+    /// or focus area where one was found. A burst is judged on the subject only when every frame has a subject score:
+    /// frames of one burst are never compared across the two methods (a face frame's score and another frame's whole
+    /// frame score mean different things). Frames of a burst not yet all measured keep their whole-frame score.
+    static func effective(whole: [String: Double], subject: [String: Double], bursts: [[String]]) -> [String: Double] {
+        var out = whole
+        for burst in bursts where burst.count >= 2 && burst.allSatisfy({ subject[$0] != nil && whole[$0] != nil }) {
+            for id in burst { out[id] = subject[id] }
+        }
+        return out
+    }
+
     static func hints(photos: [Photo], scores: [String: Double], softBelow: Double = 0.55,
                       gap: TimeInterval = Stacks.defaultGap) -> [String: Hint] {
         hints(bursts: bursts(photos, gap: gap), scores: scores, softBelow: softBelow)
@@ -1167,6 +1262,11 @@ enum Stacks {
         var photos: [String] {
             if case .stack(_, let f, _) = self { return f }
             return [id]
+        }
+        /// Whether `photo` is one of them, without making the array `photos` makes.
+        func holds(_ photo: String) -> Bool {
+            if case .stack(_, let f, _) = self { return f.contains(photo) }
+            return id == photo
         }
     }
 
@@ -1467,6 +1567,25 @@ enum FocusPoint {
         return nil
     }
 
+    /// Where the camera focused, from what the photo's maker records, read the way it was checked for that maker:
+    /// Fujifilm through ImageIO ({ExifAux} AFInfo, else the maker note's FocusPixel), Sony from its own maker note
+    /// (SonyFocus, read from `head`, the start of the file, only asked for when the photo is a Sony's). Any other
+    /// maker: nil, so nothing is drawn rather than a box read with another maker's meaning. `width`, `height` are
+    /// the image's stored (unrotated) pixel size.
+    static func area(make: String?, model: String?, exifAux: [String: Any]?, makerFuji: [String: Any]?,
+                     width: Int, height: Int, orientation: Int, head: () -> Data?) -> FocusArea? {
+        let maker = (make ?? "").trimmingCharacters(in: .whitespacesAndNewlines.union(.controlCharacters)).uppercased()
+        if maker.hasPrefix("FUJIFILM") {
+            if let a = area(exifAux: exifAux, orientation: orientation) { return a }
+            return normalised(makerFuji: makerFuji, width: width, height: height, orientation: orientation)
+                .map { FocusArea(center: $0, size: nil) }
+        }
+        if maker.hasPrefix("SONY"), let data = head() {
+            return SonyFocus.area(head: data, orientation: orientation, width: width, height: height)
+        }
+        return nil
+    }
+
     /// A normalised point in the unrotated image, moved to where it is once the photo stands upright.
     static func upright(_ p: CGPoint, orientation: Int) -> CGPoint {
         switch orientation {
@@ -1474,6 +1593,135 @@ enum FocusPoint {
         case 6: return CGPoint(x: 1 - p.y, y: p.x)       // rotated 90° clockwise to stand upright
         case 8: return CGPoint(x: p.y, y: 1 - p.x)
         default: return p
+        }
+    }
+}
+
+/// Sony's focus point, from its maker note, which ImageIO doesn't decode: tag 0x2027 FocusLocation (stored image
+/// width, height, then the focus x, y in pixels) and 0x2037 FocusFrameSize (frame width, height, and a third value
+/// that is 0 when the frame is not valid). Checked on eight CC0 ARW samples from raw.pixls.us (ILCE-6400A, ILCE-7M5,
+/// ILCE-1M2, ILME-FX2, ZV-E10M2, ZV-1M2, DSC-RX100M7A, DSC-RX1RM3): drawn on each file's preview, the point lands on
+/// the subject (a lantern, a window, flowers, a spire). ExifTool notes that the camera writes the image centre when
+/// it has no focus location, so an exact centre with no valid frame is treated as not recorded. All samples were
+/// landscape, so a rotated photo is left without a box until one has been checked.
+enum SonyFocus {
+    /// Bytes to read from the start of a file: the samples' maker notes end within the first 8 KB.
+    static let headBytes = 256 << 10
+
+    static func area(head: Data, orientation: Int, width: Int = 0, height: Int = 0) -> FocusArea? {
+        guard orientation == 1, let t = Tiff(Array(head)), let ifd0 = t.ifd(at: t.first) else { return nil }
+        guard (t.string(ifd0[0x010F]) ?? "").uppercased().hasPrefix("SONY") else { return nil }
+        let model = t.string(ifd0[0x0110]) ?? ""
+        guard let exifAt = t.u32s(ifd0[0x8769])?.first, let exif = t.ifd(at: Int(exifAt)),
+              let note = exif[0x927C], note.type == 7 else { return nil }
+        var start = note.offset
+        if t.ascii(at: start, count: 4) == "SONY" { start += 12 }          // "SONY DSC \0\0\0" header, when present
+        guard let maker = t.ifd(at: start) else { return nil }
+        // FocusMode: 0 is manual. Not set by most compact (DSC-) models, which always write 0.
+        if !model.uppercased().hasPrefix("DSC-"), let mode = t.bytes(maker[0x201B])?.first, mode == 0 { return nil }
+        guard let loc = t.u16s(maker[0x2027]), loc.count == 4 else { return nil }
+        let (w, h, x, y) = (Double(loc[0]), Double(loc[1]), Double(loc[2]), Double(loc[3]))
+        guard w > 0, h > 0, x > 0, y > 0, x < w, y < h else { return nil }
+        if width > 0, height > 0, abs(w / h - Double(width) / Double(height)) > 0.02 * w / h { return nil }
+        var frame: CGSize?
+        if let e = maker[0x2037] {
+            var v: [Int]?
+            if e.type == 3 { v = t.u16s(e) }
+            else if let b = t.bytes(e), b.count >= 6 { v = (0..<3).map { t.u16(b, $0 * 2) } }
+            if let v, v.count >= 3, v[2] != 0, v[0] > 0, v[1] > 0, Double(v[0]) <= w, Double(v[1]) <= h {
+                frame = CGSize(width: Double(v[0]) / w, height: Double(v[1]) / h)
+            }
+        }
+        if frame == nil, abs(2 * x - w) <= 1, abs(2 * y - h) <= 1 { return nil }   // the centre, written for "unknown"
+        return FocusArea(center: CGPoint(x: x / w, y: y / h), size: frame)
+    }
+
+    /// The TIFF structure of an ARW, or of a JPEG's Exif segment, read with every offset checked.
+    struct Tiff {
+        struct Entry { let type: Int, count: Int, offset: Int }
+        let b: [UInt8], base: Int, little: Bool, first: Int
+
+        init?(_ bytes: [UInt8]) {
+            var start = 0
+            if bytes.count > 4, bytes[0] == 0xFF, bytes[1] == 0xD8 {         // JPEG: find the APP1 Exif segment
+                var i = 2
+                var found: Int?
+                while i + 4 <= bytes.count, bytes[i] == 0xFF {
+                    let marker = bytes[i + 1], len = Int(bytes[i + 2]) << 8 | Int(bytes[i + 3])
+                    if marker == 0xDA || len < 2 { break }
+                    if marker == 0xE1, i + 10 <= bytes.count, Array(bytes[(i + 4)..<(i + 10)]) == Array("Exif\0\0".utf8) {
+                        found = i + 10
+                        break
+                    }
+                    i += 2 + len
+                }
+                guard let f = found else { return nil }
+                start = f
+            }
+            guard start + 8 <= bytes.count else { return nil }
+            let le: Bool
+            if bytes[start] == 0x49, bytes[start + 1] == 0x49 { le = true }
+            else if bytes[start] == 0x4D, bytes[start + 1] == 0x4D { le = false }
+            else { return nil }
+            let v = (0..<4).map { Int(bytes[start + 4 + $0]) }
+            b = bytes
+            base = start
+            little = le
+            first = le ? v[0] | v[1] << 8 | v[2] << 16 | v[3] << 24 : v[3] | v[2] << 8 | v[1] << 16 | v[0] << 24
+        }
+
+        func u16(_ a: [UInt8], _ o: Int) -> Int {
+            little ? Int(a[o]) | Int(a[o + 1]) << 8 : Int(a[o]) << 8 | Int(a[o + 1])
+        }
+        func u32(_ o: Int) -> Int {
+            let v = (0..<4).map { Int(b[o + $0]) }
+            return little ? v[0] | v[1] << 8 | v[2] << 16 | v[3] << 24 : v[3] | v[2] << 8 | v[1] << 16 | v[0] << 24
+        }
+        func ascii(at o: Int, count n: Int) -> String? {
+            let s = base + o
+            guard o >= 0, n >= 0, s + n <= b.count else { return nil }
+            return String(decoding: b[s..<(s + n)], as: UTF8.self)
+        }
+
+        /// The entries of the IFD at `offset` (from the TIFF header), by tag; nil if it doesn't fit or looks wrong.
+        func ifd(at offset: Int) -> [Int: Entry]? {
+            let o = base + offset
+            guard offset >= 8, o + 2 <= b.count else { return nil }
+            let n = u16(b, o)
+            guard n > 0, n < 1000, o + 2 + 12 * n <= b.count else { return nil }
+            let sizes = [1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8, 13: 4]
+            var out: [Int: Entry] = [:]
+            for i in 0..<n {
+                let e = o + 2 + 12 * i
+                let tag = u16(b, e), type = u16(b, e + 2), count = u32(e + 4)
+                guard let size = sizes[type], count >= 0, count < 1 << 24 else { continue }
+                // Values of 4 bytes or less sit in the entry itself; larger ones at an offset from the TIFF header.
+                out[tag] = Entry(type: type, count: count, offset: size * count <= 4 ? e + 8 - base : u32(e + 8))
+            }
+            return out
+        }
+
+        func bytes(_ e: Entry?) -> [UInt8]? {
+            guard let e, [1, 2, 6, 7].contains(e.type) else { return nil }
+            let s = base + e.offset
+            guard e.offset >= 0, s + e.count <= b.count else { return nil }
+            return Array(b[s..<(s + e.count)])
+        }
+        func string(_ e: Entry?) -> String? {
+            guard let e, e.type == 2, let a = bytes(e) else { return nil }
+            return String(decoding: a.prefix { $0 != 0 }, as: UTF8.self).trimmingCharacters(in: .whitespaces)
+        }
+        func u16s(_ e: Entry?) -> [Int]? {
+            guard let e, e.type == 3 else { return nil }
+            let s = base + e.offset
+            guard e.offset >= 0, s + 2 * e.count <= b.count else { return nil }
+            return (0..<e.count).map { u16(b, s + 2 * $0) }
+        }
+        func u32s(_ e: Entry?) -> [Int]? {
+            guard let e, e.type == 4 || e.type == 13 else { return nil }
+            let s = base + e.offset
+            guard e.offset >= 0, s + 4 * e.count <= b.count else { return nil }
+            return (0..<e.count).map { u32(s + 4 * $0) }
         }
     }
 }

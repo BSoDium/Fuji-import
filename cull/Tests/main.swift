@@ -603,6 +603,36 @@ test("sharpness: detail scores higher than its blurred copy, flat scores zero") 
     check(Sharpness.score(gray: [], width: 0, height: 0) == 0, "empty")
 }
 
+test("sharpness: judged where the subject is") {
+    // A sharp left half and a soft right half: the region decides which one the score sees.
+    let w = 160, h = 96
+    let sharp = pattern(w, h, blur: 0), soft = pattern(w, h, blur: 3)
+    var g = sharp
+    for y in 0..<h { for x in 80..<w { g[y * w + x] = soft[y * w + x] } }
+    let onSharp = Sharpness.score(gray: g, width: w, height: h, region: CGRect(x: 0.05, y: 0.1, width: 0.4, height: 0.8))
+    let onSoft = Sharpness.score(gray: g, width: w, height: h, region: CGRect(x: 0.55, y: 0.1, width: 0.4, height: 0.8))
+    check(onSharp > onSoft * 2, "the soft half scores low even though the other half is sharp: \(onSharp) \(onSoft)")
+    check(Sharpness.score(gray: g, width: w, height: h, region: CGRect(x: 0, y: 0, width: 0.02, height: 0.02)) == Sharpness.score(gray: g, width: w, height: h), "a region too small for a tile falls back to the whole frame")
+    let a = FocusArea(center: CGPoint(x: 0.7, y: 0.5), size: CGSize(width: 0.05, height: 0.05))
+    let faces = [CGRect(x: 0.1, y: 0.2, width: 0.25, height: 0.35), CGRect(x: 0.6, y: 0.3, width: 0.2, height: 0.3)]
+    let r = Sharpness.region(faces: faces, focus: a)!
+    check(r.midX > 0.6 && r.midX < 0.8, "the face nearest the focus area")
+    check(Sharpness.region(faces: faces, focus: nil)!.minX < 0.2, "no focus area: the largest face")
+    let win = Sharpness.region(faces: [], focus: a)!
+    check(abs(win.midX - 0.7) < 0.001 && win.width >= 0.12, "no face: a window around the focus area")
+    check(Sharpness.region(faces: [], focus: nil) == nil, "nothing recorded: whole frame")
+    check(Sharpness.region(faces: [], focus: FocusArea(center: CGPoint(x: 0.99, y: 0.5), size: nil))!.maxX <= 1, "the window stays inside the frame")
+}
+
+test("sharpness: one method per burst") {
+    let whole = ["a": 10.0, "b": 50.0, "c": 20.0]
+    let both = Sharpness.effective(whole: whole, subject: ["a": 90, "b": 30, "c": 60], bursts: [["a", "b", "c"]])
+    check(both == ["a": 90, "b": 30, "c": 60], "every frame has a subject score: all judged on it")
+    let some = Sharpness.effective(whole: whole, subject: ["a": 90, "b": 30], bursts: [["a", "b", "c"]])
+    check(some == whole, "one frame without a subject: the whole burst by whole-frame scores")
+    check(Sharpness.effective(whole: whole, subject: ["a": 90, "b": 30], bursts: [["a", "b"], ["c"]])["c"] == 20, "other bursts are separate")
+}
+
 test("sharpness: a small sharp subject on a soft background still scores high") {
     var g = pattern(128, 128, blur: 3)
     let detail = pattern(128, 128, blur: 0)
@@ -754,6 +784,137 @@ test("focus area from ImageIO's {ExifAux} AFInfo, as read from a real X-T4 RAF")
     check(centre.map { near($0.center, 0.5001603, 0.4997596) } == true, "camera JPEG, centre point: \(String(describing: centre))")
     let portrait = FocusPoint.area(exifAux: ["AFInfo": ["0.6847757", "0.3699519", "0.05", "0.05", "f"]], orientation: 8)
     check(portrait.map { near($0.center, 0.3949519, 1 - 0.7097757) } == true, "camera JPEG, portrait: \(String(describing: portrait))")
+}
+
+/// A minimal little-endian TIFF laid out as a Sony ARW's start: IFD0 (Make, Model, Exif pointer), the Exif IFD
+/// (MakerNote), and the Sony maker note IFD with the given tags. Offsets are from the TIFF header, as in the camera's
+/// files. The values used below are the ones read from CC0 samples on raw.pixls.us (see SonyFocus).
+func sonyTiff(make: String = "SONY", model: String, location: [Int]?, frame: [UInt8]? = nil, focusMode: UInt8? = 2,
+              header: Bool = true) -> [UInt8] {
+    typealias Tag = (tag: Int, type: Int, count: Int, data: [UInt8])
+    func le16(_ v: Int) -> [UInt8] { [UInt8(v & 0xFF), UInt8(v >> 8 & 0xFF)] }
+    func le32(_ v: Int) -> [UInt8] { le16(v & 0xFFFF) + le16(v >> 16 & 0xFFFF) }
+    func padded(_ d: [UInt8]) -> [UInt8] { d.count % 2 == 1 ? d + [0] : d }
+    /// An IFD that will sit at `start` (from the TIFF header), its values over 4 bytes right after it.
+    func ifd(_ tags: [Tag], at start: Int) -> [UInt8] {
+        var body = le16(tags.count), data: [UInt8] = []
+        let dataStart = start + 2 + 12 * tags.count + 4
+        for t in tags.sorted(by: { $0.tag < $1.tag }) {
+            body += le16(t.tag) + le16(t.type) + le32(t.count)
+            if t.data.count <= 4 { body += t.data + [UInt8](repeating: 0, count: 4 - t.data.count) }
+            else { body += le32(dataStart + data.count); data += padded(t.data) }
+        }
+        return body + le32(0) + data
+    }
+    let makeBytes = Array(make.utf8) + [0], modelBytes = Array(model.utf8) + [0]
+    let stringsAt = 8 + 2 + 3 * 12 + 4
+    let modelAt = stringsAt + padded(makeBytes).count
+    let exifAt = modelAt + padded(modelBytes).count
+    let noteAt = exifAt + 2 + 12 + 4
+    let prefix: [UInt8] = header ? Array("SONY DSC ".utf8) + [0, 0, 0] : []
+    var maker: [Tag] = [(0x2000, 7, 1, [0])]
+    if let m = focusMode { maker.append((0x201B, 1, 1, [m])) }
+    if let l = location { maker.append((0x2027, 3, 4, l.flatMap(le16))) }
+    if let f = frame { maker.append((0x2037, 7, f.count, f)) }
+    let note = prefix + ifd(maker, at: noteAt + prefix.count)
+    var out: [UInt8] = Array("II".utf8) + le16(42) + le32(8)
+    out += le16(3)
+    out += le16(0x010F) + le16(2) + le32(makeBytes.count) + (makeBytes.count <= 4 ? padded(makeBytes) + [UInt8](repeating: 0, count: 4 - padded(makeBytes).count) : le32(stringsAt))
+    out += le16(0x0110) + le16(2) + le32(modelBytes.count) + le32(modelAt)
+    out += le16(0x8769) + le16(4) + le32(1) + le32(exifAt) + le32(0)
+    out += padded(makeBytes) + padded(modelBytes)
+    precondition(out.count == exifAt, "layout")
+    out += le16(1) + le16(0x927C) + le16(7) + le32(note.count) + le32(noteAt) + le32(0)
+    precondition(out.count == noteAt, "layout")
+    return out + note
+}
+
+func jpegWrapping(_ tiff: [UInt8]) -> [UInt8] {
+    let len = tiff.count + 8
+    return [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x4A, 0x46,               // a small APP0 first, as cameras write
+            0xFF, 0xE1, UInt8(len >> 8), UInt8(len & 0xFF)] + Array("Exif".utf8) + [0, 0] + tiff + [0xFF, 0xD9]
+}
+
+test("Sony focus point from the maker note (FocusLocation 0x2027, FocusFrameSize 0x2037), as CC0 samples hold it") {
+    let near = { (a: CGFloat, b: Double) in abs(Double(a) - b) < 1e-6 }
+    // ZV-E10M2 DSC00696.ARW: 6192 x 4128, focus 2767, 2064, frame 135 x 138 (valid), AF-S. The point is on the lantern.
+    let zv = sonyTiff(model: "ZV-E10M2", location: [6192, 4128, 2767, 2064], frame: [135, 0, 138, 0, 1, 1])
+    let a = SonyFocus.area(head: Data(zv), orientation: 1, width: 6192, height: 4128)
+    check(a.map { near($0.center.x, 2767.0 / 6192) && near($0.center.y, 2064.0 / 4128) } == true, "ARW point: \(String(describing: a))")
+    check(a?.size.map { near($0.width, 135.0 / 6192) && near($0.height, 138.0 / 4128) } == true, "frame size")
+    check(SonyFocus.area(head: Data(jpegWrapping(zv)), orientation: 1) == a, "the same from a camera JPEG's Exif segment")
+    // DSC-RX100M7A RX700064.ARW: maker note without the "SONY DSC" header, no frame size.
+    let rx = SonyFocus.area(head: Data(sonyTiff(model: "DSC-RX100M7A", location: [5472, 3080, 3249, 1540], header: false)),
+                            orientation: 1, width: 5472, height: 3080)
+    check(rx.map { near($0.center.x, 3249.0 / 5472) && near($0.center.y, 1540.0 / 3080) && $0.size == nil } == true,
+          "no header, no frame: \(String(describing: rx))")
+    // ILCE-1M2: the exact centre with the frame marked not valid: what the camera writes when it doesn't know.
+    check(SonyFocus.area(head: Data(sonyTiff(model: "ILCE-1M2", location: [8640, 5760, 4320, 2880], frame: [85, 8, 0, 6, 0, 0])),
+                         orientation: 1) == nil, "centre without a valid frame is not recorded")
+    // ILCE-7M5: the centre, with a valid frame (centre AF area): shown.
+    let c = SonyFocus.area(head: Data(sonyTiff(model: "ILCE-7M5", location: [7008, 4672, 3504, 2336], frame: [233, 2, 82, 2, 1, 1])),
+                           orientation: 1)
+    check(c.map { near($0.center.x, 0.5) && near($0.center.y, 0.5) && $0.size != nil } == true, "centre with a frame: \(String(describing: c))")
+}
+
+test("Sony focus point: nothing when it can't be trusted, and never a crash on damaged files") {
+    let good = sonyTiff(model: "ZV-E10M2", location: [6192, 4128, 2767, 2064], frame: [135, 0, 138, 0, 1, 1])
+    check(SonyFocus.area(head: Data(good), orientation: 1) != nil, "the good file reads")
+    check(SonyFocus.area(head: Data(good), orientation: 6) == nil, "rotated: not checked on a sample yet, so not shown")
+    check(SonyFocus.area(head: Data(good), orientation: 1, width: 4000, height: 4000) == nil, "image of another shape")
+    check(SonyFocus.area(head: Data(good), orientation: 1, width: 1616, height: 1080) != nil, "a smaller image of the same shape")
+    check(SonyFocus.area(head: Data(sonyTiff(model: "ILCE-6400A", location: [6000, 4000, 2053, 2658], focusMode: 0)),
+                         orientation: 1) == nil, "manual focus")
+    check(SonyFocus.area(head: Data(sonyTiff(model: "DSC-RX100M7A", location: [5472, 3080, 3249, 1540], focusMode: 0)),
+                         orientation: 1) != nil, "compacts always write 0 there: not read as manual")
+    check(SonyFocus.area(head: Data(sonyTiff(model: "ZV-E10M2", location: [6192, 4128, 7000, 2064])), orientation: 1) == nil, "outside")
+    check(SonyFocus.area(head: Data(sonyTiff(model: "ZV-E10M2", location: [0, 0, 1, 1])), orientation: 1) == nil, "no size")
+    check(SonyFocus.area(head: Data(sonyTiff(model: "ZV-E10M2", location: nil)), orientation: 1) == nil, "no FocusLocation")
+    check(SonyFocus.area(head: Data(sonyTiff(make: "Canon", model: "EOS R6", location: [6000, 4000, 100, 100])),
+                         orientation: 1) == nil, "another make's file, even laid out the same")
+    check(SonyFocus.area(head: Data(), orientation: 1) == nil, "empty")
+    check(SonyFocus.area(head: Data("not a photo at all".utf8), orientation: 1) == nil, "not TIFF or JPEG")
+    // Every truncation and every single damaged byte: any answer but a crash. A damaged value may still read as a
+    // point, but never one outside the image.
+    var inside = true
+    for n in 0..<good.count { if let a = SonyFocus.area(head: Data(good[..<n]), orientation: 1),
+                                 !(0...1).contains(a.center.x) || !(0...1).contains(a.center.y) { inside = false } }
+    for i in 0..<good.count {
+        for v: UInt8 in [0x00, 0xFF, 0x80] {
+            var d = good; d[i] = v
+            if let a = SonyFocus.area(head: Data(d), orientation: 1), !(0...1).contains(a.center.x) || !(0...1).contains(a.center.y) {
+                inside = false
+            }
+        }
+    }
+    check(inside, "truncated or damaged files never give a point outside the image")
+}
+
+test("focus area by maker: Fujifilm through ImageIO, Sony from its maker note, any other maker nothing") {
+    let n = { (d: Double) in NSNumber(value: d) }
+    let afInfo: [String: Any] = ["AFInfo": [n(0.5450634), n(0.475034), n(0.04981884), n(0.04993207), "f"] as [Any]]
+    var asked = false
+    let fuji = FocusPoint.area(make: "FUJIFILM", model: "X-T4", exifAux: afInfo, makerFuji: nil, width: 6240, height: 4160,
+                               orientation: 1) { asked = true; return nil }
+    check(fuji == FocusPoint.area(exifAux: afInfo, orientation: 1) && fuji != nil, "Fujifilm: AFInfo as before")
+    check(!asked, "a Fujifilm file is not read again for a Sony maker note")
+    let fujiPixel = FocusPoint.area(make: "FUJIFILM ", model: nil, exifAux: nil, makerFuji: ["FocusPixel": [3120, 2080]],
+                                    width: 6240, height: 4160, orientation: 1) { nil }
+    check(fujiPixel?.center == CGPoint(x: 0.5, y: 0.5), "Fujifilm without AFInfo: FocusPixel")
+    // ImageIO could expose an AFInfo for another maker, with another meaning: it must not be drawn.
+    for make in ["Canon", "NIKON CORPORATION", "OM Digital Solutions", "Panasonic", "", "Leica Camera AG"] {
+        check(FocusPoint.area(make: make, model: nil, exifAux: afInfo, makerFuji: ["FocusPixel": [3120, 2080]],
+                              width: 6240, height: 4160, orientation: 1) { asked = true; return nil } == nil, "\(make): nothing")
+    }
+    check(FocusPoint.area(make: nil, model: nil, exifAux: afInfo, makerFuji: nil, width: 1, height: 1, orientation: 1) { nil } == nil,
+          "no make: nothing")
+    check(!asked, "other makers' files are not read")
+    let sonyHead = Data(sonyTiff(model: "ZV-E10M2", location: [6192, 4128, 2767, 2064], frame: [135, 0, 138, 0, 1, 1]))
+    let sony = FocusPoint.area(make: "SONY", model: "ZV-E10M2", exifAux: afInfo, makerFuji: nil, width: 6192, height: 4128,
+                               orientation: 1) { sonyHead }
+    check(sony == SonyFocus.area(head: sonyHead, orientation: 1) && sony != nil, "Sony: its maker note, not AFInfo")
+    check(FocusPoint.area(make: "SONY", model: "ZV-E10M2", exifAux: afInfo, makerFuji: nil, width: 6192, height: 4128,
+                          orientation: 1) { nil } == nil, "Sony file that can't be read: nothing")
 }
 
 // MARK: - Sync summary and formatting
@@ -987,6 +1148,8 @@ test("keep one of a burst: the frame becomes a pick, the others Delete both, ear
     check(r.changes == [.init(id: "c", mark: .pick), .init(id: "a", mark: .reject), .init(id: "e", mark: .reject)], "\(r)")
     r = Bulk.keepOne("c", in: burst, marks: ["c": .pick, "a": .reject, "b": .reject, "d": .reject, "e": .reject])
     check(r.changes.isEmpty && r.removing.count == 4, "nothing left to do: \(r)")
+    check(Bulk.keepOne("c", in: burst, marks: [:], as: .jpegOnly).changes.first == .init(id: "c", mark: .jpegOnly), "⇧J: the kept frame becomes Keep JPEG only")
+    check(Bulk.keepOne("c", in: burst, marks: ["c": .rawOnly], as: .rawOnly).changes.contains { $0.id == "c" } == false, "⇧R on a frame already RAW only changes nothing for it")
     check(Bulk.keepOne("c", in: ["c"], marks: [:]).changes == [.init(id: "c", mark: .pick)], "a lone frame")
 }
 
@@ -1019,6 +1182,16 @@ test("keep keys: a full stop keeps whatever Shift says (AZERTY), only Shift-K an
     check(KeepKey.action(characters: "k", shift: false) == .keep && KeepKey.action(characters: "p", shift: false) == .keep, "K, P keep")
     check(KeepKey.action(characters: "K", shift: true) == .keepOnlyThisFrame && KeepKey.action(characters: "P", shift: true) == .keepOnlyThisFrame, "⇧K, ⇧P")
     check(KeepKey.action(characters: ".", shift: false) == .keep && KeepKey.action(characters: ".", shift: true) == .keep, "a full stop is always a plain keep")
+    let pair = Photo(id: "p", stem: "p", jpeg: URL(fileURLWithPath: "/x/p.JPG"), raw: URL(fileURLWithPath: "/x/p.RAF"), date: Date())
+    let lone = Photo(id: "l", stem: "l", jpeg: URL(fileURLWithPath: "/x/l.JPG"), raw: nil, date: Date())
+    let mixed = [pair, lone]
+    let kp = Bulk.plan(.jpegOnly, photos: mixed, marks: [:], loneAs: .pick)
+    check(kp.changes == [.init(id: "p", mark: .jpegOnly), .init(id: "l", mark: .pick)] && kp.skipped.isEmpty, "K on a selection: pairs per the setting, a lone file kept")
+    check(Bulk.plan(.jpegOnly, photos: mixed, marks: ["p": .jpegOnly, "l": .pick], loneAs: .pick).clears, "K again clears them all")
+    check(Bulk.plan(.jpegOnly, photos: mixed, marks: [:]).skipped == ["l"], "J on a selection still skips a lone file")
+    check(KeepKey.action(characters: "j", shift: true) == nil && KeepKey.action(characters: "r", shift: false) == nil, "J and R are marks, not this group's (⇧J, ⇧R are handled beside them)")
+    check(KeepKind.both.mark(for: pair) == .pick && KeepKind.jpeg.mark(for: pair) == .jpegOnly && KeepKind.raw.mark(for: pair) == .rawOnly, "K keeps what the setting says for a pair")
+    check(KeepKind.jpeg.mark(for: lone) == .pick && KeepKind.raw.mark(for: lone) == .pick, "a lone file is simply kept")
     check(KeepKey.action(characters: "x", shift: false) == nil, "other keys are not this group's")
 }
 
@@ -1044,6 +1217,24 @@ test("cloud drives: CloudStorage providers and iCloud Drive count, other folders
     check(CloudDrive.name("\(h)/Library/CloudStorage/OneDrive-Personal/P") == "OneDrive", "onedrive name")
     check(CloudDrive.name("\(h)/Library/Mobile Documents/com~apple~CloudDocs/P") == "iCloud Drive", "icloud name")
     check(CloudDrive.name("\(h)/Pictures") == nil, "no name outside")
+}
+
+test("Bulk.dragFiles") {
+    func ph(_ s: String, jpeg: Bool, raw: Bool) -> Photo {
+        Photo(id: s, stem: s, jpeg: jpeg ? URL(fileURLWithPath: "/x/\(s).JPG") : nil, raw: raw ? URL(fileURLWithPath: "/x/\(s).RAF") : nil, date: Date())
+    }
+    let photos = ["a": ph("a", jpeg: true, raw: true), "b": ph("b", jpeg: false, raw: true), "c1": ph("c1", jpeg: true, raw: true),
+                  "c2": ph("c2", jpeg: true, raw: false), "d": ph("d", jpeg: true, raw: false)]
+    let entries: [Stacks.Entry] = [.photo("a"), .photo("b"), .stack(cover: "c1", frames: ["c1", "c2"], key: "c1"), .photo("d")]
+    func names(_ sel: Set<String>, raw: Bool = false) -> [String] {
+        Bulk.dragFiles(selected: sel, entries: entries, preferRaw: raw) { photos[$0] }.map(\.lastPathComponent)
+    }
+    check(names(["a"]) == ["a.JPG"], "a pair drags its JPEG")
+    check(names(["a"], raw: true) == ["a.RAF"], "with the option key, its RAW")
+    check(names(["b"]) == ["b.RAF"], "a lone RAW drags the RAW")
+    check(names(["c2"]) == ["c1.JPG", "c2.JPG"], "a closed stack drags all its frames, even when a hidden frame is the one selected")
+    check(names(["d", "a", "b", "c1"]) == ["a.JPG", "b.RAF", "c1.JPG", "c2.JPG", "d.JPG"], "several: grid order, one file each, a stack's frames together")
+    check(names([]).isEmpty, "nothing selected, nothing dragged")
 }
 
 test("scroll label: day, month or year by how long the library is") {

@@ -1,0 +1,43 @@
+# Timings of Fuji Keep while its window is resized, before and after a pull request, on the demo library only.
+# "Before" is the base branch plus the commits whose message starts with "Bench:" (the benchmark itself).
+name: Perf
+
+on:
+  pull_request:
+    paths: ['cull/**', '.github/workflows/perf.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: perf-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  resize:
+    name: Window resize timings (macOS 27)
+    runs-on: xcode-27
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Build this branch
+        run: cull/build.sh
+      - name: Build the base branch plus the benchmark commits, for "before"
+        run: |
+          git config user.email ci@example.invalid; git config user.name ci
+          base=$(git merge-base origin/main HEAD)
+          git worktree add --detach "$RUNNER_TEMP/before" "$base"
+          cd "$RUNNER_TEMP/before"
+          for c in $(git log --reverse --format=%H --grep='^Bench:' "$base..$GITHUB_SHA"); do git cherry-pick -X theirs "$c" || { echo "could not apply $c"; git cherry-pick --abort; }; done
+          git -C "$GITHUB_WORKSPACE" show "$GITHUB_SHA:cull/perf.sh" > cull/perf.sh
+          cull/build.sh
+      - name: Timings
+        run: |
+          if git log -1 --format=%s | grep -q '\[profile\]'; then echo "skipped for a profile-only commit"; exit 0; fi
+          echo "== before"; cull/perf.sh "$(ls -d "$RUNNER_TEMP"/before/cull/build/*.app | head -n 1)" 1 | tee "$RUNNER_TEMP/before.txt"
+          echo "== after";  PERF_SCORE_CHECK=1 cull/perf.sh "cull/build/Fuji Keep.app" 1 | tee "$RUNNER_TEMP/after.txt"
+          grep -q "score check: .*: ok" "$RUNNER_TEMP/after.txt" || { echo "scores did not all arrive after scrolling"; exit 1; }
+          { echo '### Resize timings'; echo '```'; echo before; cat "$RUNNER_TEMP/before.txt"; echo after; cat "$RUNNER_TEMP/after.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

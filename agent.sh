@@ -1,7 +1,8 @@
 #!/bin/sh
 # Run by the LaunchAgent (local.fuji-import) at login, on every mount and every 5 minutes. Starts Fuji Import.app
 # only when there is something for it to do, so it costs nothing otherwise:
-#   * a camera card: a Fujifilm folder or RAF files, or any camera folder such as DCIM/100CANON (the importer then
+#   * a camera card: a Fujifilm folder or RAF files, any camera folder such as DCIM/100CANON, or a video-only
+#     card's Sony XAVC or AVCHD folder (the importer then
 #     checks that the card is FAT or exFAT, as cameras format them);
 #   * uploads (photos or the settings backup) still waiting, or files flagged "please check" to look for again;
 #   * a FAT or exFAT volume not looked at since it was inserted: maybe a card with no photos on it, which the
@@ -12,8 +13,9 @@ D="${FUJI_IMPORT_HOME:-$HOME/Library/Application Support/FujiImport}"
 V="${FUJI_IMPORT_VOLUMES:-/Volumes}"
 sleep "${FUJI_IMPORT_AGENT_DELAY:-3}"
 run() { touch "$D/auto-run"; exec ${FUJI_IMPORT_OPEN:-/usr/bin/open} -g "$HOME/Applications/Fuji Import.app"; }
-for d in "$V"/*/DCIM/*FUJI "$V"/*/DCIM/*/*.RAF "$V"/*/DCIM/*/*.raf \
-         "$V"/*/DCIM/[1-9][0-9][0-9][0-9A-Za-z_][0-9A-Za-z_][0-9A-Za-z_][0-9A-Za-z_][0-9A-Za-z_]; do
+for d in "$V"/*/DCIM/*.[jJ][pP][gG] "$V"/*/DCIM/*.[jJ][pP][eE][gG] "$V"/*/DCIM/*FUJI "$V"/*/DCIM/*/*.RAF "$V"/*/DCIM/*/*.raf \
+         "$V"/*/DCIM/[1-9][0-9][0-9][0-9A-Za-z_][0-9A-Za-z_][0-9A-Za-z_][0-9A-Za-z_][0-9A-Za-z_] \
+         "$V"/*/PRIVATE/M4ROOT "$V"/*/PRIVATE/AVCHD "$V"/*/AVCHD "$V"/*/MP_ROOT; do
   [ -e "$d" ] && run
 done
 grep -q '"card"' "$D/pending.json" 2>/dev/null && run

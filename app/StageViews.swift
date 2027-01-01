@@ -24,6 +24,7 @@ struct ImportStage: Equatable {
         func copy(_ p: Progress) -> ImportStage { ImportStage(kind: .copy, progress: p, done: copied, total: copyTotal, drive: d) }
         func upload(_ p: Progress) -> ImportStage { ImportStage(kind: .upload, progress: p, done: uploaded, total: uploadTotal, drive: d) }
         switch phase {
+        case "waiting": return [copy(.waiting), upload(.waiting)]
         case "copying": return [copy(.active), upload(.waiting)]
         case "uploading": return [copy(.done), upload(.active)]
         default: return []
@@ -42,6 +43,7 @@ struct ImportStage: Equatable {
 
     var title: String {
         switch (kind, progress) {
+        case (.copy, .waiting): return "Waiting to copy"
         case (.copy, .done): return "Copied to this Mac"
         case (.copy, _): return "Copying to this Mac"
         case (.upload, .done): return "Uploaded to \(drive)"
@@ -52,7 +54,7 @@ struct ImportStage: Equatable {
 
     /// The stage's symbol in its node while it waits or runs (down onto this Mac, up to the cloud); a done stage shows a
     /// check mark in its place. The live activity's ring uses the same two.
-    var symbol: String { kind == .copy ? "arrow.down" : "arrow.up" }
+    var symbol: String { kind == .copy ? Glyphs.copy : Glyphs.upload }
 
     var fraction: Double? {
         guard progress == .active, let done = done, let total = total, total > 0 else { return nil }
@@ -62,7 +64,7 @@ struct ImportStage: Equatable {
     /// The numbers at the end of the row: "4 of 28" while it runs, "28 files" once done, "Next" while waiting.
     var count: String? {
         switch progress {
-        case .waiting: return "Next"
+        case .waiting: return kind == .copy ? total.flatMap { $0 > 0 ? ($0 == 1 ? "1 file" : "\($0) files") : nil } : "Next"
         case .active: return total.map { "\(done ?? 0) of \($0)" }
         case .done: return total.flatMap { $0 > 0 ? ($0 == 1 ? "1 file" : "\($0) files") : nil }
         }
@@ -75,6 +77,72 @@ struct ImportStage: Equatable {
         case .active: return total.map { "\(title), \(done ?? 0) of \($0) files" } ?? title
         case .done: return count.map { "\(title), \($0)" } ?? title
         }
+    }
+}
+
+/// The symbols for the two stages, in one place. Copying is not downloading (the photos go from the card to this Mac), so
+/// the arrow down was tried against other symbols for it; Preview.swift sets these to draw each candidate.
+enum Glyphs {
+    static let copy = "arrow.down"
+    static let upload = "arrow.up"
+}
+
+/// What the one live activity says about several cards at once, by stage (Together.swift): what is being copied, what
+/// is being uploaded, and how many cards are waiting for their turn. Copying and uploading are the two things going on,
+/// whichever card each is about.
+struct ActivityLanes: Codable, Hashable {
+    struct Lane: Codable, Hashable {
+        var done: Int
+        var total: Int
+        var cards: Int
+        var name: String            // "64 GB card", or "2 cards"
+        var fraction: Double? { total > 0 ? min(1, Double(max(0, done)) / Double(total)) : nil }
+        var percent: Int? { fraction.map { min(99, Int($0 * 100)) } }
+    }
+    var copy: Lane?
+    var upload: Lane?
+    var queued: Int = 0
+    var queuedFiles: Int = 0
+    var queuedName: String? = nil
+
+    /// Cards in all, for "3 cards".
+    var cards: Int { (copy?.cards ?? 0) + (upload?.cards ?? 0) + queued }
+}
+
+/// Two rings, one inside the other: the outer one for the upload, the inner one for the copy. Where both are going on.
+struct DoubleRing: View {
+    var outer: Double?          // upload
+    var inner: Double?          // copy
+    var line: CGFloat
+    var gap: CGFloat
+
+    var body: some View {
+        GeometryReader { g in
+            let s = min(g.size.width, g.size.height)
+            let small = s - 2 * (line + gap)
+            ZStack {
+                ring(outer, size: s)
+                ring(inner, size: small)
+            }
+            .frame(width: s, height: s)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .animation(.spring(response: 0.6, dampingFraction: 1), value: outer)
+            .animation(.spring(response: 0.6, dampingFraction: 1), value: inner)
+        }
+        .aspectRatio(1, contentMode: .fit)
+        .accessibilityElement()
+        .accessibilityLabel("Copying and uploading")
+    }
+
+    private func ring(_ f: Double?, size: CGFloat) -> some View {
+        ZStack {
+            Circle().stroke(Color.accentColor.opacity(0.28), lineWidth: line)
+            Circle().trim(from: 0, to: CGFloat(f ?? 0))
+                .stroke(Color.accentColor, style: StrokeStyle(lineWidth: line, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+        }
+        .padding(line / 2)
+        .frame(width: size, height: size)
     }
 }
 
@@ -97,8 +165,8 @@ struct StageRing: View {
     }
     var symbol: String {
         switch look {
-        case .copying: return "arrow.down"
-        case .uploading: return "arrow.up"
+        case .copying: return Glyphs.copy
+        case .uploading: return Glyphs.upload
         case .safe: return "checkmark"
         case .uploaded: return "checkmark"        // on the drive, not "safe to format": same check, but the ring is blue, not green
         case .problem: return "exclamationmark"
