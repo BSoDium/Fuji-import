@@ -873,6 +873,21 @@ final class EditGenerations: @unchecked Sendable {
     private var byPath: [String: Int] = [:]
     func generation(_ url: URL) -> Int { lock.lock(); defer { lock.unlock() }; return byPath[url.path] ?? 0 }
     func bump(_ url: URL) { lock.lock(); byPath[url.path, default: 0] += 1; lock.unlock() }
+    /// True once Fuji Keep has rewritten this file since it was opened.
+    func edited(_ url: URL) -> Bool { generation(url) > 0 }
+}
+
+/// Whether a photo's JPEG may be rewritten now. A file that is still on its way to Nextcloud for the first time is left
+/// alone (half an upload, or the importer matching it by checksum). A file Fuji Keep itself rewrote, and that is now
+/// uploading that change, may be rewritten again at once: its earlier upload was confirmed, and this is what lets a
+/// photo be turned twice, or turned back, straight after the first turn.
+func mayRewrite(_ state: CloudState, onThisMac: Bool, importerWaiting: Bool, editedHere: Bool) -> Bool {
+    guard onThisMac, !importerWaiting else { return false }
+    switch state {
+    case .uploaded, .local: return true
+    case .uploading, .waiting: return editedHere
+    case .missing, .error: return false
+    }
 }
 
 /// The camera and lens names you have typed, to pick again next time.

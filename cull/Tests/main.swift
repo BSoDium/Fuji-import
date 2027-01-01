@@ -325,6 +325,25 @@ test("a file removed by someone else since listing is skipped, not an error else
     check(r.failed.count == 1 && r.moved.count == 1, "one moved, one missing")
 }
 
+// MARK: - Turning again while the first turn uploads
+
+test("a photo Fuji Keep just rewrote may be rewritten again while it uploads") {
+    check(mayRewrite(.uploaded, onThisMac: true, importerWaiting: false, editedHere: false), "uploaded")
+    check(mayRewrite(.local, onThisMac: true, importerWaiting: false, editedHere: false), "local")
+    check(!mayRewrite(.uploading, onThisMac: true, importerWaiting: false, editedHere: false), "first upload left alone")
+    check(!mayRewrite(.waiting, onThisMac: true, importerWaiting: false, editedHere: false), "first upload left alone, waiting")
+    check(mayRewrite(.uploading, onThisMac: true, importerWaiting: false, editedHere: true), "our own change uploading")
+    check(mayRewrite(.waiting, onThisMac: true, importerWaiting: false, editedHere: true), "our own change waiting")
+    check(!mayRewrite(.uploading, onThisMac: true, importerWaiting: true, editedHere: true), "the importer still has it")
+    check(!mayRewrite(.uploaded, onThisMac: false, importerWaiting: false, editedHere: true), "not on this Mac")
+    check(!mayRewrite(.missing, onThisMac: true, importerWaiting: false, editedHere: true), "missing")
+    check(!mayRewrite(.error("x"), onThisMac: true, importerWaiting: false, editedHere: true), "error")
+    let u = tempDir().appendingPathComponent("A.JPG")
+    check(!EditGenerations.shared.edited(u), "not edited yet")
+    EditGenerations.shared.bump(u)
+    check(EditGenerations.shared.edited(u), "edited after a write")
+}
+
 // MARK: - The importer's waiting uploads
 
 test("a photo with any file still uploading is left whole") {

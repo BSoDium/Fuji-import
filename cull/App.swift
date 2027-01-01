@@ -1429,7 +1429,8 @@ final class CullModel: ObservableObject {
             for p in targets {
                 guard let url = p.jpeg else { rawOnly += 1; continue }
                 let state = CullModel.cloudState(url)
-                guard state == .uploaded || state == .local, FullImages.isLocal(url), !blocked.blocks(url) else { notReady += 1; continue }
+                guard mayRewrite(state, onThisMac: FullImages.isLocal(url), importerWaiting: blocked.blocks(url),
+                                 editedHere: EditGenerations.shared.edited(url)) else { notReady += 1; continue }
                 guard let tags = ExifTags.read(url) else { failed.append("\(p.stem): can't read it"); continue }
                 guard let t = plan(tags) else { unchanged += 1; continue }
                 do {
@@ -1460,7 +1461,7 @@ final class CullModel: ObservableObject {
         }
         if notReady > 0 {
             let one = notReady == 1 && draft?.ids.count ?? 1 == 1
-            problems.append(one ? "Not changed: still uploading, or not on this Mac yet." : "\(notReady) not changed: still uploading, or not on this Mac yet.")
+            problems.append(one ? "Not changed yet: this photo is still syncing. Try again in a moment." : "\(notReady) not changed yet: still syncing. Try again in a moment.")
         }
         if let f = failed.first { problems.append("Not changed, " + f + (failed.count > 1 ? " (and \(failed.count - 1) more)." : ".")) }
         parts += problems
