@@ -385,8 +385,10 @@ test("a photo is written in place: the same file, its original kept aside until 
     makeJPEG(url)
     let id = (try fm.attributesOfItem(atPath: url.path))[.systemFileNumber] as? Int
     try ExifTags.write(url, orientation: 6)
-    check((try fm.attributesOfItem(atPath: url.path))[.systemFileNumber] as? Int == id, "same file, not a replacement")
-    check(try fm.contentsOfDirectory(atPath: dir.path) == ["PICT0005.JPG"], "nothing left beside it")
+    let idAfter = (try fm.attributesOfItem(atPath: url.path))[.systemFileNumber] as? Int
+    let beside = try fm.contentsOfDirectory(atPath: dir.path)
+    check(idAfter == id, "same file, not a replacement")
+    check(beside == ["PICT0005.JPG"], "nothing left beside it")
     check(ExifTags.read(url)?.orientation == 6, "turned")
 }
 
@@ -400,11 +402,15 @@ test("a write stopped half way is put back from its copy") {
     _ = try WriteRecovery.keep(url, newSize: original.count + 66)
     try Data(original.prefix(100)).write(to: url)          // cut off half way
     check(WriteRecovery.recover() == ["PICT0006.JPG"], "put back")
-    check(try Data(contentsOf: url) == original, "as it was")
-    check(try fm.contentsOfDirectory(atPath: home.path).isEmpty, "copy and note removed")
+    let restoredData = try Data(contentsOf: url)
+    let left1 = try fm.contentsOfDirectory(atPath: home.path)
+    check(restoredData == original, "as it was")
+    check(left1.isEmpty, "copy and note removed")
     _ = try WriteRecovery.keep(url, newSize: original.count)     // a write that finished: the file is whole
-    check(WriteRecovery.recover().isEmpty, "a whole file is left as it is")
-    check(try fm.contentsOfDirectory(atPath: home.path).isEmpty, "and the copy let go")
+    let none = WriteRecovery.recover()
+    let left2 = try fm.contentsOfDirectory(atPath: home.path)
+    check(none.isEmpty, "a whole file is left as it is")
+    check(left2.isEmpty, "and the copy let go")
 }
 
 // MARK: - Turning again while the first turn uploads
