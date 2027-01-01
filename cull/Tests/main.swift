@@ -446,13 +446,11 @@ test("the copy is let go only once the photo is verified back, and kept if it ca
     let newFile = scratch.appendingPathComponent("new.jpg")
     try (original + Data(repeating: 7, count: 66)).write(to: newFile)
     let backup = try WriteRecovery.keep(url, new: newFile)
-    try Data(original.prefix(50)).write(to: url)
-    try fm.setAttributes([.posixPermissions: 0o444], ofItemAtPath: url.path)        // it can't be written to
-    if geteuid() != 0 {
-        check(!WriteRecovery.restore(backup, to: url), "not put back")
-        check(fm.fileExists(atPath: backup.path), "so the copy stays")
-    }
-    try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path)
+    try fm.removeItem(at: url)
+    try fm.createDirectory(at: url, withIntermediateDirectories: false)       // something is in the way: it can't be written
+    check(!WriteRecovery.restore(backup, to: url), "not put back")
+    check(fm.fileExists(atPath: backup.path), "so the copy stays")
+    try fm.removeItem(at: url)
     check(WriteRecovery.restore(backup, to: url), "put back")
     let now = try Data(contentsOf: url)
     check(now == original, "exactly as it was")
