@@ -1076,6 +1076,11 @@ enum Stacks {
             if case .stack(_, let f, _) = self { return f }
             return [id]
         }
+        /// Whether `photo` is one of them, without making the array `photos` makes.
+        func holds(_ photo: String) -> Bool {
+            if case .stack(_, let f, _) = self { return f.contains(photo) }
+            return id == photo
+        }
     }
 
     /// The key of a burst: its first frame, which doesn't change when frames are marked or measured.

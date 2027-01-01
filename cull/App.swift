@@ -733,13 +733,24 @@ final class CullModel: ObservableObject {
 
     /// The photos the arrow keys step through: the grid's entries (a closed stack is one step), or in the loupe
     /// every photo shown, frame by frame, so a burst can be compared at 100%.
-    var navigationIDs: [String] { loupe ? shownIDs : entries.map(\.id) }
+    var navigationIDs: [String] {
+        if loupe { return shownIDs }
+        if let c = navigationCache, c.rev == layoutRevision { return c.value }
+        let value = entries.map(\.id)
+        navigationCache = (layoutRevision, value)
+        return value
+    }
+    private var navigationCache: (rev: Int, value: [String])?
 
     /// The grid entry the selection is in: itself, or the closed stack hiding it.
     var selectedEntry: Stacks.Entry? {
         guard let sel = selection else { return nil }
-        return entries.first { $0.photos.contains(sel) }
+        if let c = selectedEntryCache, c.rev == layoutRevision, c.selection == sel { return c.value }
+        let value = entries.first { $0.holds(sel) }
+        selectedEntryCache = (layoutRevision, sel, value)
+        return value
     }
+    private var selectedEntryCache: (rev: Int, selection: String, value: Stacks.Entry?)?
 
     func photo(_ id: String) -> Photo? { index[id].map { photos[$0] } }
 
@@ -6363,7 +6374,7 @@ enum ResizeBench {
 @MainActor
 enum SelectBench {
     static func run(model: CullModel, count: Int, done: @escaping (String) -> Void) {
-        final class Run: @unchecked Sendable { var total: [Double] = [] }
+        final class Run: @unchecked Sendable { var total: [Double] = []; var call: [Double] = [] }
         let r = Run()
         let ids = Array(model.shownIDs.prefix(60))
         guard !ids.isEmpty else { done("select bench: no photos\n"); return }
@@ -6371,12 +6382,46 @@ enum SelectBench {
         func step(_ i: Int) {
             guard i < count else {
                 func pct(_ p: Double) -> Double { let s = r.total.sorted(); return s.isEmpty ? 0 : s[min(s.count - 1, Int(Double(s.count) * p))] * 1000 }
-                done(String(format: "select bench: %d clicks, until drawn p50 %.1f ms p95 %.1f ms worst %.1f ms\n", count, pct(0.5), pct(0.95), (r.total.max() ?? 0) * 1000))
+                let calls = r.call.sorted()
+                done(String(format: "select bench: %d clicks, until drawn p50 %.1f ms p95 %.1f ms worst %.1f ms; click() itself p50 %.2f ms\n",
+                            count, pct(0.5), pct(0.95), (r.total.max() ?? 0) * 1000, (calls.isEmpty ? 0 : calls[calls.count / 2]) * 1000))
                 return
             }
             let t0 = CACurrentMediaTime()
             model.click(ids[(i * 7) % ids.count])
+            r.call.append(CACurrentMediaTime() - t0)
             DispatchQueue.main.async { DispatchQueue.main.async { r.total.append(CACurrentMediaTime() - t0); step(i + 1) } }
+        }
+        step(0)
+    }
+}
+
+/// For development: FUJI_CULL_ARROW_BENCH=N (with FUJI_CULL_SNAPSHOT, on the demo) holds the right arrow key down for N steps, one
+/// every 33 ms as the key repeats, and FUJI_CULL_MARQUEE_BENCH=N drags a selection rectangle down the grid in N steps of a
+/// few photos; each reports the time from the step until the window was updated, and the steps that took over 33 ms.
+@MainActor
+enum HoldBench {
+    static func run(model: CullModel, count: Int, marquee: Bool, done: @escaping (String) -> Void) {
+        final class Run: @unchecked Sendable { var total: [Double] = [] }
+        let r = Run()
+        let ids = model.shownIDs
+        guard ids.count > 10 else { done("hold bench: no photos\n"); return }
+        if marquee { model.marqueeActive = true } else { model.arrowRepeating = true }
+        func step(_ i: Int) {
+            guard i < count else {
+                if marquee { model.marqueeActive = false } else { model.arrowRepeating = false }
+                let s = r.total.sorted()
+                func pct(_ p: Double) -> Double { s.isEmpty ? 0 : s[min(s.count - 1, Int(Double(s.count) * p))] * 1000 }
+                done(String(format: "%@ bench: %d steps, until drawn p50 %.1f ms p95 %.1f ms worst %.1f ms, %d over 33 ms\n",
+                            marquee ? "marquee" : "arrow", count, pct(0.5), pct(0.95), (s.last ?? 0) * 1000, s.filter { $0 > 1.0 / 30 }.count))
+                return
+            }
+            let t0 = CACurrentMediaTime()
+            if marquee { model.selectByMarquee(base: [], hit: Array(ids.prefix(min(ids.count, 3 + i * 4)))) } else { model.move(1) }
+            DispatchQueue.main.async { DispatchQueue.main.async {
+                r.total.append(CACurrentMediaTime() - t0)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.033) { step(i + 1) }
+            } }
         }
         step(0)
     }
@@ -6550,6 +6595,14 @@ enum SelfSnapshot {
                     SelectBench.run(model: model, count: n) { r in report += r; done() }
                 }
                 return
+            }
+            for (key, isMarquee) in [("FUJI_CULL_ARROW_BENCH", false), ("FUJI_CULL_MARQUEE_BENCH", true)] {
+                if let n = Int(env[key] ?? ""), let model = CullModel.current {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                        HoldBench.run(model: model, count: n, marquee: isMarquee) { r in report += r; done() }
+                    }
+                    return
+                }
             }
             if let n = Int(env["FUJI_CULL_MARK_BENCH"] ?? ""), let model = CullModel.current {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
