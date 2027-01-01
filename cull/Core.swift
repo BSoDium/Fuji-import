@@ -910,15 +910,24 @@ struct ExifTags: Equatable {
         // first one's upload finds the edit time already there).
         let kept = KeptDates.shared.date(for: url, size: size, current: attrs[.modificationDate] as? Date)
         if let m = kept { try fm.setAttributes([.modificationDate: m], ofItemAtPath: tmp.path) }
-        _ = try fm.replaceItemAt(url, withItemAt: tmp, backupItemName: nil, options: [])
-        if let m = kept {
-            // Only if the swap still lost the date (then the folder reads put it back too): a change made after the
-            // swap is a second change for the File Provider to upload.
-            if let now = (try? fm.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date, abs(now.timeIntervalSince(m)) >= 1 {
-                try? fm.setAttributes([.modificationDate: m], ofItemAtPath: url.path)
+        if let mode = attrs[.posixPermissions] { try? fm.setAttributes([.posixPermissions: mode], ofItemAtPath: tmp.path) }
+        // Written IN PLACE, data and date in one copy (what `cp -p` does), not swapped in: inside the Nextcloud folder a
+        // replaced file (mv, replaceItemAt) is stamped with the time of the replacing some seconds later, and so is a
+        // date set after the write; a copy over the same file keeps the date it arrives with, and stays one item for
+        // Nextcloud. It isn't atomic, so the original waits aside until the result is read back (see WriteRecovery).
+        let backup = try WriteRecovery.keep(url, newSize: new)
+        do {
+            try overwriteInPlace(tmp, url)
+            guard ((try? fm.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0) == new, read(url) != nil else {
+                throw WriteError.checkFailed("it didn't read back right")
             }
-            KeptDates.shared.record(url, date: m, size: new)
+        } catch {
+            try? overwriteInPlace(backup, url)      // back to what it was
+            WriteRecovery.finish(backup)
+            throw error
         }
+        WriteRecovery.finish(backup)
+        if let m = kept { KeptDates.shared.record(url, date: m, size: new) }
         return before
     }
 
@@ -929,6 +938,57 @@ struct ExifTags: Equatable {
         try write(url, orientation: turned ? before.orientation ?? 0 : nil, set: before.values.filter { touched.contains($0.key) },
                   remove: touched.filter { before.values[$0] == nil })
     }
+}
+
+/// Copies the finished file over `dst`, the same file, with its data, mode and dates.
+func overwriteInPlace(_ src: URL, _ dst: URL) throws {
+    guard copyfile(src.path, dst.path, nil, copyfile_flags_t(COPYFILE_DATA | COPYFILE_STAT)) == 0 else {
+        throw ExifTags.WriteError.notWritten("the file couldn't be written: \(String(cString: strerror(errno)))")
+    }
+}
+
+/// A photo is overwritten in place, which a crash or a full disk can stop half way, so its original is copied aside
+/// first and removed only when the new file has been read back. What is left over after a crash is put back, or
+/// dropped if the file turns out whole, the next time Fuji Keep starts.
+enum WriteRecovery {
+    /// Where the copies and their notes are kept (the app sets it); nil in the tests: a temporary folder, no notes.
+    static var dir: URL?
+    private struct Note: Codable { var path: String, backup: String, size: Int }
+
+    static func keep(_ url: URL, newSize: Int, fileManager fm: FileManager = .default) throws -> URL {
+        let base = dir ?? fm.temporaryDirectory.appendingPathComponent("fuji-keep-recovery")
+        try fm.createDirectory(at: base, withIntermediateDirectories: true)
+        let backup = base.appendingPathComponent(UUID().uuidString + ".jpg")
+        try fm.copyItem(at: url, to: backup)
+        if dir != nil {
+            try JSONEncoder().encode(Note(path: url.path, backup: backup.path, size: newSize)).write(to: note(backup), options: .atomic)
+        }
+        return backup
+    }
+
+    static func finish(_ backup: URL, fileManager fm: FileManager = .default) {
+        try? fm.removeItem(at: backup)
+        try? fm.removeItem(at: note(backup))
+    }
+
+    /// Photos put back from their copy because a write did not finish (whole ones are just let go).
+    @discardableResult
+    static func recover(fileManager fm: FileManager = .default) -> [String] {
+        guard let base = dir, let names = try? fm.contentsOfDirectory(atPath: base.path) else { return [] }
+        var restored: [String] = []
+        for n in names where n.hasSuffix(".json") {
+            let u = base.appendingPathComponent(n)
+            guard let d = try? Data(contentsOf: u), let note = try? JSONDecoder().decode(Note.self, from: d) else { continue }
+            let file = URL(fileURLWithPath: note.path), backup = URL(fileURLWithPath: note.backup)
+            let size = (try? fm.attributesOfItem(atPath: file.path)[.size] as? Int) ?? -1
+            let whole = size == note.size && ExifTags.read(file) != nil
+            if !whole, fm.fileExists(atPath: backup.path), (try? overwriteInPlace(backup, file)) != nil { restored.append(file.lastPathComponent) }
+            if whole || !fm.fileExists(atPath: backup.path) || restored.last == file.lastPathComponent { finish(backup, fileManager: fm) }
+        }
+        return restored
+    }
+
+    private static func note(_ backup: URL) -> URL { backup.deletingPathExtension().appendingPathExtension("json") }
 }
 
 /// How many times Fuji Keep rewrote each file's tags, by path: decoded pictures are cached by file, and a turned photo
@@ -949,7 +1009,7 @@ final class EditGenerations: @unchecked Sendable {
 /// write, and again whenever the folder is read and a rewritten file has a different date than the one kept here.
 final class KeptDates: @unchecked Sendable {
     static let shared = KeptDates()
-    struct Entry: Codable { var date: Double; var size: Int; var at: Double }
+    struct Entry: Codable { var date: Double; var size: Int; var at: Double; var tries: Int? }
     private let lock = NSLock()
     private var entries: [String: Entry] = [:]
     /// Where the dates are saved between launches; nil keeps them in memory only (the tests).
@@ -989,14 +1049,16 @@ final class KeptDates: @unchecked Sendable {
         for (path, e) in entries where URL(fileURLWithPath: path).deletingLastPathComponent().standardizedFileURL == folder.standardizedFileURL {
             guard let a = try? fm.attributesOfItem(atPath: path), let size = a[.size] as? Int, size == e.size,
                   let now = a[.modificationDate] as? Date else { dropped.append(path); continue }
-            if abs(now.timeIntervalSince1970 - e.date) >= 1 {
+            // Twice at most: every restoring is a change for the File Provider to sync, and it may stamp it again.
+            if abs(now.timeIntervalSince1970 - e.date) >= 1, (e.tries ?? 0) < 2 {
+                entries[path]?.tries = (e.tries ?? 0) + 1
                 if (try? fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: e.date)], ofItemAtPath: path)) != nil {
                     restored.append(URL(fileURLWithPath: path).lastPathComponent)
                 }
             }
         }
         for d in dropped { entries[d] = nil }
-        if !dropped.isEmpty { save() }
+        if !dropped.isEmpty || !restored.isEmpty { save() }
         return restored
     }
 

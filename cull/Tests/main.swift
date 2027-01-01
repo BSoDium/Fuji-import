@@ -379,6 +379,34 @@ test("a file changed by anything else is not given a date back") {
     check(abs((modified(url) ?? .distantPast).timeIntervalSince(later)) < 1, "its own date left alone")
 }
 
+test("a photo is written in place: the same file, its original kept aside until it reads back") {
+    let dir = tempDir("inplace")
+    let url = dir.appendingPathComponent("PICT0005.JPG")
+    makeJPEG(url)
+    let id = (try fm.attributesOfItem(atPath: url.path))[.systemFileNumber] as? Int
+    try ExifTags.write(url, orientation: 6)
+    check((try fm.attributesOfItem(atPath: url.path))[.systemFileNumber] as? Int == id, "same file, not a replacement")
+    check(try fm.contentsOfDirectory(atPath: dir.path) == ["PICT0005.JPG"], "nothing left beside it")
+    check(ExifTags.read(url)?.orientation == 6, "turned")
+}
+
+test("a write stopped half way is put back from its copy") {
+    let dir = tempDir("recover"), home = tempDir("recover-home")
+    let url = dir.appendingPathComponent("PICT0006.JPG")
+    makeJPEG(url)
+    let original = try Data(contentsOf: url)
+    WriteRecovery.dir = home
+    defer { WriteRecovery.dir = nil }
+    _ = try WriteRecovery.keep(url, newSize: original.count + 66)
+    try Data(original.prefix(100)).write(to: url)          // cut off half way
+    check(WriteRecovery.recover() == ["PICT0006.JPG"], "put back")
+    check(try Data(contentsOf: url) == original, "as it was")
+    check(try fm.contentsOfDirectory(atPath: home.path).isEmpty, "copy and note removed")
+    _ = try WriteRecovery.keep(url, newSize: original.count)     // a write that finished: the file is whole
+    check(WriteRecovery.recover().isEmpty, "a whole file is left as it is")
+    check(try fm.contentsOfDirectory(atPath: home.path).isEmpty, "and the copy let go")
+}
+
 // MARK: - Turning again while the first turn uploads
 
 test("a photo Fuji Keep just rewrote may be rewritten again while it uploads") {

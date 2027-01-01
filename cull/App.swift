@@ -582,6 +582,8 @@ final class CullModel: ObservableObject {
 
     init() {
         KeptDates.shared.store = AppSupport.dir.appendingPathComponent("kept-dates.json")
+        WriteRecovery.dir = AppSupport.dir.appendingPathComponent("write-recovery")
+        Task.detached(priority: .utility) { WriteRecovery.recover() }
         Self.current = self
         WidgetCounts.shared.follow(self)     // the desktop widget: see widget/README.md
         // `open -a "Fuji Keep" --args --demo` opens the demo library (generated photos, nothing real is touched).
